@@ -6,9 +6,9 @@ use crate::icons;
 use crate::local::{self, LocalClone};
 use crate::model::{
     Branch, Commit, CommitDetail, CompareResult, FileContent, Gist, Issue, IssueComment,
-    IssueState, LanguageStat, Notification, Org, PullFile, PullRequestLink, RateLimit,
-    ReadmeContent, Release, ReleaseAsset, Repo, RepoSort, SearchResponse, SearchSort, StarSort,
-    Tag, TreeResponse, TrendingPeriod, User, Workflow, WorkflowRun, key_part,
+    IssueState, IssueTimelineEvent, LanguageStat, Notification, Org, PullFile, PullRequestLink,
+    RateLimit, ReadmeContent, Release, ReleaseAsset, Repo, RepoSort, SearchResponse, SearchSort,
+    StarSort, Tag, TreeResponse, TrendingPeriod, User, Workflow, WorkflowRun, key_part,
 };
 use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -211,6 +211,7 @@ pub enum Overlay {
     MergePr,
     PublishRelease,
     CommitFile,
+    NotificationDetail,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1059,6 +1060,11 @@ enum Msg {
         number: u64,
         result: Result<Vec<crate::model::IssueComment>, String>,
     },
+    IssueTimeline {
+        name: String,
+        number: u64,
+        result: Result<Vec<IssueTimelineEvent>, String>,
+    },
     IssueCommentCreated {
         name: String,
         number: u64,
@@ -1199,6 +1205,8 @@ pub struct App {
     pub issue_open_number: Option<u64>,
     pub issue_comments: Vec<IssueComment>,
     pub issue_comments_loading: Option<u64>,
+    pub issue_timeline: Vec<IssueTimelineEvent>,
+    pub issue_timeline_loading: Option<u64>,
     pub issue_detail_loading: Option<u64>,
     pub issue_scroll: u16,
     pub issue_scroll_max: u16,
@@ -1544,6 +1552,8 @@ impl App {
             issue_open_number: None,
             issue_comments: Vec::new(),
             issue_comments_loading: None,
+            issue_timeline: Vec::new(),
+            issue_timeline_loading: None,
             issue_detail_loading: None,
             issue_scroll: 0,
             issue_scroll_max: 0,
@@ -2847,6 +2857,9 @@ impl App {
                 }
                 match result {
                     Ok(issue) => {
+                        let _ = self
+                            .cache
+                            .save(&issue_detail_cache_key(&name, number), &issue);
                         self.issue_open = Some(issue);
                         self.issue_action_loading = false;
                     }
@@ -2877,7 +2890,41 @@ impl App {
                 }
                 match result {
                     Ok(comments) => {
+                        let _ = self
+                            .cache
+                            .save(&issue_comments_cache_key(&name, number), &comments);
                         self.issue_comments = comments;
+                    }
+                    Err(error) => {
+                        if self.page == Page::IssueDetail {
+                            self.set_status(StatusKind::Error, &error);
+                        }
+                    }
+                }
+            }
+            Msg::IssueTimeline {
+                name,
+                number,
+                result,
+            } => {
+                if self.issue_timeline_loading == Some(number) {
+                    self.issue_timeline_loading = None;
+                }
+                let current = self
+                    .issue_repo
+                    .as_ref()
+                    .map(|repo| repo.display_full_name());
+                if current.as_deref() != Some(name.as_str())
+                    || self.issue_open_number != Some(number)
+                {
+                    return;
+                }
+                match result {
+                    Ok(events) => {
+                        let _ = self
+                            .cache
+                            .save(&issue_timeline_cache_key(&name, number), &events);
+                        self.issue_timeline = events;
                     }
                     Err(error) => {
                         if self.page == Page::IssueDetail {
@@ -2994,7 +3041,8 @@ impl App {
                 match result {
                     Ok(message) => {
                         self.set_status(StatusKind::Ok, &format!("{message} 喵~"));
-                        self.fetch_issue_detail();
+                        self.fetch_issue_detail(true);
+                        self.fetch_issue_timeline(true);
                         self.fetch_pull_files();
                     }
                     Err(error) => self.set_status(StatusKind::Error, &error),
@@ -4313,7 +4361,8 @@ impl App {
             return;
         };
         let Some((repo, issue)) = notification_issue(&item) else {
-            self.open_selected_notification();
+            // 没有 TUI 正文的类型也先摊开通知档案，别直接跳浏览器喵~
+            self.overlay = Some(Overlay::NotificationDetail);
             return;
         };
         self.issue_repo = Some(repo);
@@ -9708,6 +9757,7 @@ impl App {
         self.issue_open_number = Some(issue.number);
         self.issue_open = Some(issue.clone());
         self.issue_comments.clear();
+        self.issue_timeline.clear();
         self.issue_pr_files.clear();
         self.issue_comment_input = TextInput::new("");
         self.issue_comment_focus = false;
@@ -9715,22 +9765,59 @@ impl App {
         self.issue_action_loading = false;
         self.issue_scroll = 0;
         self.issue_pr_files_scroll = 0;
-        self.fetch_issue_detail();
-        self.fetch_issue_comments();
+        self.load_issue_detail_cache();
+        self.fetch_issue_detail(false);
+        self.fetch_issue_comments(false);
+        self.fetch_issue_timeline(false);
         if issue.is_pull_request() {
             self.fetch_pull_files();
         }
     }
 
-    fn fetch_issue_detail(&mut self) {
+    // 先把缓存摊开给主人看，网络结果回来再悄悄替换喵~
+    fn load_issue_detail_cache(&mut self) {
+        let (Some(repo), Some(number)) = (self.issue_repo.clone(), self.issue_open_number) else {
+            return;
+        };
+        let name = repo.display_full_name();
+        if let Some(cached) = self
+            .cache
+            .load::<Issue>(&issue_detail_cache_key(&name, number))
+        {
+            self.issue_open = Some(cached.data);
+        }
+        if let Some(cached) = self
+            .cache
+            .load::<Vec<IssueComment>>(&issue_comments_cache_key(&name, number))
+        {
+            self.issue_comments = cached.data;
+        }
+        if let Some(cached) = self
+            .cache
+            .load::<Vec<IssueTimelineEvent>>(&issue_timeline_cache_key(&name, number))
+        {
+            self.issue_timeline = cached.data;
+        }
+    }
+
+    fn fetch_issue_detail(&mut self, force: bool) {
         let (Some(repo), Some(number)) = (self.issue_repo.clone(), self.issue_open_number) else {
             return;
         };
         if self.issue_detail_loading == Some(number) {
             return;
         }
-        self.issue_detail_loading = Some(number);
         let name = repo.display_full_name();
+        if !force
+            && let Some(cached) = self
+                .cache
+                .load::<Issue>(&issue_detail_cache_key(&name, number))
+            && cached.is_fresh(self.config.detail_ttl_secs)
+        {
+            self.issue_open = Some(cached.data);
+            return;
+        }
+        self.issue_detail_loading = Some(number);
         let private = repo.private;
         let tx = self.tx.clone();
         let client = self.client.clone();
@@ -9744,21 +9831,61 @@ impl App {
         });
     }
 
-    fn fetch_issue_comments(&mut self) {
+    fn fetch_issue_comments(&mut self, force: bool) {
         let (Some(repo), Some(number)) = (self.issue_repo.clone(), self.issue_open_number) else {
             return;
         };
         if self.issue_comments_loading == Some(number) {
             return;
         }
-        self.issue_comments_loading = Some(number);
         let name = repo.display_full_name();
+        if !force
+            && let Some(cached) = self
+                .cache
+                .load::<Vec<IssueComment>>(&issue_comments_cache_key(&name, number))
+            && cached.is_fresh(self.config.detail_ttl_secs)
+        {
+            self.issue_comments = cached.data;
+            return;
+        }
+        self.issue_comments_loading = Some(number);
         let private = repo.private;
         let tx = self.tx.clone();
         let client = self.client.clone();
         std::thread::spawn(move || {
             let result = client.issue_comments(&name, number, private);
             let _ = tx.send(Msg::IssueComments {
+                name,
+                number,
+                result,
+            });
+        });
+    }
+
+    fn fetch_issue_timeline(&mut self, force: bool) {
+        let (Some(repo), Some(number)) = (self.issue_repo.clone(), self.issue_open_number) else {
+            return;
+        };
+        if self.issue_timeline_loading == Some(number) {
+            return;
+        }
+        let name = repo.display_full_name();
+        if !force
+            && let Some(cached) = self
+                .cache
+                .load::<Vec<IssueTimelineEvent>>(&issue_timeline_cache_key(&name, number))
+            && cached.is_fresh(self.config.detail_ttl_secs)
+        {
+            self.issue_timeline = cached.data;
+            return;
+        }
+        self.issue_timeline_loading = Some(number);
+        let private = repo.private;
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        std::thread::spawn(move || {
+            let result = client.issue_timeline(&name, number, private);
+            let _ = tx.send(Msg::IssueTimeline {
                 name,
                 number,
                 result,
@@ -9789,8 +9916,9 @@ impl App {
     }
 
     pub fn refresh_issue_detail(&mut self) {
-        self.fetch_issue_detail();
-        self.fetch_issue_comments();
+        self.fetch_issue_detail(true);
+        self.fetch_issue_comments(true);
+        self.fetch_issue_timeline(true);
         if self.issue_open.as_ref().is_some_and(Issue::is_pull_request) {
             self.fetch_pull_files();
         }
@@ -10065,6 +10193,20 @@ impl App {
         }
         if self.overlay == Some(Overlay::Cache) {
             self.handle_cache_key(key);
+            return;
+        }
+        if self.overlay == Some(Overlay::NotificationDetail) {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
+                    self.overlay = None;
+                }
+                KeyCode::Char('o') => self.open_selected_notification(),
+                KeyCode::Char('m') => {
+                    self.overlay = None;
+                    self.mark_selected_notification_read();
+                }
+                _ => {}
+            }
             return;
         }
         if self.overlay == Some(Overlay::CommitFile) {
@@ -12127,6 +12269,18 @@ fn commit_detail_cache_key(name: &str, sha: &str) -> String {
 
 fn issues_cache_key(name: &str, state: IssueState) -> String {
     format!("issues_{}_{}", key_part(name), state.api_value())
+}
+
+fn issue_detail_cache_key(name: &str, number: u64) -> String {
+    format!("issues_detail_{}_{number}", key_part(name))
+}
+
+fn issue_comments_cache_key(name: &str, number: u64) -> String {
+    format!("issues_comments_{}_{number}", key_part(name))
+}
+
+fn issue_timeline_cache_key(name: &str, number: u64) -> String {
+    format!("issues_timeline_{}_{number}", key_part(name))
 }
 
 fn notifications_cache_key(all: bool) -> String {

@@ -1,10 +1,10 @@
 use crate::format::base64_decode;
 use crate::model::{
     Branch, Commit, CommitDetail, CompareResult, CreatedPull, FileContent, Gist, Issue,
-    IssueComment, IssueState, LanguageStat, Notification, Org, PullFile, RateLimit, ReadmeContent,
-    Release, Repo, SearchOutcome, SearchResponse, SearchSort, StarredRepo, Tag, TreeResponse,
-    TrendingPeriod, User, Workflow, WorkflowJob, WorkflowJobsResponse, WorkflowListResponse,
-    WorkflowRun, WorkflowRunsResponse,
+    IssueComment, IssueState, IssueTimelineEvent, LanguageStat, Notification, Org, PullFile,
+    RateLimit, ReadmeContent, Release, Repo, SearchOutcome, SearchResponse, SearchSort,
+    StarredRepo, Tag, TreeResponse, TrendingPeriod, User, Workflow, WorkflowJob,
+    WorkflowJobsResponse, WorkflowListResponse, WorkflowRun, WorkflowRunsResponse,
 };
 use serde::de::DeserializeOwned;
 use std::fs;
@@ -369,6 +369,35 @@ impl ApiClient {
         } else {
             self.get_public_pages(&url)
         }
+    }
+
+    pub fn issue_timeline(
+        &self,
+        full_name: &str,
+        number: u64,
+        private: bool,
+    ) -> Result<Vec<IssueTimelineEvent>, String> {
+        let url = format!("{API}/repos/{full_name}/issues/{number}/timeline?per_page=100");
+        let mut events: Vec<IssueTimelineEvent> = if private {
+            self.get_pages(&url, true)?
+        } else {
+            self.get_public_pages(&url)?
+        };
+        // 来源议题的正文可能很长，时间线只留引用信息，别把缓存撑爆喵~
+        for event in &mut events {
+            if let Some(issue) = event
+                .source
+                .as_mut()
+                .and_then(|source| source.issue.as_mut())
+            {
+                issue.body = None;
+                issue.labels.clear();
+                issue.assignees.clear();
+                issue.milestone = None;
+                issue.user = None;
+            }
+        }
+        Ok(events)
     }
 
     pub fn create_issue_comment(

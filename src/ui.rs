@@ -6,8 +6,8 @@ use crate::format;
 use crate::icons;
 use crate::local;
 use crate::model::{
-    Issue, IssueState, Repo, RepoSort, SearchSort, StarSort, TreeEntry, TreeResponse,
-    TrendingPeriod,
+    Issue, IssueState, IssueTimelineEvent, Repo, RepoSort, SearchSort, StarSort, TreeEntry,
+    TreeResponse, TrendingPeriod,
 };
 use crate::theme::Theme;
 use ratatui::Frame;
@@ -99,6 +99,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_publish_release_overlay(frame, app, &theme, area, &mut hits)
         }
         Some(Overlay::CommitFile) => draw_commit_file_overlay(frame, app, &theme, area, &mut hits),
+        Some(Overlay::NotificationDetail) => {
+            draw_notification_detail_overlay(frame, app, &theme, area, &mut hits)
+        }
         None => app.layout.overlay = Rect::default(),
     }
 
@@ -5411,11 +5414,7 @@ fn draw_notification_detail(
             true,
         );
     }
-    let hint = if item.is_thread_subject() {
-        "Enter 看详情 · o 去 GitHub喵~"
-    } else {
-        "Enter / o 去 GitHub喵~"
-    };
+    let hint = "Enter 看详情 · o 去 GitHub喵~";
     frame.render_widget(
         Paragraph::new(hint).style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(
@@ -5425,6 +5424,125 @@ fn draw_notification_detail(
             1,
         ),
     );
+}
+
+fn draw_notification_detail_overlay(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    let (rect, inner) = overlay_panel(
+        frame,
+        theme,
+        area,
+        78,
+        20,
+        &icons::label(icons::BELL, "通知详情喵~"),
+    );
+    app.layout.overlay = rect;
+    let Some(item) = app.selected_notification() else {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "没有选通知喵~",
+            "先挑一条通知再按 Enter 嘛喵~",
+        );
+        return;
+    };
+    let mut y = inner.y + 2;
+    let title = format::clean_text(&item.subject.title);
+    for line in format::wrap_text(&title, inner.width as usize, 3) {
+        frame.render_widget(
+            Paragraph::new(line).style(
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Rect::new(inner.x, y, inner.width, 1),
+        );
+        y += 1;
+    }
+    y += 1;
+    let facts = [
+        ("类型喵~", item.subject_type_label().to_string()),
+        ("原因喵~", item.reason_label().to_string()),
+        ("仓库喵~", item.repo_label()),
+        ("更新喵~", format::relative_time(&item.updated_at)),
+        (
+            "状态喵~",
+            if item.unread {
+                "未读喵~".to_string()
+            } else {
+                "已读喵~".to_string()
+            },
+        ),
+    ];
+    for (label, value) in facts {
+        if y + 1 >= inner.y + inner.height {
+            break;
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{label}  "),
+                    Style::default().fg(theme.color("overlay0")),
+                ),
+                Span::styled(
+                    format::truncate(&value, inner.width.saturating_sub(8) as usize),
+                    Style::default().fg(theme.color("subtext0")),
+                ),
+            ])),
+            Rect::new(inner.x, y, inner.width, 1),
+        );
+        y += 1;
+    }
+    let bottom = inner.y + inner.height.saturating_sub(1);
+    if y + 1 < bottom {
+        let hint = if item.is_thread_subject() {
+            "Enter 看 TUI 详情 · o 去 GitHub喵~"
+        } else {
+            "这类通知还没有 TUI 正文，o 去 GitHub 看完整内容喵~"
+        };
+        frame.render_widget(
+            Paragraph::new(hint).style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(inner.x, bottom.saturating_sub(1), inner.width, 1),
+        );
+    }
+    let mut x = inner.x;
+    if item.unread {
+        let mark = icons::label(icons::CHECK, "标成已读喵~");
+        let mark_width = format::text_width(&mark) as u16 + 4;
+        if x + mark_width <= inner.x + inner.width {
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(x, bottom, mark_width, 1),
+                &mark,
+                Action::MarkNotificationRead,
+                true,
+            );
+            x += mark_width + 1;
+        }
+    }
+    let browser = icons::label(icons::EXTERNAL, "去 GitHub喵~");
+    let browser_width = format::text_width(&browser) as u16 + 4;
+    if x + browser_width <= inner.x + inner.width {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(x, bottom, browser_width, 1),
+            &browser,
+            Action::OpenExternal(item.html_url()),
+            false,
+        );
+    }
 }
 
 fn draw_issues_page(
@@ -5795,7 +5913,7 @@ fn draw_issue_detail(
             spans.push(Span::styled(
                 format!(" {} ", format::clean_text(&label.name)),
                 Style::default()
-                    .fg(issue_label_color(&label.color))
+                    .fg(issue_label_color(theme, &label.color))
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::raw(" "));
@@ -5847,18 +5965,50 @@ fn issue_status_icon(issue: &Issue) -> (&'static str, &'static str) {
     }
 }
 
-fn issue_label_color(hex: &str) -> Color {
+fn issue_label_color(theme: &Theme, hex: &str) -> Color {
     let hex = hex.trim_start_matches('#');
-    if hex.len() == 6
-        && let Ok(value) = u32::from_str_radix(hex, 16)
-    {
-        return Color::Rgb(
-            ((value >> 16) & 0xff) as u8,
-            ((value >> 8) & 0xff) as u8,
-            (value & 0xff) as u8,
-        );
+    let Some(value) = (hex.len() == 6)
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
+    else {
+        return theme.color("overlay0");
+    };
+    let target = (
+        ((value >> 16) & 0xff) as i32,
+        ((value >> 8) & 0xff) as i32,
+        (value & 0xff) as i32,
+    );
+    const NAMES: [&str; 14] = [
+        "rosewater",
+        "flamingo",
+        "pink",
+        "mauve",
+        "red",
+        "maroon",
+        "peach",
+        "yellow",
+        "green",
+        "teal",
+        "sky",
+        "sapphire",
+        "blue",
+        "lavender",
+    ];
+    let mut best = theme.color("overlay0");
+    let mut best_distance = i32::MAX;
+    for name in NAMES {
+        let Color::Rgb(r, g, b) = theme.color(name) else {
+            continue;
+        };
+        let distance = (r as i32 - target.0).pow(2)
+            + (g as i32 - target.1).pow(2)
+            + (b as i32 - target.2).pow(2);
+        if distance < best_distance {
+            best_distance = distance;
+            best = theme.color(name);
+        }
     }
-    Color::Gray
+    best
 }
 
 fn draw_commits_page(
@@ -8703,6 +8853,28 @@ fn wrap_styled(
     lines
 }
 
+// 代码块按字符硬换行，前导空格和缩进都要留着喵~
+fn wrap_code(segments: &[(String, Style)], width: usize) -> Vec<Vec<Span<'static>>> {
+    let width = width.max(1);
+    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut used = 0usize;
+    for (text, style) in segments {
+        for ch in text.chars() {
+            let char_width = format::text_width(&ch.to_string());
+            if used + char_width > width && used > 0 {
+                lines.push(Vec::new());
+                used = 0;
+            }
+            lines
+                .last_mut()
+                .unwrap()
+                .push(Span::styled(ch.to_string(), *style));
+            used += char_width;
+        }
+    }
+    lines
+}
+
 fn emit_chunk(
     lines: &mut Vec<Vec<Span<'static>>>,
     used: &mut usize,
@@ -9093,17 +9265,14 @@ pub(crate) fn markdown_lines(text: &str, width: usize, theme: &Theme) -> Vec<Lin
             let label_width = format::text_width(&label);
             let card_bg = Style::default().bg(theme.color("surface0"));
             let mut top = vec![
-                Span::styled("╭", Style::default().fg(theme.color("surface2"))),
+                Span::styled("╭", card_bg.fg(theme.color("surface2"))),
                 Span::styled(label, card_bg.fg(accent).add_modifier(Modifier::BOLD)),
             ];
             top.push(Span::styled(
                 "─".repeat(width.saturating_sub(label_width + 2)),
-                Style::default().fg(accent),
+                card_bg.fg(accent),
             ));
-            top.push(Span::styled(
-                "╮",
-                Style::default().fg(theme.color("surface2")),
-            ));
+            top.push(Span::styled("╮", card_bg.fg(theme.color("surface2"))));
             out.push(Line::from(top));
             index += 1;
             let mut count = 0;
@@ -9113,7 +9282,7 @@ pub(crate) fn markdown_lines(text: &str, width: usize, theme: &Theme) -> Vec<Lin
                 for (_, style) in segments.iter_mut() {
                     *style = style.bg(theme.color("surface0"));
                 }
-                for chunk in wrap_styled(&segments, width.saturating_sub(3), 40) {
+                for chunk in wrap_code(&segments, width.saturating_sub(3)) {
                     let mut spans = vec![
                         Span::styled("│", card_bg.fg(accent)),
                         Span::styled(" ", card_bg),
@@ -9139,18 +9308,12 @@ pub(crate) fn markdown_lines(text: &str, width: usize, theme: &Theme) -> Vec<Lin
             if index < lines.len() && lines[index].trim_start().starts_with(fence) {
                 index += 1;
             }
-            let mut bottom = vec![Span::styled(
-                "╰",
-                Style::default().fg(theme.color("surface2")),
-            )];
+            let mut bottom = vec![Span::styled("╰", card_bg.fg(theme.color("surface2")))];
             bottom.push(Span::styled(
                 "─".repeat(width.saturating_sub(2)),
-                Style::default().fg(accent),
+                card_bg.fg(accent),
             ));
-            bottom.push(Span::styled(
-                "╯",
-                Style::default().fg(theme.color("surface2")),
-            ));
+            bottom.push(Span::styled("╯", card_bg.fg(theme.color("surface2"))));
             out.push(Line::from(bottom));
             out.push(Line::default());
             continue;
@@ -12169,6 +12332,12 @@ fn draw_issue_thread(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect
         ),
     ]));
     lines.extend(markdown_lines(issue.body_text(), width, theme));
+    lines.extend(issue_timeline_lines(
+        &app.issue_timeline,
+        app.issue_timeline_loading,
+        width,
+        theme,
+    ));
     if app.issue_comments.is_empty() {
         lines.push(Line::from(""));
         let note = if app.issue_comments_loading.is_some() {
@@ -12217,6 +12386,218 @@ fn draw_issue_thread(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect
         Paragraph::new(Text::from(lines)).scroll((app.issue_scroll, 0)),
         body,
     );
+}
+
+fn issue_ref_label(issue: &Issue) -> String {
+    let url = issue.html_url.trim_end_matches('/');
+    let path = url.strip_prefix("https://github.com/").unwrap_or(url);
+    let mut parts = path.split('/');
+    let owner = parts.next().unwrap_or("");
+    let repo = parts.next().unwrap_or("");
+    if owner.is_empty() || repo.is_empty() {
+        format!("#{}", issue.number)
+    } else {
+        format!("{owner}/{repo}#{}", issue.number)
+    }
+}
+
+fn issue_timeline_lines(
+    events: &[IssueTimelineEvent],
+    loading: Option<u64>,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    if events.is_empty() && loading.is_none() {
+        return Vec::new();
+    }
+    let mut lines = vec![
+        Line::from(""),
+        horizontal_rule(width, theme),
+        Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::NETWORK),
+                Style::default().fg(theme.color("lavender")),
+            ),
+            Span::styled(
+                "时间线喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" · {} 条", events.len()),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]),
+    ];
+    if events.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("{} 人家还在翻引用记录喵~...", icons::INFO),
+            Style::default().fg(theme.color("overlay0")),
+        )));
+        return lines;
+    }
+    for event in events {
+        let actor = event.actor_login();
+        let label = event
+            .label
+            .as_ref()
+            .map(|label| format::clean_text(&label.name))
+            .unwrap_or_default();
+        let assignee = event
+            .assignee
+            .as_ref()
+            .map(|user| user.login.clone())
+            .unwrap_or_default();
+        let reviewer = event
+            .requested_reviewer
+            .as_ref()
+            .map(|user| user.login.clone())
+            .unwrap_or_default();
+        let milestone = event
+            .milestone
+            .as_ref()
+            .map(|milestone| format::clean_text(&milestone.title))
+            .unwrap_or_default();
+        let sha = event
+            .commit_id
+            .as_deref()
+            .map(|sha| sha.get(..7).unwrap_or(sha))
+            .unwrap_or("");
+        let (icon, color, text) = match event.event.as_str() {
+            "cross-referenced" => (icons::NETWORK, "lavender", "引用了这个议题喵~".to_string()),
+            "referenced" if !sha.is_empty() => (
+                icons::COMMIT,
+                "yellow",
+                format!("在提交 {sha} 里提到了这个议题喵~"),
+            ),
+            "referenced" => (icons::COMMIT, "yellow", "提到了这个议题喵~".to_string()),
+            "closed" => (icons::X_CIRCLE, "red", "关闭了这个议题喵~".to_string()),
+            "reopened" => (
+                icons::CHECK_CIRCLE,
+                "green",
+                "重新打开了这个议题喵~".to_string(),
+            ),
+            "merged" => (icons::CHECK_CIRCLE, "blue", "合并了这个请求喵~".to_string()),
+            "assigned" if !assignee.is_empty() => (
+                icons::USER,
+                "green",
+                format!("把议题指派给 @{assignee} 喵~"),
+            ),
+            "unassigned" if !assignee.is_empty() => (
+                icons::USER,
+                "overlay0",
+                format!("取消了对 @{assignee} 的指派喵~"),
+            ),
+            "labeled" if !label.is_empty() => {
+                (icons::TAG, "peach", format!("加了标签「{label}」喵~"))
+            }
+            "unlabeled" if !label.is_empty() => {
+                (icons::TAG, "overlay0", format!("移除了标签「{label}」喵~"))
+            }
+            "milestoned" if !milestone.is_empty() => (
+                icons::CLOCK,
+                "yellow",
+                format!("放进了里程碑「{milestone}」喵~"),
+            ),
+            "demilestoned" if !milestone.is_empty() => (
+                icons::CLOCK,
+                "overlay0",
+                format!("移出了里程碑「{milestone}」喵~"),
+            ),
+            "renamed" => {
+                let rename = event.rename.as_ref();
+                let from = rename
+                    .map(|rename| format::clean_text(&rename.from))
+                    .unwrap_or_default();
+                let to = rename
+                    .map(|rename| format::clean_text(&rename.to))
+                    .unwrap_or_default();
+                (
+                    icons::COMMENT,
+                    "blue",
+                    format!("把标题从「{from}」改成「{to}」喵~"),
+                )
+            }
+            "review_requested" if !reviewer.is_empty() => {
+                (icons::EYE, "sky", format!("请求 @{reviewer} 审查喵~"))
+            }
+            "review_request_removed" if !reviewer.is_empty() => (
+                icons::EYE,
+                "overlay0",
+                format!("取消了 @{reviewer} 的审查请求喵~"),
+            ),
+            "committed" if !sha.is_empty() => {
+                (icons::COMMIT, "yellow", format!("推送了提交 {sha} 喵~"))
+            }
+            "connected" => (
+                icons::PULL,
+                "blue",
+                "关联了另一个议题或合并请求喵~".to_string(),
+            ),
+            "disconnected" => (
+                icons::PULL,
+                "overlay0",
+                "取消关联了另一个议题或合并请求喵~".to_string(),
+            ),
+            "pinned" => (icons::PIN, "mauve", "把这个议题置顶了喵~".to_string()),
+            "unpinned" => (icons::PIN, "overlay0", "取消置顶这个议题喵~".to_string()),
+            "locked" => (icons::LOCK, "red", "锁定了这个议题喵~".to_string()),
+            "unlocked" => (icons::LOCK, "green", "解锁了这个议题喵~".to_string()),
+            "marked_as_duplicate" => (icons::COPY, "yellow", "把这个议题标成重复喵~".to_string()),
+            "unmarked_as_duplicate" => (icons::COPY, "overlay0", "取消重复标记喵~".to_string()),
+            "commented" | "" => continue,
+            other => (icons::INFO, "overlay0", format!("{other} 喵~")),
+        };
+        let mut spans = vec![Span::styled(
+            format!("{icon} "),
+            Style::default().fg(theme.color(color)),
+        )];
+        if !actor.is_empty() {
+            spans.push(Span::styled(
+                format!("@{actor} "),
+                Style::default().fg(theme.color("subtext1")),
+            ));
+        }
+        spans.push(Span::styled(
+            text,
+            Style::default().fg(theme.color("subtext0")),
+        ));
+        if !event.created_at.is_empty() {
+            spans.push(Span::styled(
+                format!(" · {}", format::relative_time(&event.created_at)),
+                Style::default().fg(theme.color("overlay0")),
+            ));
+        }
+        lines.push(Line::from(spans));
+        if event.event == "cross-referenced"
+            && let Some(source) = event
+                .source
+                .as_ref()
+                .and_then(|source| source.issue.as_ref())
+        {
+            lines.push(Line::from(vec![
+                Span::raw("   "),
+                Span::styled(
+                    format!(
+                        "{} · {} · {}",
+                        issue_ref_label(source),
+                        source.kind_label(),
+                        source.state_label()
+                    ),
+                    Style::default().fg(theme.color("blue")),
+                ),
+            ]));
+            let title = format::clean_text(&source.title);
+            for line in format::wrap_text(&title, width.saturating_sub(5).max(8), 2) {
+                lines.push(Line::from(vec![
+                    Span::raw("   "),
+                    Span::styled(line, Style::default().fg(theme.color("subtext1"))),
+                ]));
+            }
+        }
+    }
+    lines
 }
 
 fn draw_issue_side(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, issue: &Issue) {
@@ -12268,9 +12649,42 @@ fn draw_issue_side(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, 
         for label in issue.labels.iter().take(6) {
             rows.push((
                 format!("· {}", format::clean_text(&label.name)),
-                issue_label_color(&label.color),
+                issue_label_color(theme, &label.color),
             ));
         }
+    }
+    rows.push((String::new(), theme.color("base")));
+    rows.push((format!("{} 指派喵~", icons::USER), theme.color("overlay0")));
+    if issue.assignees.is_empty() {
+        rows.push(("还没指派喵~".to_string(), theme.color("overlay0")));
+    } else {
+        for assignee in issue.assignees.iter().take(4) {
+            rows.push((format!("@{}", assignee.login), theme.color("green")));
+        }
+    }
+    if let Some(milestone) = issue.milestone.as_ref() {
+        rows.push((String::new(), theme.color("base")));
+        rows.push((
+            format!("{} 里程碑喵~", icons::CLOCK),
+            theme.color("overlay0"),
+        ));
+        rows.push((format::clean_text(&milestone.title), theme.color("yellow")));
+    }
+    let references = app
+        .issue_timeline
+        .iter()
+        .filter(|event| matches!(event.event.as_str(), "cross-referenced" | "referenced"))
+        .count();
+    if references > 0 {
+        rows.push((String::new(), theme.color("base")));
+        rows.push((
+            format!("{} 引用喵~", icons::NETWORK),
+            theme.color("overlay0"),
+        ));
+        rows.push((
+            format!("{references} 处提到这个议题喵~"),
+            theme.color("lavender"),
+        ));
     }
     rows.push((String::new(), theme.color("base")));
     rows.push((
@@ -13174,10 +13588,13 @@ fn draw_local_clone_detail(
         y += 1;
     }
     if y < inner.y + inner.height {
-        fill(
-            frame,
+        // 细线分隔就够啦，整条填色会被当成按钮喵~
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "─".repeat(inner.width as usize),
+                Style::default().fg(theme.color("surface1")),
+            ))),
             Rect::new(inner.x, y, inner.width, 1),
-            theme.color("surface1"),
         );
         y += 1;
     }
@@ -15492,6 +15909,19 @@ fn colorize_icons(buffer: &mut ratatui::buffer::Buffer, theme: &Theme) {
                 .cell((x, y))
                 .map(|cell| cell.symbol().to_string())
                 .unwrap_or_default();
+            let neutral_bg = buffer.cell((x, y)).is_some_and(|cell| {
+                cell.bg == Color::Reset
+                    || cell.bg == theme.color("base")
+                    || cell.bg == theme.color("mantle")
+                    || cell.bg == theme.color("crust")
+                    || cell.bg == theme.color("surface0")
+                    || cell.bg == theme.color("surface1")
+                    || cell.bg == theme.color("surface2")
+            });
+            // 彩色按钮/徽章上的图标跟着按钮前景走，别把图标染成和底色一样喵~
+            if !neutral_bg {
+                continue;
+            }
             if let Some(cell) = buffer.cell_mut((x, y)) {
                 cell.set_fg(icon_tint(&symbol, theme));
             }
@@ -15692,7 +16122,13 @@ mod tests {
         );
         assert!(spans.iter().any(|span| text(span).contains("TIP")));
         assert!(spans.iter().any(|span| text(span).contains("rust")));
-        assert!(spans.iter().any(|span| text(span) == "main"));
+        assert!(lines.iter().any(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+                .contains("fn main")
+        }));
         assert!(lines.iter().all(|line| line.width() <= 80));
         let tasks = markdown_lines("- [x] 完成\n- [ ] 未完成\n", 60, &theme);
         let task_text: String = tasks
@@ -15712,6 +16148,32 @@ mod tests {
             .find(|span| span.content.contains("代码"))
             .unwrap();
         assert_eq!(code_span.style.bg, Some(theme.color("surface0")));
+    }
+
+    #[test]
+    fn code_fence_keeps_leading_indentation() {
+        let paths = crate::config::Paths::for_test("missing".into(), "missing".into());
+        let theme = Theme::load(&paths, "mocha");
+        let markdown =
+            "```rust\n    let x = 1;\n\tif x > 0 {\n        println!(\"ok\");\n    }\n```\n";
+        let lines = markdown_lines(markdown, 60, &theme);
+        let text: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert!(
+            text.iter().any(|line| line.contains("│     let x")),
+            "indentation lost: {text:?}"
+        );
+        assert!(
+            text.iter().any(|line| line.contains("│         println!")),
+            "nested indentation lost: {text:?}"
+        );
     }
 
     #[test]
@@ -16220,6 +16682,22 @@ mod tests {
         let text = buffer_text(terminal.backend().buffer());
         let compact = text.split_whitespace().collect::<String>();
         assert!(compact.contains("Enter看详情"));
+
+        app.notifications[0].subject.subject_type = "Release".to_string();
+        app.notifications[0].subject.url =
+            Some("https://api.github.com/repos/me/demo/releases/1".to_string());
+        app.open_selected_notification_detail();
+        assert_eq!(app.overlay, Some(Overlay::NotificationDetail));
+        terminal.clear().expect("clear terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render notification detail overlay");
+        let text = buffer_text(terminal.backend().buffer())
+            .split_whitespace()
+            .collect::<String>();
+        assert!(text.contains("通知详情"));
+        assert!(text.contains("发行版"));
+        assert!(text.contains("去GitHub"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -16347,9 +16825,33 @@ mod tests {
             body: Some("正文内容".to_string()),
             state: "open".to_string(),
             comments: 1,
+            assignees: vec![crate::model::Owner {
+                login: "alice".to_string(),
+                ..Default::default()
+            }],
+            milestone: Some(crate::model::IssueMilestone {
+                title: "v1 喵~".to_string(),
+                ..Default::default()
+            }),
             ..Default::default()
         });
         app.issue_open_number = Some(7);
+        app.issue_timeline = vec![crate::model::IssueTimelineEvent {
+            event: "cross-referenced".to_string(),
+            actor: Some(crate::model::Owner {
+                login: "bob".to_string(),
+                ..Default::default()
+            }),
+            source: Some(crate::model::TimelineSource {
+                issue: Some(Issue {
+                    number: 9,
+                    title: "引用了这个议题的另一个议题喵~".to_string(),
+                    html_url: "https://github.com/me/demo/issues/9".to_string(),
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        }];
         app.issue_comments = vec![crate::model::IssueComment {
             body: Some("评论内容".to_string()),
             user: Some(crate::model::Owner {
@@ -16368,6 +16870,12 @@ mod tests {
         let compact = text.split_whitespace().collect::<String>();
         assert!(compact.contains("测试议题"));
         assert!(compact.contains("评论内容"));
+        assert!(compact.contains("时间线"));
+        assert!(compact.contains("@bob"));
+        assert!(compact.contains("me/demo#9"));
+        assert!(compact.contains("引用了这个议题的另一个议题"));
+        assert!(compact.contains("@alice"));
+        assert!(compact.contains("v1"));
 
         let gist = crate::model::Gist {
             id: "g1".to_string(),
@@ -16419,6 +16927,24 @@ mod tests {
         assert!(compact.contains("本地克隆"));
         assert!(compact.contains("octo/demo"));
         assert!(compact.contains("检查更新"));
+        let buffer = terminal.backend().buffer();
+        let primary = app.theme.color("blue");
+        let clone_icon = buffer
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == icons::DOWNLOAD_DIR && cell.bg == primary)
+            .expect("clone button icon");
+        assert_eq!(clone_icon.fg, app.theme.on_accent());
+        let enter = app
+            .hitboxes
+            .iter()
+            .find(|hit| hit.action == Action::EnterLocalClone)
+            .map(|hit| hit.rect)
+            .expect("enter local clone button");
+        let above = buffer
+            .cell((enter.x + 1, enter.y.saturating_sub(1)))
+            .expect("separator cell");
+        assert_eq!(above.bg, app.theme.color("mantle"));
         let row = app
             .hitboxes
             .iter()

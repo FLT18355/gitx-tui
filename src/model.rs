@@ -1021,6 +1021,18 @@ pub struct PullRequestLink {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueMilestone {
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Issue {
     #[serde(default)]
     pub id: u64,
@@ -1040,6 +1052,10 @@ pub struct Issue {
     pub user: Option<Owner>,
     #[serde(default)]
     pub labels: Vec<IssueLabel>,
+    #[serde(default)]
+    pub assignees: Vec<Owner>,
+    #[serde(default)]
+    pub milestone: Option<IssueMilestone>,
     #[serde(default)]
     pub comments: u64,
     #[serde(default)]
@@ -1169,6 +1185,53 @@ impl IssueComment {
             .map(str::trim)
             .filter(|body| !body.is_empty())
             .unwrap_or("（空评论喵~）")
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TimelineSource {
+    #[serde(default)]
+    pub issue: Option<Issue>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TimelineRename {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueTimelineEvent {
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub actor: Option<Owner>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub source: Option<TimelineSource>,
+    #[serde(default)]
+    pub commit_id: Option<String>,
+    #[serde(default)]
+    pub label: Option<IssueLabel>,
+    #[serde(default)]
+    pub assignee: Option<Owner>,
+    #[serde(default)]
+    pub milestone: Option<IssueMilestone>,
+    #[serde(default)]
+    pub rename: Option<TimelineRename>,
+    #[serde(default)]
+    pub requested_reviewer: Option<Owner>,
+}
+
+impl IssueTimelineEvent {
+    pub fn actor_login(&self) -> &str {
+        self.actor
+            .as_ref()
+            .map(|actor| actor.login.as_str())
+            .unwrap_or("")
     }
 }
 
@@ -1545,5 +1608,38 @@ mod tests {
         let languages: std::collections::HashMap<String, u64> =
             serde_json::from_str(r#"{"Rust": 2048, "Shell": 128}"#).unwrap();
         assert_eq!(languages["Rust"], 2048);
+    }
+
+    #[test]
+    fn parses_issue_timeline_references() {
+        let raw = r#"{
+            "event": "cross-referenced",
+            "actor": {"login": "bob"},
+            "created_at": "2026-01-01T00:00:00Z",
+            "source": {
+                "type": "issue",
+                "issue": {
+                    "number": 9,
+                    "title": "引用来源",
+                    "html_url": "https://github.com/me/demo/issues/9",
+                    "state": "open"
+                }
+            }
+        }"#;
+        let event: IssueTimelineEvent = serde_json::from_str(raw).unwrap();
+        assert_eq!(event.actor_login(), "bob");
+        let source = event.source.unwrap().issue.unwrap();
+        assert_eq!(source.number, 9);
+        assert_eq!(source.title, "引用来源");
+
+        let raw = r#"{
+            "number": 7,
+            "title": "议题",
+            "assignees": [{"login": "alice"}],
+            "milestone": {"number": 1, "title": "v1", "state": "open"}
+        }"#;
+        let issue: Issue = serde_json::from_str(raw).unwrap();
+        assert_eq!(issue.assignees[0].login, "alice");
+        assert_eq!(issue.milestone.as_ref().unwrap().title, "v1");
     }
 }
