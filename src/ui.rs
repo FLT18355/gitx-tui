@@ -80,6 +80,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(Overlay::EditRepo) => draw_repo_edit_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::CloneRepo) => draw_clone_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::LocalClone) => draw_local_clone_overlay(frame, app, &theme, area, &mut hits),
+        Some(Overlay::LocalBranches) => {
+            draw_local_branch_overlay(frame, app, &theme, area, &mut hits)
+        }
         Some(Overlay::DeleteLocalClone) => {
             draw_delete_local_clone_overlay(frame, app, &theme, area, &mut hits)
         }
@@ -513,7 +516,7 @@ fn hints_for(app: &App) -> &'static str {
         Page::Files => "j/k 滚动  h/l 横移  w 换行  y 复制路径  d 下载  o 浏览器  r 重读喵~",
         Page::Network => "j/k 挑  Tab 换页  Enter 主页  f 关注/取关  o 浏览器  r 刷新  Esc 返回喵~",
         Page::LocalClones => {
-            "j/k 挑  Enter 进入  p Pull  u 检查更新  d 删除  o 目录  n 克隆  e 改目录喵~"
+            "j/k 挑  Enter 进入  p Pull  u 检查  b 分支  y 复制路径  O 浏览器  d 删除  o 目录喵~"
         }
     }
 }
@@ -12971,7 +12974,7 @@ fn draw_local_clone_summary(frame: &mut Frame, app: &App, theme: &Theme, area: R
         let tips = [
             "n 克隆 · Enter 进入",
             "p Pull · u 检查更新",
-            "d 删除 · o 打开目录",
+            "b 分支 · y 复制路径 · O 浏览器",
         ];
         for (index, line) in tips.into_iter().enumerate() {
             frame.render_widget(
@@ -13202,6 +13205,11 @@ fn draw_local_narrow_actions(
         (
             icons::label(icons::REFRESH, "检查更新喵~"),
             Action::CheckLocalClone,
+            false,
+        ),
+        (
+            icons::label(icons::BRANCH, "分支喵~"),
+            Action::OpenLocalCloneBranches,
             false,
         ),
     ];
@@ -13592,6 +13600,15 @@ fn draw_local_clone_detail(
             theme.color("lavender"),
         ),
         (
+            "上游喵~",
+            if clone.upstream.is_empty() {
+                "没有上游喵~".to_string()
+            } else {
+                clone.upstream.clone()
+            },
+            theme.color("overlay0"),
+        ),
+        (
             "状态喵~",
             if clone.dirty == 0 {
                 "干净喵~".to_string()
@@ -13646,6 +13663,46 @@ fn draw_local_clone_detail(
         );
         y += 1;
     }
+    let action_room = 7u16;
+    let file_budget = (inner.y + inner.height)
+        .saturating_sub(y + action_room)
+        .min(5) as usize;
+    if file_budget > 0 && !clone.files.is_empty() {
+        for file in clone.files.iter().take(file_budget) {
+            let color = if file.untracked() {
+                theme.color("overlay0")
+            } else if file.index == 'D' || file.worktree == 'D' {
+                theme.color("red")
+            } else {
+                theme.color("peach")
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        format!("{} ", file.status_label()),
+                        Style::default().fg(color),
+                    ),
+                    Span::styled(
+                        format::truncate(&file.path, inner.width.saturating_sub(8) as usize),
+                        Style::default().fg(theme.color("subtext0")),
+                    ),
+                ])),
+                Rect::new(inner.x, y, inner.width, 1),
+            );
+            y += 1;
+        }
+        if clone.files.len() > file_budget && y < inner.y + inner.height - action_room {
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "… 还有 {} 个改动喵~",
+                    clone.files.len() - file_budget
+                ))
+                .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(inner.x, y, inner.width, 1),
+            );
+            y += 1;
+        }
+    }
     if y < inner.y + inner.height {
         // 细线分隔就够啦，整条填色会被当成按钮喵~
         frame.render_widget(
@@ -13685,6 +13742,20 @@ fn draw_local_clone_detail(
         );
         y += 1;
     }
+    let branch = icons::label(icons::BRANCH, "切换分支喵~");
+    if y < inner.y + inner.height {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(inner.x, y, inner.width, 1),
+            &branch,
+            Action::OpenLocalCloneBranches,
+            false,
+        );
+        y += 1;
+    }
     let pull = icons::label(icons::DOWNLOAD, "Pull喵~");
     let pull_width = format::text_width(&pull) as u16 + 4;
     let dir = icons::label(icons::FOLDER_OPEN, "目录喵~");
@@ -13709,6 +13780,35 @@ fn draw_local_clone_detail(
                 Rect::new(inner.x + pull_width + 1, y, dir_width, 1),
                 &dir,
                 Action::OpenLocalCloneDir,
+                false,
+            );
+        }
+        y += 1;
+    }
+    let copy = icons::label(icons::COPY, "复制路径喵~");
+    let copy_width = format::text_width(&copy) as u16 + 4;
+    let remote = icons::label(icons::GLOBE, "浏览器喵~");
+    let remote_width = format::text_width(&remote) as u16 + 4;
+    if y < inner.y + inner.height {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(inner.x, y, copy_width.min(inner.width), 1),
+            &copy,
+            Action::CopyLocalClonePath,
+            false,
+        );
+        if copy_width + 1 + remote_width <= inner.width {
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(inner.x + copy_width + 1, y, remote_width, 1),
+                &remote,
+                Action::OpenLocalCloneRemote,
                 false,
             );
         }
@@ -13825,6 +13925,122 @@ fn draw_local_clone_overlay(
         &confirm,
         Action::ConfirmLocalClone,
         true,
+    );
+}
+
+fn draw_local_branch_overlay(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    let (rect, inner) = overlay_panel(
+        frame,
+        theme,
+        area,
+        62,
+        20,
+        &icons::label(icons::BRANCH, "切换分支喵~"),
+    );
+    app.layout.overlay = rect;
+    let Some(clone) = app.selected_local_clone() else {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "没有选本地克隆喵~",
+            "先挑一个克隆再换分支嘛喵~",
+        );
+        return;
+    };
+    frame.render_widget(
+        Paragraph::new(format!(
+            "{} · 现在在 {} 喵~",
+            format::truncate(&clone.name, inner.width.saturating_sub(14) as usize),
+            format::truncate(&clone.branch, 12)
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    let list_y = inner.y + 3;
+    let list_height = inner.height.saturating_sub(5).max(1) as usize;
+    if app.local_clone_branch_loading {
+        draw_center_message(
+            frame,
+            theme,
+            Rect::new(inner.x, list_y, inner.width, list_height as u16),
+            &format!("{} 正在翻分支喵~...", app.spinner()),
+            "本地分支很快就好喵~",
+        );
+        return;
+    }
+    if app.local_clone_branches.is_empty() {
+        draw_center_message(
+            frame,
+            theme,
+            Rect::new(inner.x, list_y, inner.width, list_height as u16),
+            "没有本地分支喵~",
+            "这个仓库还没有分支，先提交一次嘛喵~",
+        );
+        return;
+    }
+    let selected = app
+        .local_clone_branch_selected
+        .min(app.local_clone_branches.len() - 1);
+    let start = selected.saturating_sub(list_height.saturating_sub(1));
+    let end = (start + list_height).min(app.local_clone_branches.len());
+    for (offset, (index, branch)) in app
+        .local_clone_branches
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(end - start)
+        .enumerate()
+    {
+        let row = Rect::new(inner.x, list_y + offset as u16, inner.width, 1);
+        let current = branch == &clone.branch;
+        if index == selected {
+            fill(frame, row, theme.color("surface0"));
+        }
+        let marker = if current { "●" } else { "○" };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{marker} "),
+                    Style::default().fg(if current {
+                        theme.color("green")
+                    } else {
+                        theme.color("overlay0")
+                    }),
+                ),
+                Span::styled(
+                    format::truncate(branch, inner.width.saturating_sub(5) as usize),
+                    Style::default().fg(if index == selected {
+                        theme.color("blue")
+                    } else {
+                        theme.color("subtext0")
+                    }),
+                ),
+                Span::styled(
+                    if current { "  当前喵~" } else { "" },
+                    Style::default().fg(theme.color("overlay0")),
+                ),
+            ])),
+            row,
+        );
+        register(hits, row, Action::SelectLocalBranch(index));
+    }
+    frame.render_widget(
+        Paragraph::new("j/k 挑   Enter 切换   r 重读   Esc 关闭喵~")
+            .alignment(Alignment::Center)
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(
+            inner.x,
+            inner.y + inner.height.saturating_sub(1),
+            inner.width,
+            1,
+        ),
     );
 }
 
@@ -17004,6 +17220,38 @@ mod tests {
             .cell((enter.x + 1, enter.y.saturating_sub(1)))
             .expect("separator cell");
         assert_eq!(above.bg, app.theme.color("mantle"));
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::OpenLocalCloneBranches)
+        );
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::CopyLocalClonePath)
+        );
+        app.local_clone_branches = vec!["main".to_string(), "dev".to_string()];
+        app.local_clone_branch_loading = false;
+        app.overlay = Some(Overlay::LocalBranches);
+        terminal.clear().expect("clear terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render local branch overlay");
+        let text = buffer_text(terminal.backend().buffer())
+            .split_whitespace()
+            .collect::<String>();
+        assert!(text.contains("切换分支"));
+        assert!(text.contains("dev"));
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::SelectLocalBranch(1))
+        );
+        app.overlay = None;
+        terminal.clear().expect("clear terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render local clones again");
         let row = app
             .hitboxes
             .iter()

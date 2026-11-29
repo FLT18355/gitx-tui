@@ -195,6 +195,7 @@ pub enum Overlay {
     EditRepo,
     CloneRepo,
     LocalClone,
+    LocalBranches,
     DeleteLocalClone,
     Cache,
     RunWorkflow,
@@ -373,6 +374,10 @@ pub enum Action {
     ConfirmDeleteLocalClone,
     OpenLocalCloneDir,
     OpenLocalClonesDir,
+    OpenLocalCloneBranches,
+    SelectLocalBranch(usize),
+    CopyLocalClonePath,
+    OpenLocalCloneRemote,
     StartLocalClone,
     StartLocalCloneDirEdit,
     ToggleFileTree,
@@ -1030,6 +1035,11 @@ enum Msg {
     },
     LocalCloneChecked(Result<LocalClone, String>),
     LocalClonePulled(Result<LocalClone, String>),
+    LocalCloneBranches {
+        path: std::path::PathBuf,
+        result: Result<Vec<String>, String>,
+    },
+    LocalCloneBranchSwitched(Result<LocalClone, String>),
     LocalCloneDeleted {
         path: std::path::PathBuf,
         result: Result<(), String>,
@@ -1471,6 +1481,9 @@ pub struct App {
     pub local_clone_dir_input: TextInput,
     pub local_clone_input: TextInput,
     pub local_clone_error: Option<String>,
+    pub local_clone_branches: Vec<String>,
+    pub local_clone_branch_selected: usize,
+    pub local_clone_branch_loading: bool,
     pub star_loading: Option<String>,
     pub language_selected: usize,
     pub language_offset: usize,
@@ -1812,6 +1825,9 @@ impl App {
             local_clone_dir_input: TextInput::new(local_clone_dir_initial),
             local_clone_input: TextInput::new(""),
             local_clone_error: None,
+            local_clone_branches: Vec::new(),
+            local_clone_branch_selected: 0,
+            local_clone_branch_loading: false,
             star_loading: None,
             language_selected: 0,
             language_offset: 0,
@@ -3577,6 +3593,35 @@ impl App {
                         let name = clone.name.clone();
                         self.replace_local_clone(clone);
                         self.set_status(StatusKind::Ok, &format!("{name} Pull 好啦喵~"));
+                    }
+                    Err(error) => self.set_status(StatusKind::Error, &error),
+                }
+            }
+            Msg::LocalCloneBranches { path, result } => {
+                self.local_clone_branch_loading = false;
+                let current = self.selected_local_clone().map(|clone| clone.path);
+                if current.as_deref() != Some(path.as_path()) {
+                    return;
+                }
+                match result {
+                    Ok(branches) => {
+                        self.local_clone_branches = branches;
+                        self.local_clone_branch_selected = self
+                            .local_clone_branch_selected
+                            .min(self.local_clone_branches.len().saturating_sub(1));
+                    }
+                    Err(error) => self.set_status(StatusKind::Error, &error),
+                }
+            }
+            Msg::LocalCloneBranchSwitched(result) => {
+                self.local_clone_busy = None;
+                match result {
+                    Ok(clone) => {
+                        let name = clone.name.clone();
+                        let branch = clone.branch.clone();
+                        self.replace_local_clone(clone);
+                        self.overlay = None;
+                        self.set_status(StatusKind::Ok, &format!("{name} 切到分支 {branch} 啦喵~"));
                     }
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
@@ -8414,6 +8459,94 @@ impl App {
         });
     }
 
+    pub fn copy_local_clone_path(&mut self) {
+        let Some(clone) = self.selected_local_clone() else {
+            self.set_status(StatusKind::Info, "先挑一个本地克隆嘛喵~");
+            return;
+        };
+        self.copy_text(&clone.path.display().to_string(), "本地路径喵~");
+    }
+
+    pub fn open_selected_local_clone_remote(&mut self) {
+        let Some(clone) = self.selected_local_clone() else {
+            self.set_status(StatusKind::Info, "先挑一个本地克隆嘛喵~");
+            return;
+        };
+        let Some(full_name) = clone.full_name.as_deref() else {
+            self.set_status(StatusKind::Info, "这个克隆没有 GitHub 远端喵~");
+            return;
+        };
+        self.open_url(&format!("https://github.com/{full_name}"));
+    }
+
+    pub fn open_local_clone_branches(&mut self) {
+        if self.local_clone_busy.is_some() {
+            self.set_status(StatusKind::Info, "人家还在忙上一个本地操作喵~");
+            return;
+        }
+        let Some(clone) = self.selected_local_clone() else {
+            self.set_status(StatusKind::Info, "先挑一个本地克隆嘛喵~");
+            return;
+        };
+        self.local_clone_branches.clear();
+        self.local_clone_branch_selected = 0;
+        self.local_clone_branch_loading = true;
+        self.overlay = Some(Overlay::LocalBranches);
+        let path = clone.path;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = local::branches(&path);
+            let _ = tx.send(Msg::LocalCloneBranches { path, result });
+        });
+    }
+
+    pub fn move_local_branch_selection(&mut self, delta: i32) {
+        if self.local_clone_branches.is_empty() {
+            self.local_clone_branch_selected = 0;
+            return;
+        }
+        let last = self.local_clone_branches.len() - 1;
+        self.local_clone_branch_selected =
+            (self.local_clone_branch_selected as i32 + delta).clamp(0, last as i32) as usize;
+    }
+
+    pub fn select_local_branch(&mut self, index: usize) {
+        self.local_clone_branch_selected =
+            index.min(self.local_clone_branches.len().saturating_sub(1));
+    }
+
+    pub fn confirm_local_branch(&mut self) {
+        if self.local_clone_busy.is_some() {
+            return;
+        }
+        let Some(clone) = self.selected_local_clone() else {
+            return;
+        };
+        let Some(branch) = self
+            .local_clone_branches
+            .get(self.local_clone_branch_selected)
+            .cloned()
+        else {
+            return;
+        };
+        if branch == clone.branch {
+            self.overlay = None;
+            self.set_status(StatusKind::Info, "已经在这个分支上啦喵~");
+            return;
+        }
+        self.local_clone_busy = Some(format!("正在切到 {branch} 喵~"));
+        self.set_status(
+            StatusKind::Info,
+            &format!("正在把 {} 切到分支 {branch} 喵~", clone.name),
+        );
+        let path = clone.path;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = local::switch_branch(&path, &branch);
+            let _ = tx.send(Msg::LocalCloneBranchSwitched(result));
+        });
+    }
+
     pub fn open_delete_local_clone(&mut self) {
         if self.local_clone_busy.is_some() {
             self.set_status(StatusKind::Info, "人家还在忙上一个本地操作喵~");
@@ -10399,6 +10532,27 @@ impl App {
             }
             return;
         }
+        if self.overlay == Some(Overlay::LocalBranches) {
+            if self.local_clone_busy.is_some() {
+                return;
+            }
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
+                KeyCode::Up | KeyCode::Char('k') => self.move_local_branch_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.move_local_branch_selection(1),
+                KeyCode::Home | KeyCode::Char('g') => {
+                    self.local_clone_branch_selected = 0;
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    self.local_clone_branch_selected =
+                        self.local_clone_branches.len().saturating_sub(1);
+                }
+                KeyCode::Enter => self.confirm_local_branch(),
+                KeyCode::Char('r') => self.open_local_clone_branches(),
+                _ => {}
+            }
+            return;
+        }
         if self.overlay == Some(Overlay::DeleteLocalClone) {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
@@ -10560,6 +10714,18 @@ impl App {
                 }
                 KeyCode::Char('u') => {
                     self.check_selected_local_clone();
+                    return;
+                }
+                KeyCode::Char('b') => {
+                    self.open_local_clone_branches();
+                    return;
+                }
+                KeyCode::Char('y') => {
+                    self.copy_local_clone_path();
+                    return;
+                }
+                KeyCode::Char('O') => {
+                    self.open_selected_local_clone_remote();
                     return;
                 }
                 KeyCode::Char('d') => {
@@ -12022,6 +12188,10 @@ impl App {
             Action::ConfirmDeleteLocalClone => self.confirm_delete_local_clone(),
             Action::OpenLocalCloneDir => self.open_local_clone_dir(),
             Action::OpenLocalClonesDir => self.open_local_clones_root(),
+            Action::OpenLocalCloneBranches => self.open_local_clone_branches(),
+            Action::SelectLocalBranch(index) => self.select_local_branch(index),
+            Action::CopyLocalClonePath => self.copy_local_clone_path(),
+            Action::OpenLocalCloneRemote => self.open_selected_local_clone_remote(),
             Action::StartLocalClone => self.start_local_clone(),
             Action::StartLocalCloneDirEdit => self.start_local_clone_dir_edit(),
             Action::ToggleFileTree => self.toggle_file_tree(),

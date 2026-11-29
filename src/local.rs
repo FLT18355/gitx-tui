@@ -117,12 +117,14 @@ pub struct LocalClone {
     pub path: PathBuf,
     pub name: String,
     pub branch: String,
+    pub upstream: String,
     pub remote: String,
     pub full_name: Option<String>,
     pub dirty: usize,
     pub ahead: u32,
     pub behind: u32,
     pub checked: bool,
+    pub files: Vec<StatusFile>,
 }
 
 /// 扫一遍本地克隆目录，只收有 .git 的子目录喵~
@@ -159,7 +161,7 @@ fn read_clone(path: &Path, checked: bool) -> Result<LocalClone, String> {
         .unwrap_or("repo")
         .to_string();
     let status = git(path, &["status", "--porcelain=v1", "--branch"])?;
-    let (branch, _upstream, ahead, behind, files) = parse_status(&status);
+    let (branch, upstream, ahead, behind, files) = parse_status(&status);
     let remote = git(path, &["remote", "get-url", "origin"])
         .unwrap_or_default()
         .trim()
@@ -169,12 +171,14 @@ fn read_clone(path: &Path, checked: bool) -> Result<LocalClone, String> {
         path: path.to_path_buf(),
         name,
         branch,
+        upstream,
         remote,
         full_name,
         dirty: files.len(),
         ahead,
         behind,
         checked,
+        files,
     })
 }
 
@@ -187,6 +191,32 @@ pub fn check_clone(path: &Path) -> Result<LocalClone, String> {
 /// Pull 只用 fast-forward，遇到冲突就停下来让主人自己处理喵~
 pub fn pull_clone(path: &Path) -> Result<LocalClone, String> {
     git(path, &["pull", "--ff-only"])?;
+    read_clone(path, true)
+}
+
+/// 列出本地分支，当前分支放最前面喵~
+pub fn branches(path: &Path) -> Result<Vec<String>, String> {
+    let raw = git(
+        path,
+        &[
+            "branch",
+            "--format=%(refname:short)",
+            "--sort=-committerdate",
+        ],
+    )?;
+    let mut names: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    names.dedup();
+    Ok(names)
+}
+
+/// 切分支后顺手把新状态读回来喵~
+pub fn switch_branch(path: &Path, branch: &str) -> Result<LocalClone, String> {
+    git(path, &["checkout", branch])?;
     read_clone(path, true)
 }
 
@@ -504,6 +534,20 @@ mod tests {
         let pulled = pull_clone(&target).unwrap();
         assert_eq!(pulled.behind, 0);
         assert_eq!(pulled.dirty, 0);
+        assert_eq!(pulled.upstream, "origin/main");
+        assert!(pulled.files.is_empty());
+
+        assert!(run(Some(&target), &["checkout", "-qb", "dev"]));
+        let names = branches(&target).unwrap();
+        assert!(names.iter().any(|name| name == "dev"));
+        assert!(names.iter().any(|name| name == "main"));
+        let switched = switch_branch(&target, "main").unwrap();
+        assert_eq!(switched.branch, "main");
+
+        std::fs::write(target.join("README.md"), "local change\n").unwrap();
+        let dirty = check_clone(&target).unwrap();
+        assert_eq!(dirty.dirty, 1);
+        assert_eq!(dirty.files[0].path, "README.md");
 
         delete_clone(&root, &target).unwrap();
         assert!(!target.exists());
