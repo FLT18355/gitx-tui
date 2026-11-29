@@ -11016,6 +11016,40 @@ fn draw_new_issue_overlay(
     );
 }
 
+fn squash_title_label(value: &str) -> &'static str {
+    match value {
+        "" => "默认喵~",
+        "COMMIT_OR_PR_TITLE" => "提交或 PR 标题喵~",
+        _ => "PR 标题喵~",
+    }
+}
+
+fn squash_message_label(value: &str) -> &'static str {
+    match value {
+        "" => "默认喵~",
+        "PR_BODY" => "PR 正文喵~",
+        "BLANK" => "空白喵~",
+        _ => "提交信息喵~",
+    }
+}
+
+fn merge_title_label(value: &str) -> &'static str {
+    match value {
+        "" => "默认喵~",
+        "MERGE_MESSAGE" => "合并信息喵~",
+        _ => "PR 标题喵~",
+    }
+}
+
+fn merge_message_label(value: &str) -> &'static str {
+    match value {
+        "" => "默认喵~",
+        "PR_TITLE" => "PR 标题喵~",
+        "BLANK" => "空白喵~",
+        _ => "PR 正文喵~",
+    }
+}
+
 fn draw_repo_edit_overlay(
     frame: &mut Frame,
     app: &mut App,
@@ -11071,6 +11105,7 @@ fn draw_repo_edit_overlay(
         "简介",
         "主页",
         "主题",
+        "默认分支",
         "可见性",
         "归档",
         "议题",
@@ -11078,6 +11113,7 @@ fn draw_repo_edit_overlay(
         "Wiki",
         "项目",
         "模板",
+        "允许 Fork",
         "压缩合并",
         "合并提交",
         "变基合并",
@@ -11085,6 +11121,11 @@ fn draw_repo_edit_overlay(
         "删分支",
         "更新分支",
         "签名提交",
+        "Squash 标题",
+        "Squash 内容",
+        "合并标题",
+        "合并内容",
+        "Squash 默认",
     ];
     let visible = inner.height.saturating_sub(7).max(1) as usize;
     let offset = edit.row.saturating_sub(visible.saturating_sub(1));
@@ -11117,7 +11158,8 @@ fn draw_repo_edit_overlay(
             1 => visible_input(&edit.description, editing, value_width),
             2 => visible_input(&edit.homepage, editing, value_width),
             3 => visible_input(&edit.topics, editing, value_width),
-            4 => (
+            4 => visible_input(&edit.default_branch, editing, value_width),
+            5 => (
                 if edit.private {
                     "私有 · 只有自己能看到喵~".to_string()
                 } else {
@@ -11125,7 +11167,7 @@ fn draw_repo_edit_overlay(
                 },
                 0,
             ),
-            5 => (
+            6 => (
                 if edit.archived {
                     "已归档 · 只读状态喵~".to_string()
                 } else {
@@ -11133,24 +11175,40 @@ fn draw_repo_edit_overlay(
                 },
                 0,
             ),
-            6 => (toggle(edit.has_issues), 0),
-            7 => (toggle(edit.has_discussions), 0),
-            8 => (toggle(edit.has_wiki), 0),
-            9 => (toggle(edit.has_projects), 0),
-            10 => (toggle(edit.is_template), 0),
-            11 => (toggle(edit.allow_squash_merge), 0),
-            12 => (toggle(edit.allow_merge_commit), 0),
-            13 => (toggle(edit.allow_rebase_merge), 0),
-            14 => (toggle(edit.allow_auto_merge), 0),
-            15 => (toggle(edit.delete_branch_on_merge), 0),
-            16 => (toggle(edit.allow_update_branch), 0),
-            _ => (toggle(edit.web_commit_signoff_required), 0),
+            7 => (toggle(edit.has_issues), 0),
+            8 => (toggle(edit.has_discussions), 0),
+            9 => (toggle(edit.has_wiki), 0),
+            10 => (toggle(edit.has_projects), 0),
+            11 => (toggle(edit.is_template), 0),
+            12 => (toggle(edit.allow_forking), 0),
+            13 => (toggle(edit.allow_squash_merge), 0),
+            14 => (toggle(edit.allow_merge_commit), 0),
+            15 => (toggle(edit.allow_rebase_merge), 0),
+            16 => (toggle(edit.allow_auto_merge), 0),
+            17 => (toggle(edit.delete_branch_on_merge), 0),
+            18 => (toggle(edit.allow_update_branch), 0),
+            19 => (toggle(edit.web_commit_signoff_required), 0),
+            20 => (
+                squash_title_label(&edit.squash_merge_commit_title).to_string(),
+                0,
+            ),
+            21 => (
+                squash_message_label(&edit.squash_merge_commit_message).to_string(),
+                0,
+            ),
+            22 => (merge_title_label(&edit.merge_commit_title).to_string(), 0),
+            23 => (
+                merge_message_label(&edit.merge_commit_message).to_string(),
+                0,
+            ),
+            _ => (toggle(edit.use_squash_pr_title_as_default), 0),
         };
         let empty = match row {
             0 => edit.name.is_empty(),
             1 => edit.description.is_empty(),
             2 => edit.homepage.is_empty(),
             3 => edit.topics.is_empty(),
+            4 => edit.default_branch.is_empty(),
             _ => false,
         };
         let placeholder = match row {
@@ -11158,6 +11216,7 @@ fn draw_repo_edit_overlay(
             1 => "还没写简介喵~",
             2 => "没有主页喵~",
             3 => "还没有主题喵~",
+            4 => "默认分支不能空喵~",
             _ => "",
         };
         let shown = if empty {
@@ -16392,7 +16451,7 @@ mod tests {
             ..Default::default()
         };
         let mut edit = crate::app::RepoEdit::from_repo(&repo);
-        edit.row = 17;
+        edit.row = 24;
         app.repo_edit = Some(edit);
         app.overlay = Some(Overlay::EditRepo);
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30))
@@ -16403,13 +16462,13 @@ mod tests {
         let text = buffer_text(terminal.backend().buffer())
             .split_whitespace()
             .collect::<String>();
-        for label in ["签名提交", "更新分支", "压缩合并"] {
+        for label in ["签名提交", "Squash标题", "合并内容", "Squash默认"] {
             assert!(text.contains(label), "missing {label}");
         }
         assert!(
             app.hitboxes
                 .iter()
-                .any(|hit| hit.action == Action::EditRepoRow(17))
+                .any(|hit| hit.action == Action::EditRepoRow(24))
         );
         let _ = std::fs::remove_dir_all(dir);
     }

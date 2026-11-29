@@ -662,6 +662,8 @@ pub fn cache_groups() -> Vec<CacheGroup> {
     ]
 }
 
+pub const REPO_EDIT_LAST_ROW: usize = 24;
+
 #[derive(Clone)]
 pub struct RepoEdit {
     pub full_name: String,
@@ -670,6 +672,7 @@ pub struct RepoEdit {
     pub description: TextInput,
     pub homepage: TextInput,
     pub topics: TextInput,
+    pub default_branch: TextInput,
     pub private: bool,
     pub archived: bool,
     pub has_issues: bool,
@@ -677,6 +680,7 @@ pub struct RepoEdit {
     pub has_wiki: bool,
     pub has_projects: bool,
     pub is_template: bool,
+    pub allow_forking: bool,
     pub allow_squash_merge: bool,
     pub allow_merge_commit: bool,
     pub allow_rebase_merge: bool,
@@ -684,6 +688,11 @@ pub struct RepoEdit {
     pub delete_branch_on_merge: bool,
     pub allow_update_branch: bool,
     pub web_commit_signoff_required: bool,
+    pub use_squash_pr_title_as_default: bool,
+    pub squash_merge_commit_title: String,
+    pub squash_merge_commit_message: String,
+    pub merge_commit_title: String,
+    pub merge_commit_message: String,
     pub row: usize,
     pub editing: bool,
     pub saving: bool,
@@ -699,6 +708,7 @@ impl RepoEdit {
             description: TextInput::new(repo.description.clone().unwrap_or_default()),
             homepage: TextInput::new(repo.homepage.clone().unwrap_or_default()),
             topics: TextInput::new(repo.topics.join(" ")),
+            default_branch: TextInput::new(repo.default_branch.clone()),
             private: repo.private,
             archived: repo.archived,
             has_issues: repo.has_issues,
@@ -706,6 +716,7 @@ impl RepoEdit {
             has_wiki: repo.has_wiki,
             has_projects: repo.has_projects,
             is_template: repo.is_template,
+            allow_forking: repo.allow_forking,
             allow_squash_merge: repo.allow_squash_merge,
             allow_merge_commit: repo.allow_merge_commit,
             allow_rebase_merge: repo.allow_rebase_merge,
@@ -713,6 +724,11 @@ impl RepoEdit {
             delete_branch_on_merge: repo.delete_branch_on_merge,
             allow_update_branch: repo.allow_update_branch,
             web_commit_signoff_required: repo.web_commit_signoff_required,
+            use_squash_pr_title_as_default: repo.use_squash_pr_title_as_default,
+            squash_merge_commit_title: repo.squash_merge_commit_title.clone(),
+            squash_merge_commit_message: repo.squash_merge_commit_message.clone(),
+            merge_commit_title: repo.merge_commit_title.clone(),
+            merge_commit_message: repo.merge_commit_message.clone(),
             row: 0,
             editing: false,
             saving: false,
@@ -729,6 +745,43 @@ impl RepoEdit {
             .map(|topic| topic.trim_start_matches('#').to_ascii_lowercase())
             .collect()
     }
+
+    pub fn cycle_squash_title(&mut self) {
+        self.squash_merge_commit_title = next_choice(
+            &self.squash_merge_commit_title,
+            &["PR_TITLE", "COMMIT_OR_PR_TITLE"],
+        );
+    }
+
+    pub fn cycle_squash_message(&mut self) {
+        self.squash_merge_commit_message = next_choice(
+            &self.squash_merge_commit_message,
+            &["COMMIT_MESSAGES", "PR_BODY", "BLANK"],
+        );
+    }
+
+    pub fn cycle_merge_title(&mut self) {
+        self.merge_commit_title =
+            next_choice(&self.merge_commit_title, &["PR_TITLE", "MERGE_MESSAGE"]);
+    }
+
+    pub fn cycle_merge_message(&mut self) {
+        self.merge_commit_message = next_choice(
+            &self.merge_commit_message,
+            &["PR_BODY", "PR_TITLE", "BLANK"],
+        );
+    }
+}
+
+fn next_choice(current: &str, choices: &[&str]) -> String {
+    if current.is_empty() {
+        return choices[0].to_string();
+    }
+    let index = choices
+        .iter()
+        .position(|choice| *choice == current)
+        .unwrap_or(0);
+    choices[(index + 1) % choices.len()].to_string()
 }
 
 fn repo_edit_input(edit: &mut RepoEdit, row: usize) -> Option<&mut TextInput> {
@@ -737,6 +790,7 @@ fn repo_edit_input(edit: &mut RepoEdit, row: usize) -> Option<&mut TextInput> {
         1 => Some(&mut edit.description),
         2 => Some(&mut edit.homepage),
         3 => Some(&mut edit.topics),
+        4 => Some(&mut edit.default_branch),
         _ => None,
     }
 }
@@ -4824,7 +4878,7 @@ impl App {
         let Some(edit) = self.repo_edit.as_mut() else {
             return;
         };
-        let next = (edit.row as i32 + delta).clamp(0, 17) as usize;
+        let next = (edit.row as i32 + delta).clamp(0, REPO_EDIT_LAST_ROW as i32) as usize;
         edit.row = next;
     }
 
@@ -4845,18 +4899,24 @@ impl App {
             return;
         };
         match row {
-            6 => edit.has_issues = !edit.has_issues,
-            7 => edit.has_discussions = !edit.has_discussions,
-            8 => edit.has_wiki = !edit.has_wiki,
-            9 => edit.has_projects = !edit.has_projects,
-            10 => edit.is_template = !edit.is_template,
-            11 => edit.allow_squash_merge = !edit.allow_squash_merge,
-            12 => edit.allow_merge_commit = !edit.allow_merge_commit,
-            13 => edit.allow_rebase_merge = !edit.allow_rebase_merge,
-            14 => edit.allow_auto_merge = !edit.allow_auto_merge,
-            15 => edit.delete_branch_on_merge = !edit.delete_branch_on_merge,
-            16 => edit.allow_update_branch = !edit.allow_update_branch,
-            17 => edit.web_commit_signoff_required = !edit.web_commit_signoff_required,
+            7 => edit.has_issues = !edit.has_issues,
+            8 => edit.has_discussions = !edit.has_discussions,
+            9 => edit.has_wiki = !edit.has_wiki,
+            10 => edit.has_projects = !edit.has_projects,
+            11 => edit.is_template = !edit.is_template,
+            12 => edit.allow_forking = !edit.allow_forking,
+            13 => edit.allow_squash_merge = !edit.allow_squash_merge,
+            14 => edit.allow_merge_commit = !edit.allow_merge_commit,
+            15 => edit.allow_rebase_merge = !edit.allow_rebase_merge,
+            16 => edit.allow_auto_merge = !edit.allow_auto_merge,
+            17 => edit.delete_branch_on_merge = !edit.delete_branch_on_merge,
+            18 => edit.allow_update_branch = !edit.allow_update_branch,
+            19 => edit.web_commit_signoff_required = !edit.web_commit_signoff_required,
+            20 => edit.cycle_squash_title(),
+            21 => edit.cycle_squash_message(),
+            22 => edit.cycle_merge_title(),
+            23 => edit.cycle_merge_message(),
+            24 => edit.use_squash_pr_title_as_default = !edit.use_squash_pr_title_as_default,
             _ => {}
         }
     }
@@ -4876,6 +4936,12 @@ impl App {
         if name.is_empty() {
             edit.saving = false;
             edit.error = Some("仓库名不能空着呀喵~".to_string());
+            return;
+        }
+        let default_branch = edit.default_branch.value.trim().to_string();
+        if default_branch.is_empty() {
+            edit.saving = false;
+            edit.error = Some("默认分支不能空着呀喵~".to_string());
             return;
         }
         let base = &edit.base;
@@ -4915,6 +4981,11 @@ impl App {
             .map(|topic| topic.to_ascii_lowercase())
             .collect();
         set("topics", topics != base_topics, serde_json::json!(topics));
+        set(
+            "default_branch",
+            default_branch != base.default_branch.trim(),
+            serde_json::Value::String(default_branch),
+        );
         // 只提交改过的字段：列表缓存可能缺字段，整包提交会触发 422。
         set(
             "private",
@@ -4952,6 +5023,11 @@ impl App {
             serde_json::json!(edit.is_template),
         );
         set(
+            "allow_forking",
+            edit.allow_forking != base.allow_forking,
+            serde_json::json!(edit.allow_forking),
+        );
+        set(
             "allow_squash_merge",
             edit.allow_squash_merge != base.allow_squash_merge,
             serde_json::json!(edit.allow_squash_merge),
@@ -4985,6 +5061,31 @@ impl App {
             "web_commit_signoff_required",
             edit.web_commit_signoff_required != base.web_commit_signoff_required,
             serde_json::json!(edit.web_commit_signoff_required),
+        );
+        set(
+            "use_squash_pr_title_as_default",
+            edit.use_squash_pr_title_as_default != base.use_squash_pr_title_as_default,
+            serde_json::json!(edit.use_squash_pr_title_as_default),
+        );
+        set(
+            "squash_merge_commit_title",
+            edit.squash_merge_commit_title != base.squash_merge_commit_title,
+            serde_json::json!(edit.squash_merge_commit_title),
+        );
+        set(
+            "squash_merge_commit_message",
+            edit.squash_merge_commit_message != base.squash_merge_commit_message,
+            serde_json::json!(edit.squash_merge_commit_message),
+        );
+        set(
+            "merge_commit_title",
+            edit.merge_commit_title != base.merge_commit_title,
+            serde_json::json!(edit.merge_commit_title),
+        );
+        set(
+            "merge_commit_message",
+            edit.merge_commit_message != base.merge_commit_message,
+            serde_json::json!(edit.merge_commit_message),
         );
         if patch.is_empty() {
             self.repo_edit = None;
@@ -5282,24 +5383,24 @@ impl App {
             }
             KeyCode::Char('G') | KeyCode::End => {
                 if let Some(edit) = self.repo_edit.as_mut() {
-                    edit.row = 17;
+                    edit.row = REPO_EDIT_LAST_ROW;
                 }
             }
             KeyCode::Enter | KeyCode::Char('\r') | KeyCode::Char('\n') => match row {
-                0..=3 => {
+                0..=4 => {
                     if let Some(edit) = self.repo_edit.as_mut() {
                         edit.editing = true;
                     }
                 }
-                4 => self.toggle_repo_visibility(),
-                5 => self.toggle_repo_archived(),
-                6..=17 => self.toggle_repo_flag(row),
+                5 => self.toggle_repo_visibility(),
+                6 => self.toggle_repo_archived(),
+                7..=REPO_EDIT_LAST_ROW => self.toggle_repo_flag(row),
                 _ => {}
             },
             KeyCode::Left | KeyCode::Right => match row {
-                4 => self.toggle_repo_visibility(),
-                5 => self.toggle_repo_archived(),
-                6..=17 => self.toggle_repo_flag(row),
+                5 => self.toggle_repo_visibility(),
+                6 => self.toggle_repo_archived(),
+                7..=REPO_EDIT_LAST_ROW => self.toggle_repo_flag(row),
                 _ => {}
             },
             KeyCode::Char('s') => self.save_repo_edit(),
@@ -11992,17 +12093,16 @@ impl App {
             Action::NextListPage => self.next_list_page(),
             Action::OpenRepoEdit => self.open_repo_edit(),
             Action::EditRepoRow(row) => {
+                let row = row.min(REPO_EDIT_LAST_ROW);
                 if let Some(edit) = self.repo_edit.as_mut() {
-                    edit.row = row.min(8);
-                    edit.editing = row <= 3;
-                    match row {
-                        4 => edit.private = !edit.private,
-                        5 => edit.archived = !edit.archived,
-                        6 => edit.has_issues = !edit.has_issues,
-                        7 => edit.has_discussions = !edit.has_discussions,
-                        8 => edit.has_wiki = !edit.has_wiki,
-                        _ => {}
-                    }
+                    edit.row = row;
+                    edit.editing = row <= 4;
+                }
+                match row {
+                    5 => self.toggle_repo_visibility(),
+                    6 => self.toggle_repo_archived(),
+                    7..=REPO_EDIT_LAST_ROW => self.toggle_repo_flag(row),
+                    _ => {}
                 }
             }
             Action::SaveRepoEdit => self.save_repo_edit(),
@@ -12518,6 +12618,15 @@ mod tests {
         let mut edit = RepoEdit::from_repo(&repo);
         edit.topics = TextInput::new("#Rust, cli  TUI");
         assert_eq!(edit.topics_list(), vec!["rust", "cli", "tui"]);
+
+        edit.squash_merge_commit_title = "COMMIT_OR_PR_TITLE".to_string();
+        edit.cycle_squash_title();
+        assert_eq!(edit.squash_merge_commit_title, "PR_TITLE");
+        edit.cycle_squash_message();
+        assert_eq!(edit.squash_merge_commit_message, "COMMIT_MESSAGES");
+        edit.merge_commit_message = "BLANK".to_string();
+        edit.cycle_merge_message();
+        assert_eq!(edit.merge_commit_message, "PR_BODY");
     }
 
     #[test]

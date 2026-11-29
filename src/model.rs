@@ -93,6 +93,18 @@ pub struct Repo {
     #[serde(default)]
     pub web_commit_signoff_required: bool,
     #[serde(default)]
+    pub allow_forking: bool,
+    #[serde(default)]
+    pub use_squash_pr_title_as_default: bool,
+    #[serde(default)]
+    pub squash_merge_commit_title: String,
+    #[serde(default)]
+    pub squash_merge_commit_message: String,
+    #[serde(default)]
+    pub merge_commit_title: String,
+    #[serde(default)]
+    pub merge_commit_message: String,
+    #[serde(default)]
     pub license: Option<License>,
     #[serde(default)]
     pub size: u64,
