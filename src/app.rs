@@ -1,6 +1,6 @@
 use crate::api::ApiClient;
 use crate::cache::{Cache, CacheStats, STALE_CACHE_SECS, now_epoch, search_key};
-use crate::config::{Config, Paths};
+use crate::config::{Config, DownloadRecord, Paths};
 use crate::format::{self, base64};
 use crate::icons;
 use crate::local::{self, LocalClone};
@@ -42,6 +42,7 @@ pub enum Page {
     Files,
     Network,
     LocalClones,
+    Downloads,
 }
 
 impl Page {
@@ -56,6 +57,7 @@ impl Page {
             Self::Trending => Some(6),
             Self::Gists => Some(7),
             Self::LocalClones => Some(8),
+            Self::Downloads => Some(9),
             Self::Repo
             | Self::Profile
             | Self::Actions
@@ -82,6 +84,7 @@ impl Page {
             6 => Self::Trending,
             7 => Self::Gists,
             8 => Self::LocalClones,
+            9 => Self::Downloads,
             _ => Self::Home,
         }
     }
@@ -110,6 +113,7 @@ impl Page {
             Self::Files => "文件预览喵~",
             Self::Network => "社交网络喵~",
             Self::LocalClones => "本地克隆喵~",
+            Self::Downloads => "下载历史喵~",
         }
     }
 
@@ -128,7 +132,7 @@ impl Page {
         )
     }
 
-    pub const DEFAULT_PAGES: [Page; 10] = [
+    pub const DEFAULT_PAGES: [Page; 11] = [
         Self::Home,
         Self::Repositories,
         Self::Starred,
@@ -138,6 +142,7 @@ impl Page {
         Self::Notifications,
         Self::Gists,
         Self::LocalClones,
+        Self::Downloads,
         Self::Insights,
     ];
 
@@ -151,6 +156,7 @@ impl Page {
             "notifications" => Self::Notifications,
             "gists" => Self::Gists,
             "local" | "local_clones" | "clones" => Self::LocalClones,
+            "downloads" | "download" | "history" => Self::Downloads,
             "insights" => Self::Insights,
             _ => Self::Home,
         }
@@ -166,6 +172,7 @@ impl Page {
             Self::Notifications => "notifications",
             Self::Gists => "gists",
             Self::LocalClones => "local",
+            Self::Downloads => "downloads",
             Self::Insights => "insights",
             _ => "home",
         }
@@ -181,6 +188,7 @@ impl Page {
             Self::Notifications => "通知喵~",
             Self::Gists => "Gist 喵~",
             Self::LocalClones => "本地喵~",
+            Self::Downloads => "下载喵~",
             Self::Insights => "洞察喵~",
             _ => "首页喵~",
         }
@@ -387,6 +395,11 @@ pub enum Action {
     ClearCache,
     SaveConfig,
     OpenDownloadDir,
+    SelectDownload(usize),
+    OpenDownloadFile,
+    OpenDownloadLocation,
+    CopyDownloadPath,
+    ClearDownloadHistory,
     SetSettingsRow(usize),
     CommitLimit(i32),
     OpenLanguages,
@@ -1022,6 +1035,8 @@ enum Msg {
     DownloadDone {
         id: u64,
         label: String,
+        source: String,
+        url: String,
         result: Result<std::path::PathBuf, String>,
     },
     RepoCloned {
@@ -1410,6 +1425,7 @@ pub struct App {
     pub releases_fetched_at: Option<i64>,
     pub release_selected: usize,
     pub release_asset_selected: usize,
+    pub release_asset_scroll: usize,
     pub release_scroll: u16,
     pub release_scroll_max: u16,
     pub detail_scroll: u16,
@@ -1470,6 +1486,8 @@ pub struct App {
     pub config_dirty: bool,
     pub cache_stats: CacheStats,
     pub download_job: Option<DownloadJob>,
+    pub download_history: Vec<DownloadRecord>,
+    pub download_history_selected: usize,
     pub clone_job: Option<String>,
     pub clone_target: Option<Repo>,
     pub local_clones: Vec<LocalClone>,
@@ -1557,6 +1575,7 @@ impl App {
         let download_dir_initial = config.download_dir.clone();
         let clone_dir_initial = config.clone_dir.clone();
         let local_clone_dir_initial = config.local_clone_dir.clone();
+        let download_history = config.download_history.clone();
         let start_page = if settings_only {
             Page::Settings
         } else {
@@ -1757,6 +1776,7 @@ impl App {
             releases_fetched_at: None,
             release_selected: 0,
             release_asset_selected: 0,
+            release_asset_scroll: 0,
             release_scroll: 0,
             release_scroll_max: 0,
             detail_scroll: 0,
@@ -1814,6 +1834,8 @@ impl App {
             config_dirty: false,
             cache_stats,
             download_job: None,
+            download_history,
+            download_history_selected: 0,
             clone_job: None,
             clone_target: None,
             local_clones: Vec::new(),
@@ -3510,18 +3532,27 @@ impl App {
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
-            Msg::DownloadDone { id, label, result } => {
+            Msg::DownloadDone {
+                id,
+                label,
+                source,
+                url,
+                result,
+            } => {
                 if self.download_job.as_ref().is_some_and(|job| job.id == id) {
                     self.download_job = None;
                 }
                 match result {
-                    Ok(path) => self.set_status(
-                        StatusKind::Ok,
-                        &format!(
-                            "{label} 下载好啦，人家放在 {} 啦喵~",
-                            format::display_path(&path)
-                        ),
-                    ),
+                    Ok(path) => {
+                        self.record_download(&label, &path, &source, &url);
+                        self.set_status(
+                            StatusKind::Ok,
+                            &format!(
+                                "{label} 下载好啦，人家放在 {} 啦喵~",
+                                format::display_path(&path)
+                            ),
+                        );
+                    }
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
@@ -3792,7 +3823,7 @@ impl App {
             Page::Commits => self.commit_repo.clone(),
             Page::Compare => self.compare_repo.clone(),
             Page::Files => self.file_repo.clone(),
-            Page::Gists | Page::Network | Page::LocalClones => None,
+            Page::Gists | Page::Network | Page::LocalClones | Page::Downloads => None,
             Page::Notifications | Page::Settings | Page::Home | Page::Insights => None,
             _ => self
                 .detail
@@ -5470,6 +5501,13 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        if self.page == Page::ReleaseDetail
+            && self
+                .selected_release_asset()
+                .is_some_and(|asset| format::text_width(&asset.name) > 20)
+        {
+            self.release_asset_scroll = self.release_asset_scroll.wrapping_add(1);
+        }
         if let Some(pending) = self.pending_detail.take() {
             if pending.at.elapsed() >= Duration::from_millis(220) {
                 self.fetch_detail_if_needed(pending.repo, false);
@@ -6465,6 +6503,7 @@ impl App {
             url,
             repo.private,
             filename,
+            repo.display_full_name(),
         );
     }
 
@@ -6915,6 +6954,7 @@ impl App {
             Page::Files => self.refresh_file(),
             Page::Network => self.fetch_network(true),
             Page::LocalClones => self.refresh_local_clones(true),
+            Page::Downloads => {}
             Page::Notifications => self.fetch_notifications(true),
             Page::Settings => self.refresh_cache_stats(),
             Page::Home => {
@@ -6945,6 +6985,10 @@ impl App {
         }
         if page == Page::LocalClones {
             self.open_local_clones();
+            return;
+        }
+        if page == Page::Downloads {
+            self.open_download_history();
             return;
         }
         if page == Page::Repo || page == self.page {
@@ -7415,6 +7459,11 @@ impl App {
                 label: "本地克隆管理".to_string(),
                 hint: "8 · Pull · 检查更新 · 删除".to_string(),
                 action: Action::Navigate(Page::LocalClones),
+            },
+            PaletteItem {
+                label: "下载历史".to_string(),
+                hint: "9 · 下载过的文件 · 打开 · 复制路径".to_string(),
+                action: Action::Navigate(Page::Downloads),
             },
             PaletteItem {
                 label: "分支对比 / 建合并请求".to_string(),
@@ -7962,6 +8011,7 @@ impl App {
             asset.browser_download_url,
             repo.private,
             asset.name,
+            repo.display_full_name(),
         );
     }
 
@@ -7986,6 +8036,7 @@ impl App {
         }
         self.release_selected = index;
         self.release_asset_selected = 0;
+        self.release_asset_scroll = 0;
         self.release_asset_filter = TextInput::new("");
         self.release_asset_filter_focus = false;
         self.release_scroll = 0;
@@ -8057,6 +8108,7 @@ impl App {
             .unwrap_or(0);
         let next = (current as i32 + delta).clamp(0, indices.len() as i32 - 1) as usize;
         self.release_asset_selected = indices[next];
+        self.release_asset_scroll = 0;
     }
 
     pub fn download_selected_release_asset(&mut self) {
@@ -8091,10 +8143,18 @@ impl App {
             url,
             repo.private,
             format!("{safe_repo}-{branch}.zip"),
+            repo.display_full_name(),
         );
     }
 
-    fn start_download(&mut self, label: String, url: String, private: bool, filename: String) {
+    fn start_download(
+        &mut self,
+        label: String,
+        url: String,
+        private: bool,
+        filename: String,
+        source: String,
+    ) {
         if self.download_job.is_some() {
             self.set_status(
                 StatusKind::Info,
@@ -8129,6 +8189,7 @@ impl App {
         );
         let tx = self.tx.clone();
         let client = self.client.clone();
+        let record_url = url.clone();
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let result =
@@ -8140,7 +8201,13 @@ impl App {
                     });
                 });
             let result = result.map(|_| destination);
-            let _ = tx.send(Msg::DownloadDone { id, label, result });
+            let _ = tx.send(Msg::DownloadDone {
+                id,
+                label,
+                source,
+                url: record_url,
+                result,
+            });
         });
     }
 
@@ -8154,6 +8221,137 @@ impl App {
             Ok(()) => self.set_status(StatusKind::Ok, "下载目录已经打开啦喵~"),
             Err(error) => self.set_status(StatusKind::Error, &error),
         }
+    }
+
+    // ---- 下载历史 ----
+    pub fn open_download_history(&mut self) {
+        if self.page == Page::Downloads {
+            return;
+        }
+        self.return_page = return_page_when_opening(self.page, self.return_page);
+        self.page = Page::Downloads;
+        if let Some(index) = Page::Downloads.nav_index() {
+            self.nav_offset = index;
+        }
+        self.search_focus = false;
+        self.list_filter_focus = false;
+        self.release_filter_focus = false;
+        self.readme_fullscreen = false;
+        self.clamp_download_selection();
+    }
+
+    fn record_download(&mut self, label: &str, path: &std::path::Path, source: &str, url: &str) {
+        // shortcut: 只记最近 50 条，够用就先这样喵~
+        let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        let path_text = path.display().to_string();
+        self.config
+            .download_history
+            .retain(|item| item.path != path_text);
+        self.config.download_history.insert(
+            0,
+            DownloadRecord {
+                label: label.to_string(),
+                path: path_text,
+                source: source.to_string(),
+                url: url.to_string(),
+                size,
+                at: now_epoch(),
+            },
+        );
+        self.config.download_history.truncate(50);
+        self.download_history = self.config.download_history.clone();
+        self.download_history_selected = 0;
+        let _ = self.config.save(&self.paths);
+    }
+
+    pub fn selected_download(&self) -> Option<DownloadRecord> {
+        self.download_history
+            .get(self.download_history_selected)
+            .cloned()
+    }
+
+    fn clamp_download_selection(&mut self) {
+        self.download_history_selected = self
+            .download_history_selected
+            .min(self.download_history.len().saturating_sub(1));
+    }
+
+    pub fn select_download(&mut self, index: usize) {
+        self.download_history_selected = index.min(self.download_history.len().saturating_sub(1));
+    }
+
+    pub fn move_download_selection(&mut self, delta: i32) {
+        if self.download_history.is_empty() {
+            self.download_history_selected = 0;
+            return;
+        }
+        let last = self.download_history.len() - 1;
+        self.download_history_selected =
+            (self.download_history_selected as i32 + delta).clamp(0, last as i32) as usize;
+    }
+
+    pub fn open_selected_download(&mut self) {
+        let Some(record) = self.selected_download() else {
+            self.set_status(StatusKind::Info, "先挑一条下载记录嘛喵~");
+            return;
+        };
+        if !std::path::Path::new(&record.path).exists() {
+            self.set_status(
+                StatusKind::Error,
+                &format!(
+                    "这个文件不见啦喵~：{}",
+                    format::display_path(std::path::Path::new(&record.path))
+                ),
+            );
+            return;
+        }
+        match open_external(&record.path) {
+            Ok(()) => self.set_status(StatusKind::Ok, "已经交给系统打开啦喵~"),
+            Err(error) => self.set_status(StatusKind::Error, &error),
+        }
+    }
+
+    pub fn open_download_location(&mut self) {
+        let Some(record) = self.selected_download() else {
+            self.set_status(StatusKind::Info, "先挑一条下载记录嘛喵~");
+            return;
+        };
+        let path = std::path::Path::new(&record.path);
+        let Some(parent) = path.parent() else {
+            self.set_status(StatusKind::Error, "这个路径没有所在目录喵~");
+            return;
+        };
+        if !parent.is_dir() {
+            self.set_status(
+                StatusKind::Error,
+                &format!("目录不见啦喵~：{}", format::display_path(parent)),
+            );
+            return;
+        }
+        match open_external(&parent.display().to_string()) {
+            Ok(()) => self.set_status(StatusKind::Ok, "所在目录已经打开啦喵~"),
+            Err(error) => self.set_status(StatusKind::Error, &error),
+        }
+    }
+
+    pub fn copy_download_path(&mut self) {
+        let Some(record) = self.selected_download() else {
+            self.set_status(StatusKind::Info, "先挑一条下载记录嘛喵~");
+            return;
+        };
+        self.copy_text(&record.path, "下载路径喵~");
+    }
+
+    pub fn clear_download_history(&mut self) {
+        if self.download_history.is_empty() {
+            self.set_status(StatusKind::Info, "下载历史本来就是空的喵~");
+            return;
+        }
+        self.config.download_history.clear();
+        self.download_history.clear();
+        self.download_history_selected = 0;
+        let _ = self.config.save(&self.paths);
+        self.set_status(StatusKind::Ok, "下载历史清掉啦，文件还在原地喵~");
     }
 
     pub fn clone_current_repo(&mut self) {
@@ -8983,6 +9181,12 @@ impl App {
             }
             return;
         }
+        if self.page == Page::Downloads {
+            if delta != 0 {
+                self.move_download_selection(delta.signum());
+            }
+            return;
+        }
         if layout.contains(layout.list, x, y) {
             if delta != 0 {
                 self.move_selection(delta.signum());
@@ -9684,6 +9888,7 @@ impl App {
             url,
             repo.private,
             filename,
+            repo.display_full_name(),
         );
     }
 
@@ -10702,6 +10907,23 @@ impl App {
                 _ => {}
             }
         }
+        if self.page == Page::Downloads {
+            match key.code {
+                KeyCode::Char('y') => {
+                    self.copy_download_path();
+                    return;
+                }
+                KeyCode::Char('o') => {
+                    self.open_download_location();
+                    return;
+                }
+                KeyCode::Char('x') => {
+                    self.clear_download_history();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.page == Page::LocalClones {
             match key.code {
                 KeyCode::Char('n') => {
@@ -11251,7 +11473,8 @@ impl App {
             KeyCode::Char('6') => self.navigate(Page::Trending),
             KeyCode::Char('7') => self.navigate(Page::Gists),
             KeyCode::Char('8') => self.navigate(Page::LocalClones),
-            KeyCode::Char('9') | KeyCode::Char('I') => self.navigate(Page::Insights),
+            KeyCode::Char('9') => self.navigate(Page::Downloads),
+            KeyCode::Char('I') => self.navigate(Page::Insights),
             KeyCode::Char('E') => self.random_repo(),
             KeyCode::Char('P') => self.toggle_pin(),
             KeyCode::Char('T') => self.open_themes(),
@@ -11277,7 +11500,8 @@ impl App {
                 | Page::Notifications
                 | Page::Home
                 | Page::Insights
-                | Page::LocalClones => self.navigate(Page::Repositories),
+                | Page::LocalClones
+                | Page::Downloads => self.navigate(Page::Repositories),
                 _ => {}
             },
             KeyCode::Char('r') => self.refresh_current(),
@@ -11332,6 +11556,7 @@ impl App {
                 Page::Files => self.refresh_file(),
                 Page::Network => self.open_selected_network_profile(),
                 Page::LocalClones => self.enter_selected_local_clone(),
+                Page::Downloads => self.open_selected_download(),
                 Page::Home => {
                     if self.home_items_len() == 0 {
                         self.navigate(Page::Search);
@@ -11363,7 +11588,7 @@ impl App {
             .page
             .nav_index()
             .unwrap_or_else(|| self.return_page.nav_index().unwrap_or(0));
-        let next = (current + 1) % 9;
+        let next = (current + 1) % 10;
         self.navigate(Page::from_nav(next));
     }
 
@@ -11383,6 +11608,7 @@ impl App {
             Page::Files => self.file_scroll_by(-1),
             Page::Network => self.move_network_selection(-1),
             Page::LocalClones => self.move_local_clone_selection(-1),
+            Page::Downloads => self.move_download_selection(-1),
             Page::Insights => {}
             _ => self.move_selection(-1),
         }
@@ -11404,6 +11630,7 @@ impl App {
             Page::Files => self.file_scroll_by(1),
             Page::Network => self.move_network_selection(1),
             Page::LocalClones => self.move_local_clone_selection(1),
+            Page::Downloads => self.move_download_selection(1),
             Page::Insights => {}
             _ => self.move_selection(1),
         }
@@ -11430,6 +11657,7 @@ impl App {
             Page::Files => self.file_scroll = 0,
             Page::Network => self.select_network_row(0),
             Page::LocalClones => self.select_local_clone(0),
+            Page::Downloads => self.select_download(0),
             Page::Insights => {}
             _ => self.first_list_page(),
         }
@@ -11468,6 +11696,7 @@ impl App {
             Page::Files => self.file_scroll = self.file_scroll_max,
             Page::Network => self.select_network_row(self.network_row_count().saturating_sub(1)),
             Page::LocalClones => self.select_local_clone(self.local_clones.len().saturating_sub(1)),
+            Page::Downloads => self.select_download(self.download_history.len().saturating_sub(1)),
             Page::Insights => {}
             _ => self.last_list_page(),
         }
@@ -11491,6 +11720,7 @@ impl App {
             Page::Files => self.file_scroll_by(-10),
             Page::Network => self.move_network_selection(-5),
             Page::LocalClones => self.move_local_clone_selection(-5),
+            Page::Downloads => self.move_download_selection(-5),
             Page::Settings => self.settings_row = self.settings_row.saturating_sub(3),
             Page::Account => {}
             _ => self.prev_list_page(),
@@ -11516,6 +11746,7 @@ impl App {
             Page::Files => self.file_scroll_by(10),
             Page::Network => self.move_network_selection(5),
             Page::LocalClones => self.move_local_clone_selection(5),
+            Page::Downloads => self.move_download_selection(5),
             Page::Settings => self.settings_row = (self.settings_row + 3).min(13),
             Page::Account => {}
             _ => self.next_list_page(),
@@ -12158,7 +12389,7 @@ impl App {
             Action::TogglePin => self.toggle_pin(),
             Action::OpenPin(index) => self.open_home_item(index),
             Action::NavLeft => self.nav_offset = self.nav_offset.saturating_sub(1),
-            Action::NavRight => self.nav_offset = (self.nav_offset + 1).min(8),
+            Action::NavRight => self.nav_offset = (self.nav_offset + 1).min(9),
             Action::StartProxyEdit => self.start_proxy_edit(),
             Action::StartDownloadDirEdit => self.start_download_dir_edit(),
             Action::StartCloneDirEdit => self.start_clone_dir_edit(),
@@ -12201,6 +12432,24 @@ impl App {
             Action::ClearCache => self.clear_cache(),
             Action::SaveConfig => self.save_config(true),
             Action::OpenDownloadDir => self.open_download_dir(),
+            Action::SelectDownload(index) => {
+                self.select_download(index);
+                let key = format!("{}:{}", self.page.title(), index);
+                let now = Instant::now();
+                let double = self
+                    .last_click
+                    .as_ref()
+                    .map(|(at, last)| at.elapsed() < Duration::from_millis(420) && last == &key)
+                    .unwrap_or(false);
+                self.last_click = Some((now, key));
+                if double {
+                    self.open_selected_download();
+                }
+            }
+            Action::OpenDownloadFile => self.open_selected_download(),
+            Action::OpenDownloadLocation => self.open_download_location(),
+            Action::CopyDownloadPath => self.copy_download_path(),
+            Action::ClearDownloadHistory => self.clear_download_history(),
             Action::SetSettingsRow(row) => self.handle_settings_row(row),
             Action::CommitLimit(direction) => {
                 self.settings_row = 10;
@@ -12855,6 +13104,26 @@ mod tests {
     }
 
     #[test]
+    fn download_history_dedupes_same_file() {
+        let dir = std::env::temp_dir().join(format!("gxt-download-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("download test dir");
+        let file = dir.join("asset.bin");
+        std::fs::write(&file, b"zip").expect("download test file");
+        let paths = Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.record_download("asset.bin", &file, "me/demo", "https://example.com/a");
+        app.record_download("asset.bin", &file, "me/demo", "https://example.com/a");
+        assert_eq!(app.download_history.len(), 1);
+        assert_eq!(app.download_history[0].size, 3);
+        assert_eq!(app.download_history[0].source, "me/demo");
+        assert_eq!(app.config.download_history.len(), 1);
+        app.open_download_history();
+        assert_eq!(app.page, Page::Downloads);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn notification_thread_maps_to_issue_detail() {
         let item = Notification {
             subject: crate::model::NotificationSubject {
@@ -13290,6 +13559,16 @@ mod tests {
         assert_eq!(Page::LocalClones.default_name(), "local");
         assert!(Page::DEFAULT_PAGES.contains(&Page::LocalClones));
         assert!(!Page::LocalClones.is_repo_page());
+    }
+
+    #[test]
+    fn download_page_joins_navigation_and_names() {
+        assert_eq!(Page::Downloads.nav_index(), Some(9));
+        assert_eq!(Page::from_nav(9), Page::Downloads);
+        assert_eq!(Page::from_default_name("downloads"), Page::Downloads);
+        assert_eq!(Page::Downloads.default_name(), "downloads");
+        assert!(Page::DEFAULT_PAGES.contains(&Page::Downloads));
+        assert!(!Page::Downloads.is_repo_page());
     }
 
     #[test]

@@ -389,6 +389,48 @@ pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+pub fn timestamp_label(epoch: i64) -> String {
+    let Ok(stamp) = OffsetDateTime::from_unix_timestamp(epoch) else {
+        return "时间未知".to_string();
+    };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+        stamp.year(),
+        u8::from(stamp.month()),
+        stamp.day(),
+        stamp.hour(),
+        stamp.minute()
+    )
+}
+
+/// 名称太长就循环滚动，step 是已经走过的字符数喵~
+pub fn marquee(text: &str, width: usize, step: usize) -> String {
+    if width == 0 || text.is_empty() {
+        return String::new();
+    }
+    if text_width(text) <= width {
+        return text.to_string();
+    }
+    let cycle: Vec<char> = text.chars().chain("   ".chars()).collect();
+    let mut out = String::new();
+    let mut used = 0;
+    let mut index = step % cycle.len();
+    for _ in 0..cycle.len() * 2 {
+        let ch = cycle[index % cycle.len()];
+        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + char_width > width {
+            break;
+        }
+        out.push(ch);
+        used += char_width;
+        index += 1;
+        if used == width {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +521,19 @@ mod tests {
         assert_eq!(ttl_label(300), "5 分钟");
         assert_eq!(ttl_label(900), "15 分钟");
         assert_eq!(ttl_label(3600), "1 小时");
+    }
+
+    #[test]
+    fn marquee_scrolls_long_names() {
+        assert_eq!(marquee("short", 10, 3), "short");
+        assert_eq!(
+            text_width(&marquee("a-very-long-asset-name.tar.gz", 8, 0)),
+            8
+        );
+        assert_ne!(
+            marquee("a-very-long-asset-name.tar.gz", 8, 0),
+            marquee("a-very-long-asset-name.tar.gz", 8, 5)
+        );
+        assert_eq!(timestamp_label(0), "1970-01-01 00:00 UTC");
     }
 }

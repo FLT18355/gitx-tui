@@ -64,6 +64,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Files => draw_file_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Network => draw_network_page(frame, app, &theme, chunks[1], &mut hits),
         Page::LocalClones => draw_local_clones_page(frame, app, &theme, chunks[1], &mut hits),
+        Page::Downloads => draw_downloads_page(frame, app, &theme, chunks[1], &mut hits),
     }
     draw_footer(frame, app, &theme, chunks[2], &hits);
 
@@ -217,6 +218,7 @@ fn draw_header(
         icons::label(icons::FLAME, "热门喵~"),
         icons::label(icons::CODE, "Gist喵~"),
         icons::label(icons::FOLDER_OPEN, "本地喵~"),
+        icons::label(icons::DOWNLOAD, "下载喵~"),
     ];
     let pages = [
         Page::Home,
@@ -228,6 +230,7 @@ fn draw_header(
         Page::Trending,
         Page::Gists,
         Page::LocalClones,
+        Page::Downloads,
     ];
     let width_list: Vec<u16> = labels
         .iter()
@@ -517,6 +520,9 @@ fn hints_for(app: &App) -> &'static str {
         Page::Network => "j/k 挑  Tab 换页  Enter 主页  f 关注/取关  o 浏览器  r 刷新  Esc 返回喵~",
         Page::LocalClones => {
             "j/k 挑  Enter 进入  p Pull  u 检查  b 分支  y 复制路径  O 浏览器  d 删除  o 目录喵~"
+        }
+        Page::Downloads => {
+            "j/k 挑  Enter 打开文件  o 所在目录  y 复制路径  x 清空历史  r 刷新  Esc 返回喵~"
         }
     }
 }
@@ -5050,7 +5056,12 @@ fn draw_release_page(
             fill(frame, Rect::new(rect.x, rect.y, 1, 1), theme.color("blue"));
         }
         let name_width = rect.width.saturating_sub(15) as usize;
-        let name = format::truncate(&format::clean_text(&asset.name), name_width);
+        let clean_name = format::clean_text(&asset.name);
+        let name = if selected {
+            format::marquee(&clean_name, name_width, app.release_asset_scroll)
+        } else {
+            format::truncate(&clean_name, name_width)
+        };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
@@ -5070,7 +5081,7 @@ fn draw_release_page(
         register(hits, rect, action);
     }
     let footer = if app.release_asset_filter.value.trim().is_empty() {
-        "Enter 或点文件下载到上面目录喵~".to_string()
+        "Enter 或点文件下载 · 选中长名字会自动滚动喵~".to_string()
     } else {
         format!(
             "筛选后 {} / {} 个 · Enter 下载 · / 改搜索喵~",
@@ -12024,7 +12035,7 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
     let lines = [
         (
             "换页喵~",
-            "0 首页  1 仓库  2 收藏  3 搜索  4 账号  5 通知  6 热门  7 Gist  8 本地  9 洞察喵~",
+            "0 首页  1 仓库  2 收藏  3 搜索  4 账号  5 通知  6 热门  7 Gist  8 本地  9 下载  I 洞察喵~",
         ),
         (
             "命令喵~",
@@ -12104,6 +12115,10 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         (
             "克隆喵~",
             "Ctrl+G 普通克隆；仓库页「本地克隆」或 8 进本地页，可 Pull / 检查更新 / 删除喵~",
+        ),
+        (
+            "下载喵~",
+            "9 看下载历史：来源、时间、路径和文件状态都在，Enter 打开，o 去目录喵~",
         ),
         (
             "工作流喵~",
@@ -12983,6 +12998,325 @@ fn draw_local_clone_summary(frame: &mut Frame, app: &App, theme: &Theme, area: R
             );
         }
     }
+}
+
+fn draw_downloads_page(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    fill(frame, area, theme.color("base"));
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.height < 10 || inner.width < 34 {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "这里有点挤喵~",
+            "把终端拉大一点，人家才摆得下下载历史页喵~",
+        );
+        return;
+    }
+
+    let total: u64 = app.download_history.iter().map(|item| item.size).sum();
+    let missing = app
+        .download_history
+        .iter()
+        .filter(|item| !std::path::Path::new(&item.path).exists())
+        .count();
+    let subtitle = if missing == 0 {
+        format!(
+            "下载好的文件都记在这里喵~ 共 {} 条 · {} · 文件都在喵~",
+            app.download_history.len(),
+            format::format_size(total)
+        )
+    } else {
+        format!(
+            "共 {} 条 · {} · {} 个文件找不到啦喵~",
+            app.download_history.len(),
+            format::format_size(total),
+            missing
+        )
+    };
+    draw_page_title(
+        frame,
+        app,
+        theme,
+        inner,
+        &icons::label(icons::DOWNLOAD, "下载历史喵~"),
+        &subtitle,
+        "下载目录喵~",
+        Action::OpenDownloadDir,
+        hits,
+    );
+
+    let buttons = [
+        ("打开文件喵~", Action::OpenDownloadFile, true),
+        ("所在目录喵~", Action::OpenDownloadLocation, false),
+        ("复制路径喵~", Action::CopyDownloadPath, false),
+        ("清空历史喵~", Action::ClearDownloadHistory, false),
+    ];
+    let mut x = inner.x;
+    for (label, action, primary) in buttons {
+        let width = format::text_width(label) as u16 + 4;
+        if x + width > inner.x + inner.width {
+            break;
+        }
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(x, inner.y + 2, width, 1),
+            label,
+            action,
+            primary,
+        );
+        x += width + 1;
+    }
+
+    let header_y = inner.y + 4;
+    frame.render_widget(
+        Paragraph::new(icons::label(icons::DOWNLOAD, "最近下载喵~")).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(inner.x, header_y, inner.width.saturating_sub(12), 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format!("{} 条喵~", app.download_history.len()))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(inner.x, header_y, inner.width, 1),
+    );
+    fill(
+        frame,
+        Rect::new(inner.x, header_y + 1, inner.width, 1),
+        theme.color("surface0"),
+    );
+
+    let body = Rect::new(
+        inner.x,
+        header_y + 2,
+        inner.width,
+        inner.height.saturating_sub(header_y + 2 - inner.y),
+    );
+    if app.download_history.is_empty() {
+        app.layout.list = body;
+        draw_center_message(
+            frame,
+            theme,
+            body,
+            "还没有下载记录喵~",
+            "去发行版详情或标签页下载一个文件，人家就记住啦喵~",
+        );
+        return;
+    }
+
+    let detail_width = if body.width >= 104 && body.height >= 12 {
+        42
+    } else {
+        0
+    };
+    let columns =
+        Layout::horizontal([Constraint::Min(40), Constraint::Length(detail_width)]).split(body);
+    let list = if detail_width > 0 { columns[0] } else { body };
+    app.layout.list = list;
+    if detail_width > 0 {
+        app.layout.detail = columns[1];
+        draw_download_detail(frame, app, theme, columns[1]);
+    } else {
+        app.layout.detail = Rect::default();
+    }
+
+    let viewport = (list.height / 3).max(1) as usize;
+    let selected = app
+        .download_history_selected
+        .min(app.download_history.len() - 1);
+    let start = list_window_offset(selected, app.download_history.len(), viewport);
+    let end = (start + viewport).min(app.download_history.len());
+    let now = crate::cache::now_epoch();
+    for (offset, index) in (start..end).enumerate() {
+        let y = list.y + offset as u16 * 3;
+        if y + 3 > list.y + list.height {
+            break;
+        }
+        let record = &app.download_history[index];
+        let exists = std::path::Path::new(&record.path).exists();
+        let action = Action::SelectDownload(index);
+        let hovered = app.hover.as_ref() == Some(&action);
+        let rect = Rect::new(list.x, y, list.width, 3);
+        let bg = if index == selected || hovered {
+            theme.color("surface0")
+        } else {
+            theme.color("mantle")
+        };
+        fill(frame, rect, bg);
+        if index == selected {
+            fill(
+                frame,
+                Rect::new(rect.x, rect.y, 1, rect.height),
+                theme.color("mauve"),
+            );
+        }
+        let (icon, icon_color) = if exists {
+            (icons::CHECK, theme.color("green"))
+        } else {
+            (icons::WARNING, theme.color("red"))
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
+                Span::styled(
+                    format::truncate(&record.label, list.width.saturating_sub(30) as usize),
+                    Style::default()
+                        .fg(theme.color("text"))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        "  {}  {}",
+                        format::format_size(record.size),
+                        format::relative_epoch(record.at, now)
+                    ),
+                    Style::default().fg(theme.color("overlay0")),
+                ),
+            ])),
+            Rect::new(list.x + 2, y, list.width.saturating_sub(2), 1),
+        );
+        let source = if record.source.trim().is_empty() {
+            "来源未知"
+        } else {
+            record.source.as_str()
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &format!("来源 {source}  ·  {}", format::timestamp_label(record.at)),
+                list.width.saturating_sub(4) as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(list.x + 2, y + 1, list.width.saturating_sub(2), 1),
+        );
+        let path = format::display_path(std::path::Path::new(&record.path));
+        let path = if exists {
+            path
+        } else {
+            format!("{path}  ·  文件不见啦")
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &path,
+                list.width.saturating_sub(4) as usize,
+            ))
+            .style(Style::default().fg(if exists {
+                theme.color("subtext0")
+            } else {
+                theme.color("red")
+            })),
+            Rect::new(list.x + 2, y + 2, list.width.saturating_sub(2), 1),
+        );
+        register(hits, rect, action);
+    }
+}
+
+fn draw_download_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    fill(frame, area, theme.color("mantle"));
+    let width = area.width.saturating_sub(4) as usize;
+    if width < 8 || area.height < 4 {
+        return;
+    }
+    let Some(record) = app.selected_download() else {
+        return;
+    };
+    let exists = std::path::Path::new(&record.path).exists();
+    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+        icons::label(icons::INFO, "记录详情喵~"),
+        Style::default()
+            .fg(theme.color("overlay0"))
+            .add_modifier(Modifier::BOLD),
+    ))];
+    let push = |lines: &mut Vec<Line>, text: &str, style: Style| {
+        for part in format::wrap_text(text, width, 4) {
+            lines.push(Line::from(Span::styled(part, style)));
+        }
+    };
+    push(
+        &mut lines,
+        &record.label,
+        Style::default()
+            .fg(theme.color("text"))
+            .add_modifier(Modifier::BOLD),
+    );
+    lines.push(Line::default());
+    push(
+        &mut lines,
+        &format!(
+            "来源喵~ {}",
+            if record.source.trim().is_empty() {
+                "未知"
+            } else {
+                record.source.as_str()
+            }
+        ),
+        Style::default().fg(theme.color("subtext0")),
+    );
+    push(
+        &mut lines,
+        &format!(
+            "时间喵~ {}（{}）",
+            format::timestamp_label(record.at),
+            format::relative_epoch(record.at, crate::cache::now_epoch())
+        ),
+        Style::default().fg(theme.color("subtext0")),
+    );
+    push(
+        &mut lines,
+        &format!("大小喵~ {}", format::format_size(record.size)),
+        Style::default().fg(theme.color("subtext0")),
+    );
+    push(
+        &mut lines,
+        if exists {
+            "状态喵~ 文件还在喵~"
+        } else {
+            "状态喵~ 文件不见啦，可能被搬走了喵~"
+        },
+        Style::default().fg(if exists {
+            theme.color("green")
+        } else {
+            theme.color("red")
+        }),
+    );
+    lines.push(Line::default());
+    push(
+        &mut lines,
+        &format!(
+            "路径喵~ {}",
+            format::display_path(std::path::Path::new(&record.path))
+        ),
+        Style::default().fg(theme.color("subtext0")),
+    );
+    if !record.url.trim().is_empty() {
+        lines.push(Line::default());
+        push(
+            &mut lines,
+            &format!("链接喵~ {}", record.url),
+            Style::default().fg(theme.color("overlay0")),
+        );
+    }
+    lines.truncate(area.height as usize);
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)),
+        Rect::new(area.x + 2, area.y, width as u16, area.height),
+    );
 }
 
 fn draw_local_clones_page(
@@ -16924,6 +17258,98 @@ mod tests {
         let compact = text.split_whitespace().collect::<String>();
         assert!(compact.contains("gxt-windows.zip"));
         assert!(!compact.contains("gxt-linux.tar.gz"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn download_page_shows_source_time_and_missing_state() {
+        let dir = std::env::temp_dir().join(format!("gitx-download-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("download ui dir");
+        let file = dir.join("asset.tar.gz");
+        std::fs::write(&file, b"zip").expect("download ui file");
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.page = Page::Downloads;
+        app.download_history = vec![
+            crate::config::DownloadRecord {
+                label: "asset.tar.gz".to_string(),
+                path: file.display().to_string(),
+                source: "me/demo".to_string(),
+                url: "https://example.com/asset".to_string(),
+                size: 3,
+                at: 0,
+            },
+            crate::config::DownloadRecord {
+                label: "gone.zip".to_string(),
+                path: dir.join("gone.zip").display().to_string(),
+                source: "me/old".to_string(),
+                url: String::new(),
+                size: 9,
+                at: 0,
+            },
+        ];
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render downloads");
+        let compact = buffer_text(terminal.backend().buffer())
+            .split_whitespace()
+            .collect::<String>();
+        assert!(compact.contains("来源me/demo"));
+        assert!(compact.contains("1970-01-0100:00UTC"));
+        assert!(compact.contains("记录详情喵~"));
+        assert!(compact.contains("文件不见啦"));
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::OpenDownloadFile)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn release_long_asset_name_scrolls() {
+        let dir =
+            std::env::temp_dir().join(format!("gitx-release-scroll-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.page = Page::ReleaseDetail;
+        app.page_repo = Some(Repo {
+            name: "demo".to_string(),
+            full_name: "me/demo".to_string(),
+            ..Default::default()
+        });
+        app.releases = vec![crate::model::Release {
+            tag_name: "v1".to_string(),
+            assets: vec![crate::model::ReleaseAsset {
+                name: "gitx-tui-v1.0.13-aarch64-unknown-linux-gnu.tar.gz".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render release detail");
+        let before = buffer_text(terminal.backend().buffer());
+        app.release_asset_scroll = 18;
+        terminal.clear().expect("clear terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render scrolled release detail");
+        let after = buffer_text(terminal.backend().buffer());
+        assert_ne!(before, after, "long asset name should scroll");
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| matches!(hit.action, Action::DownloadAsset { .. }))
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

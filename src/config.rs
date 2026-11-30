@@ -32,6 +32,19 @@ pub fn expand_tilde(value: &str) -> PathBuf {
     PathBuf::from(value)
 }
 
+/// 一条下载记录，存路径和时间就好，别把文件内容也塞进来喵~
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DownloadRecord {
+    pub label: String,
+    pub path: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub url: String,
+    pub size: u64,
+    pub at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -50,6 +63,7 @@ pub struct Config {
     pub commit_limit: usize,
     pub pinned_repos: Vec<String>,
     pub recent_repos: Vec<String>,
+    pub download_history: Vec<DownloadRecord>,
     pub default_page: String,
 }
 
@@ -71,6 +85,7 @@ impl Default for Config {
             commit_limit: 50,
             pinned_repos: Vec::new(),
             recent_repos: Vec::new(),
+            download_history: Vec::new(),
             default_page: "home".to_string(),
         }
     }
@@ -129,6 +144,9 @@ impl Config {
         }
         recent.truncate(8);
         self.recent_repos = recent;
+        self.download_history
+            .retain(|item| !item.label.trim().is_empty() && !item.path.trim().is_empty());
+        self.download_history.truncate(50);
         let mut pinned: Vec<String> = Vec::new();
         for name in self.pinned_repos.drain(..) {
             let name = name.trim().to_string();
