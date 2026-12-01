@@ -77,6 +77,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(Overlay::RepoLanguages) => {
             draw_repo_languages_overlay(frame, app, &theme, area, &mut hits)
         }
+        Some(Overlay::Topics) => draw_topics_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::NewIssue) => draw_new_issue_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::EditRepo) => draw_repo_edit_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::CloneRepo) => draw_clone_overlay(frame, app, &theme, area, &mut hits),
@@ -4074,12 +4075,26 @@ fn draw_repo_page(
     };
     let mut facts: Vec<Span<'static>> = Vec::new();
     let mut facts_used = 0u16;
+    let topics_button = if repo.topics.is_empty() {
+        None
+    } else {
+        let label = icons::label(
+            icons::SPARKLE,
+            &format!("全部话题 {}喵~", repo.topics.len()),
+        );
+        let width = format::text_width(&label) as u16 + 4;
+        Some((label, width))
+    };
+    let facts_max = topics_button
+        .as_ref()
+        .map(|(_, width)| inner.width.saturating_sub(width + 1))
+        .unwrap_or(inner.width);
     let add_pill = |spans: &mut Vec<Span<'static>>, used: &mut u16, text: String, color: Color| {
         let text_width = format::text_width(&text) as u16;
         push_repo_pill(
             spans,
             used,
-            inner.width,
+            facts_max,
             repo_pill(theme, text, color),
             text_width,
         );
@@ -4159,6 +4174,23 @@ fn draw_repo_page(
         Paragraph::new(Line::from(facts)),
         Rect::new(inner.x, inner.y + 3, inner.width, 1),
     );
+    if let Some((label, width)) = topics_button {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(
+                inner.x + inner.width.saturating_sub(width),
+                inner.y + 3,
+                width,
+                1,
+            ),
+            &label,
+            Action::OpenTopics,
+            false,
+        );
+    }
     let mut stat_spans: Vec<Span<'static>> = Vec::new();
     let stats = [
         (
@@ -4200,11 +4232,6 @@ fn draw_repo_page(
             Style::default().fg(theme.color("text")),
         ));
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(stat_spans)),
-        Rect::new(inner.x, inner.y + 4, inner.width, 1),
-    );
-
     let pushed = repo
         .pushed_at
         .as_deref()
@@ -4216,41 +4243,46 @@ fn draw_repo_page(
     } else {
         format::relative_time(&repo.created_at)
     };
-    let mut activity = vec![
-        Span::styled(
-            format!("{} 推送 ", icons::CLOCK),
-            Style::default().fg(theme.color("blue")),
-        ),
-        Span::styled(pushed, Style::default().fg(theme.color("subtext0"))),
-        Span::raw("   "),
-        Span::styled(
-            format!("{} 创建 ", icons::SPARKLE),
-            Style::default().fg(theme.color("mauve")),
-        ),
-        Span::styled(created, Style::default().fg(theme.color("subtext0"))),
-    ];
+    stat_spans.push(Span::raw("    "));
+    stat_spans.push(Span::styled(
+        format!("{} 推送 ", icons::COMMIT),
+        Style::default().fg(theme.color("blue")),
+    ));
+    stat_spans.push(Span::styled(
+        pushed,
+        Style::default().fg(theme.color("subtext0")),
+    ));
+    stat_spans.push(Span::raw("    "));
+    stat_spans.push(Span::styled(
+        format!("{} 创建 ", icons::CLOCK),
+        Style::default().fg(theme.color("mauve")),
+    ));
+    stat_spans.push(Span::styled(
+        created,
+        Style::default().fg(theme.color("subtext0")),
+    ));
     if let Some(homepage) = repo
         .homepage
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        activity.push(Span::raw("   "));
-        activity.push(Span::styled(
+        stat_spans.push(Span::raw("    "));
+        stat_spans.push(Span::styled(
             format!("{} ", icons::HOME),
             Style::default().fg(theme.color("green")),
         ));
-        activity.push(Span::styled(
+        stat_spans.push(Span::styled(
             format::truncate(homepage, 40),
             Style::default().fg(theme.color("overlay1")),
         ));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(activity)),
-        Rect::new(inner.x, inner.y + 5, inner.width, 1),
+        Paragraph::new(Line::from(stat_spans)),
+        Rect::new(inner.x, inner.y + 4, inner.width, 1),
     );
 
-    let actions_y = inner.y + 6;
+    let actions_y = inner.y + 5;
     let action_row = Rect::new(inner.x, actions_y, inner.width, 1);
     frame.render_widget(Clear, action_row);
     fill(frame, action_row, theme.color("base"));
@@ -4431,7 +4463,7 @@ fn draw_repo_page(
         );
         action_x += widths[offset + slot];
     }
-    let divider_y = inner.y + 7;
+    let divider_y = inner.y + 6;
     fill(
         frame,
         Rect::new(inner.x, divider_y, inner.width, 1),
@@ -10844,6 +10876,128 @@ fn draw_center_message(frame: &mut Frame, theme: &Theme, area: Rect, title: &str
     );
 }
 
+fn draw_topics_overlay(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    let Some(repo) = app.page_repo.clone() else {
+        return;
+    };
+    let width = area.width.saturating_sub(12).min(64);
+    let max_height = area.height.saturating_sub(4);
+    let height = (repo.topics.len() as u16 + 7).clamp(8, 26).min(max_height);
+    if width < 30 || height < 6 {
+        return;
+    }
+    let rect = Rect::new(
+        area.x + (area.width.saturating_sub(width)) / 2,
+        area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    app.layout.overlay = rect;
+    frame.render_widget(Clear, rect);
+    fill(frame, rect, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("mauve"))),
+        rect,
+    );
+    let inner = Rect::new(
+        rect.x + 2,
+        rect.y + 1,
+        rect.width.saturating_sub(4),
+        rect.height.saturating_sub(2),
+    );
+    frame.render_widget(
+        Paragraph::new(icons::label(icons::SPARKLE, "全部话题喵~")).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(inner.x, inner.y, inner.width.saturating_sub(10), 1),
+    );
+    let close_width = 9u16;
+    if inner.width > close_width + 2 {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(
+                inner.x + inner.width.saturating_sub(close_width),
+                inner.y,
+                close_width,
+                1,
+            ),
+            "关掉喵~",
+            Action::CloseOverlay,
+            false,
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!(
+                "{} · {} 个话题喵~",
+                repo.display_full_name(),
+                repo.topics.len()
+            ),
+            inner.width as usize,
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    if repo.topics.is_empty() {
+        draw_center_message(
+            frame,
+            theme,
+            Rect::new(
+                inner.x,
+                inner.y + 3,
+                inner.width,
+                inner.height.saturating_sub(4),
+            ),
+            "这个仓库还没有话题喵~",
+            "去 GitHub 给仓库加几个话题嘛喵~",
+        );
+        app.topics_scroll = 0;
+        app.topics_scroll_max = 0;
+        return;
+    }
+    let list_top = inner.y + 3;
+    let footer_y = inner.y + inner.height.saturating_sub(1);
+    let rows = footer_y.saturating_sub(list_top).max(1) as usize;
+    app.topics_scroll_max = repo.topics.len().saturating_sub(rows) as u16;
+    app.topics_scroll = app.topics_scroll.min(app.topics_scroll_max);
+    let start = app.topics_scroll as usize;
+    let end = (start + rows).min(repo.topics.len());
+    for (offset, topic) in repo.topics[start..end].iter().enumerate() {
+        let label = format!("#{}", format::clean_text(topic));
+        frame.render_widget(
+            Paragraph::new(Line::from(repo_pill(
+                theme,
+                label.clone(),
+                language_color(theme, &label),
+            ))),
+            Rect::new(inner.x, list_top + offset as u16, inner.width, 1),
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(format!(
+            "j/k 滚动 · PgUp/PgDn 翻页 · Esc 关闭喵~  {}/{}",
+            end,
+            repo.topics.len()
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(inner.x, footer_y, inner.width, 1),
+    );
+}
+
 fn draw_repo_languages_overlay(
     frame: &mut Frame,
     app: &mut App,
@@ -17104,7 +17258,14 @@ mod tests {
             full_name: "me/demo".to_string(),
             default_branch: "main".to_string(),
             language: Some("Rust".to_string()),
-            topics: vec!["tui".to_string(), "catppuccin".to_string()],
+            topics: vec![
+                "tui".to_string(),
+                "catppuccin".to_string(),
+                "ratatui".to_string(),
+                "rust".to_string(),
+                "hidden-topic".to_string(),
+                "overlay-only".to_string(),
+            ],
             homepage: Some("https://example.com/demo".to_string()),
             pushed_at: Some("2026-11-30T10:00:00Z".to_string()),
             created_at: "2024-01-01T00:00:00Z".to_string(),
@@ -17133,9 +17294,31 @@ mod tests {
             "创建",
             "https://example.com/demo",
             "1.2k",
+            "全部话题6喵~",
         ] {
             assert!(compact.contains(expected), "missing {expected}");
         }
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::OpenTopics)
+        );
+        app.handle_action(Action::OpenTopics);
+        terminal.clear().expect("clear terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render topics overlay");
+        let compact = buffer_text(terminal.backend().buffer())
+            .split_whitespace()
+            .collect::<String>();
+        assert!(compact.contains("#hidden-topic"));
+        assert!(compact.contains("#overlay-only"));
+        assert!(compact.contains("全部话题喵~"));
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::CloseOverlay)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

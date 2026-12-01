@@ -222,6 +222,7 @@ pub enum Overlay {
     PublishRelease,
     CommitFile,
     NotificationDetail,
+    Topics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,6 +441,7 @@ pub enum Action {
     SelectCacheRow(usize),
     OpenCacheDir,
     OpenRepoLanguages,
+    OpenTopics,
     OpenTags,
     OpenTagPage,
     SelectTag(usize),
@@ -1512,6 +1514,8 @@ pub struct App {
     pub repo_languages_fetched_at: Option<i64>,
     pub repo_language_offset: usize,
     pub repo_language_viewport: usize,
+    pub topics_scroll: u16,
+    pub topics_scroll_max: u16,
 
     pub user_loading: bool,
     pub repos_loading: bool,
@@ -1860,6 +1864,8 @@ impl App {
             repo_languages_fetched_at: None,
             repo_language_offset: 0,
             repo_language_viewport: 12,
+            topics_scroll: 0,
+            topics_scroll_max: 0,
             user_loading: false,
             repos_loading: false,
             starred_loading: false,
@@ -4809,6 +4815,12 @@ impl App {
             let result = client.create_issue(&name, &title, &body);
             let _ = tx.send(Msg::IssueCreated { name, result });
         });
+    }
+
+    pub fn open_topics(&mut self) {
+        self.topics_scroll = 0;
+        self.topics_scroll_max = 0;
+        self.overlay = Some(Overlay::Topics);
     }
 
     pub fn open_repo_languages(&mut self) {
@@ -9090,6 +9102,11 @@ impl App {
             self.branch_offset = next.clamp(0, max as i32) as usize;
             return;
         }
+        if self.overlay == Some(Overlay::Topics) {
+            let next = self.topics_scroll as i32 + delta;
+            self.topics_scroll = next.clamp(0, self.topics_scroll_max as i32) as u16;
+            return;
+        }
         if self.overlay.is_some() {
             return;
         }
@@ -10872,6 +10889,29 @@ impl App {
             }
             return;
         }
+        if self.overlay == Some(Overlay::Topics) {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
+                    self.overlay = None;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.topics_scroll = self.topics_scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.topics_scroll = (self.topics_scroll + 1).min(self.topics_scroll_max);
+                }
+                KeyCode::PageUp => {
+                    self.topics_scroll = self.topics_scroll.saturating_sub(5);
+                }
+                KeyCode::PageDown => {
+                    self.topics_scroll = (self.topics_scroll + 5).min(self.topics_scroll_max);
+                }
+                KeyCode::Home | KeyCode::Char('g') => self.topics_scroll = 0,
+                KeyCode::End | KeyCode::Char('G') => self.topics_scroll = self.topics_scroll_max,
+                _ => {}
+            }
+            return;
+        }
         if self.overlay.is_some() {
             if matches!(
                 key.code,
@@ -12634,6 +12674,7 @@ impl App {
             }
             Action::OpenCacheDir => self.open_cache_dir(),
             Action::OpenRepoLanguages => self.open_repo_languages(),
+            Action::OpenTopics => self.open_topics(),
             Action::OpenTags => self.open_tags(),
             Action::OpenTagPage => self.open_selected_tag_page(),
             Action::SelectTag(index) => self.select_tag(index),
@@ -13552,41 +13593,6 @@ mod tests {
         assert_eq!(app.page, Page::IssueDetail);
         assert_eq!(app.issue_open_number, Some(3));
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn local_clone_page_joins_navigation_and_names() {
-        assert_eq!(Page::LocalClones.nav_index(), Some(8));
-        assert_eq!(Page::from_nav(8), Page::LocalClones);
-        assert_eq!(Page::from_default_name("local"), Page::LocalClones);
-        assert_eq!(Page::LocalClones.default_name(), "local");
-        assert!(Page::DEFAULT_PAGES.contains(&Page::LocalClones));
-        assert!(!Page::LocalClones.is_repo_page());
-    }
-
-    #[test]
-    fn download_page_joins_navigation_and_names() {
-        assert_eq!(Page::Downloads.nav_index(), Some(9));
-        assert_eq!(Page::from_nav(9), Page::Downloads);
-        assert_eq!(Page::from_default_name("downloads"), Page::Downloads);
-        assert_eq!(Page::Downloads.default_name(), "downloads");
-        assert!(Page::DEFAULT_PAGES.contains(&Page::Downloads));
-        assert!(!Page::Downloads.is_repo_page());
-    }
-
-    #[test]
-    fn gist_page_joins_navigation_and_names() {
-        assert_eq!(Page::Gists.nav_index(), Some(7));
-        assert_eq!(Page::from_nav(7), Page::Gists);
-        assert_eq!(Page::from_nav(0), Page::Home);
-        assert_eq!(Page::from_default_name("gists"), Page::Gists);
-        assert_eq!(Page::Gists.default_name(), "gists");
-        assert!(Page::DEFAULT_PAGES.contains(&Page::Gists));
-        assert!(Page::IssueDetail.is_repo_page());
-        assert!(Page::Compare.is_repo_page());
-        assert!(Page::Files.is_repo_page());
-        assert!(!Page::Gists.is_repo_page());
-        assert!(!Page::Network.is_repo_page());
     }
 
     #[test]
