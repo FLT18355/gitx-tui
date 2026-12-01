@@ -9,6 +9,7 @@ use crate::model::{
     IssueState, IssueTimelineEvent, LanguageStat, Notification, Org, PullFile, PullRequestLink,
     RateLimit, ReadmeContent, Release, ReleaseAsset, Repo, RepoSort, SearchResponse, SearchSort,
     StarSort, Tag, TreeResponse, TrendingPeriod, User, Workflow, WorkflowRun, key_part,
+    sort_commits_by_date,
 };
 use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -2168,7 +2169,8 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(commits) => {
+                    Ok(mut commits) => {
+                        sort_commits_by_date(&mut commits);
                         let _ = self
                             .cache
                             .save(&commits_cache_key(&name, &branch), &commits);
@@ -6771,6 +6773,7 @@ impl App {
                 .load::<Vec<Commit>>(&commits_cache_key(&name, &branch))
             {
                 self.commits = cached.data;
+                sort_commits_by_date(&mut self.commits);
                 self.commits_fetched_at = Some(cached.fetched_at);
             }
         }

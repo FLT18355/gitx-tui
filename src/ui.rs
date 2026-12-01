@@ -6198,7 +6198,7 @@ fn draw_commit_list(
             } else {
                 commit.author_name()
             },
-            format::relative_time(&commit.commit.author.date)
+            format::relative_time(&commit.date())
         );
         frame.render_widget(
             Paragraph::new(format::truncate(&meta, body.width as usize))
@@ -6259,7 +6259,7 @@ fn draw_commit_detail(
             } else {
                 commit.author_name()
             },
-            format::relative_time(&commit.commit.author.date)
+            format::relative_time(&commit.date())
         ))
         .style(Style::default().fg(theme.color("subtext0"))),
         Rect::new(inner.x, y, inner.width, 1),
@@ -15348,7 +15348,7 @@ fn draw_compare_detail(
                     .add_modifier(Modifier::BOLD),
             )));
             lines.push(Line::from(Span::styled(
-                format::relative_time(&commit.commit.author.date),
+                format::relative_time(&commit.date()),
                 Style::default().fg(theme.color("overlay0")),
             )));
             lines.push(Line::from(""));

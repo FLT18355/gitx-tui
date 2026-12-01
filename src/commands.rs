@@ -192,7 +192,8 @@ pub fn remote_commits(repo: &str, limit: usize) -> Result<(), String> {
         .repository(repo, true)
         .or_else(|_| client.repository(repo, false))?;
     let branch = detail.default_branch.clone();
-    let commits = client.commits(repo, &branch, limit, detail.private)?;
+    let mut commits = client.commits(repo, &branch, limit, detail.private)?;
+    crate::model::sort_commits_by_date(&mut commits);
     println!("{repo} · {branch}");
     if commits.is_empty() {
         println!("这个分支还没有提交喵~");
@@ -204,7 +205,7 @@ pub fn remote_commits(repo: &str, limit: usize) -> Result<(), String> {
             commit.short_sha(),
             commit.summary(),
             commit.author_name(),
-            format::relative_time(&commit.commit.author.date)
+            format::relative_time(&commit.date())
         );
     }
     Ok(())

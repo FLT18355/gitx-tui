@@ -625,6 +625,8 @@ pub struct CommitInfo {
     pub message: String,
     #[serde(default)]
     pub author: CommitAuthor,
+    #[serde(default)]
+    pub committer: CommitAuthor,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -648,6 +650,15 @@ impl Commit {
         self.commit.message.lines().next().unwrap_or("").trim()
     }
 
+    /// 列表排序用 committer 时间；旧缓存没有就退回 author 时间喵~
+    pub fn date(&self) -> &str {
+        if self.commit.committer.date.trim().is_empty() {
+            &self.commit.author.date
+        } else {
+            &self.commit.committer.date
+        }
+    }
+
     pub fn author_name(&self) -> &str {
         self.author
             .as_ref()
@@ -655,6 +666,11 @@ impl Commit {
             .filter(|login| !login.is_empty())
             .unwrap_or(&self.commit.author.name)
     }
+}
+
+/// 按 commit 时间倒序；同一秒内保持 GitHub 返回顺序喵~
+pub fn sort_commits_by_date(commits: &mut [Commit]) {
+    commits.sort_by(|left, right| right.date().cmp(left.date()));
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1653,5 +1669,33 @@ mod tests {
         let issue: Issue = serde_json::from_str(raw).unwrap();
         assert_eq!(issue.assignees[0].login, "alice");
         assert_eq!(issue.milestone.as_ref().unwrap().title, "v1");
+    }
+
+    #[test]
+    fn commit_list_sorts_by_committer_date() {
+        let make = |sha: &str, author: &str, committer: &str| Commit {
+            sha: sha.to_string(),
+            commit: CommitInfo {
+                author: CommitAuthor {
+                    date: author.to_string(),
+                    ..Default::default()
+                },
+                committer: CommitAuthor {
+                    date: committer.to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut commits = vec![
+            make("old", "2026-11-29T00:00:00Z", "2026-11-30T10:00:00Z"),
+            make("new", "2026-11-01T00:00:00Z", "2026-11-30T11:00:00Z"),
+        ];
+        assert_eq!(commits[0].date(), "2026-11-30T10:00:00Z");
+        sort_commits_by_date(&mut commits);
+        assert_eq!(commits[0].sha, "new");
+        let fallback = make("legacy", "2026-01-01T00:00:00Z", "");
+        assert_eq!(fallback.date(), "2026-01-01T00:00:00Z");
     }
 }
