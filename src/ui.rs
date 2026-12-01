@@ -3477,6 +3477,35 @@ fn draw_repo_card(
     }
 }
 
+fn repo_pill(theme: &Theme, text: String, color: Color) -> Span<'static> {
+    Span::styled(
+        format!(" {text} "),
+        Style::default()
+            .fg(color)
+            .bg(theme.color("surface0"))
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+fn push_repo_pill(
+    spans: &mut Vec<Span<'static>>,
+    used: &mut u16,
+    max: u16,
+    span: Span<'static>,
+    text_width: u16,
+) {
+    let width = text_width.saturating_add(2);
+    let gap = if spans.is_empty() { 0 } else { 1 };
+    if used.saturating_add(gap + width) > max {
+        return;
+    }
+    if gap > 0 {
+        spans.push(Span::raw(" "));
+    }
+    spans.push(span);
+    *used = used.saturating_add(gap + width);
+}
+
 fn repo_title_line(
     theme: &Theme,
     repo: &Repo,
@@ -4043,43 +4072,185 @@ fn draw_repo_page(
     } else {
         icons::GLOBE
     };
-    let mut facts = vec![
-        format!("{visibility_icon} {}", repo.visibility()),
-        format!("{} {}", icons::BRANCH, app.branch_for(&repo)),
-        format!("{} {}", icons::LICENSE, repo.license_label()),
-        format!(
-            "{} {}",
+    let mut facts: Vec<Span<'static>> = Vec::new();
+    let mut facts_used = 0u16;
+    let add_pill = |spans: &mut Vec<Span<'static>>, used: &mut u16, text: String, color: Color| {
+        let text_width = format::text_width(&text) as u16;
+        push_repo_pill(
+            spans,
+            used,
+            inner.width,
+            repo_pill(theme, text, color),
+            text_width,
+        );
+    };
+    add_pill(
+        &mut facts,
+        &mut facts_used,
+        icons::label(visibility_icon, repo.visibility()),
+        if repo.private {
+            theme.color("peach")
+        } else {
+            theme.color("sapphire")
+        },
+    );
+    let branch = app.branch_for(&repo);
+    add_pill(
+        &mut facts,
+        &mut facts_used,
+        icons::label(icons::BRANCH, &format::truncate(&branch, 18)),
+        theme.color("blue"),
+    );
+    add_pill(
+        &mut facts,
+        &mut facts_used,
+        icons::label(icons::CODE, repo.language_label()),
+        language_color(theme, repo.language_label()),
+    );
+    add_pill(
+        &mut facts,
+        &mut facts_used,
+        icons::label(icons::LICENSE, &repo.license_label()),
+        theme.color("overlay1"),
+    );
+    add_pill(
+        &mut facts,
+        &mut facts_used,
+        icons::label(
             icons::DATABASE,
-            format::format_size(repo.size.saturating_mul(1024))
+            &format::format_size(repo.size.saturating_mul(1024)),
         ),
-    ];
+        theme.color("overlay1"),
+    );
+    if repo.archived {
+        add_pill(
+            &mut facts,
+            &mut facts_used,
+            icons::label(icons::ARCHIVE, "归档"),
+            theme.color("peach"),
+        );
+    }
+    if repo.fork {
+        add_pill(
+            &mut facts,
+            &mut facts_used,
+            icons::label(icons::FORK, "Fork"),
+            theme.color("mauve"),
+        );
+    }
+    if repo.is_template {
+        add_pill(
+            &mut facts,
+            &mut facts_used,
+            icons::label(icons::REPO, "模板"),
+            theme.color("teal"),
+        );
+    }
     for topic in repo.topics.iter().take(3) {
-        facts.push(format!("#{}", format::clean_text(topic)));
+        let label = format!("#{}", format::clean_text(topic));
+        add_pill(
+            &mut facts,
+            &mut facts_used,
+            label.clone(),
+            language_color(theme, &label),
+        );
     }
     frame.render_widget(
-        Paragraph::new(format::truncate(&facts.join("   "), inner.width as usize))
-            .style(Style::default().fg(theme.color("overlay0"))),
+        Paragraph::new(Line::from(facts)),
         Rect::new(inner.x, inner.y + 3, inner.width, 1),
     );
-    let stats = format!(
-        "{} {}   {} {}   {} {}   {} {}   {} {}",
-        icons::STAR,
-        format::human_count(repo.stargazers_count),
-        icons::FORK,
-        format::human_count(repo.forks_count),
-        icons::EYE,
-        format::human_count(repo.watchers_count),
-        icons::ISSUE,
-        format::human_count(repo.open_issues_count),
-        icons::CLOCK,
-        format::relative_time(repo.updated_at())
-    );
+    let mut stat_spans: Vec<Span<'static>> = Vec::new();
+    let stats = [
+        (
+            icons::STAR,
+            format::human_count(repo.stargazers_count),
+            theme.color("yellow"),
+        ),
+        (
+            icons::FORK,
+            format::human_count(repo.forks_count),
+            theme.color("mauve"),
+        ),
+        (
+            icons::EYE,
+            format::human_count(repo.watchers_count),
+            theme.color("sapphire"),
+        ),
+        (
+            icons::ISSUE,
+            format::human_count(repo.open_issues_count),
+            theme.color("peach"),
+        ),
+        (
+            icons::CLOCK,
+            format::relative_time(repo.updated_at()),
+            theme.color("blue"),
+        ),
+    ];
+    for (index, (icon, value, color)) in stats.into_iter().enumerate() {
+        if index > 0 {
+            stat_spans.push(Span::raw("    "));
+        }
+        stat_spans.push(Span::styled(
+            format!("{icon} "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ));
+        stat_spans.push(Span::styled(
+            value,
+            Style::default().fg(theme.color("text")),
+        ));
+    }
     frame.render_widget(
-        Paragraph::new(stats).style(Style::default().fg(theme.color("text"))),
+        Paragraph::new(Line::from(stat_spans)),
         Rect::new(inner.x, inner.y + 4, inner.width, 1),
     );
 
-    let actions_y = inner.y + 5;
+    let pushed = repo
+        .pushed_at
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(format::relative_time)
+        .unwrap_or_else(|| "未知".to_string());
+    let created = if repo.created_at.trim().is_empty() {
+        "未知".to_string()
+    } else {
+        format::relative_time(&repo.created_at)
+    };
+    let mut activity = vec![
+        Span::styled(
+            format!("{} 推送 ", icons::CLOCK),
+            Style::default().fg(theme.color("blue")),
+        ),
+        Span::styled(pushed, Style::default().fg(theme.color("subtext0"))),
+        Span::raw("   "),
+        Span::styled(
+            format!("{} 创建 ", icons::SPARKLE),
+            Style::default().fg(theme.color("mauve")),
+        ),
+        Span::styled(created, Style::default().fg(theme.color("subtext0"))),
+    ];
+    if let Some(homepage) = repo
+        .homepage
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        activity.push(Span::raw("   "));
+        activity.push(Span::styled(
+            format!("{} ", icons::HOME),
+            Style::default().fg(theme.color("green")),
+        ));
+        activity.push(Span::styled(
+            format::truncate(homepage, 40),
+            Style::default().fg(theme.color("overlay1")),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(activity)),
+        Rect::new(inner.x, inner.y + 5, inner.width, 1),
+    );
+
+    let actions_y = inner.y + 6;
     let action_row = Rect::new(inner.x, actions_y, inner.width, 1);
     frame.render_widget(Clear, action_row);
     fill(frame, action_row, theme.color("base"));
@@ -4260,7 +4431,7 @@ fn draw_repo_page(
         );
         action_x += widths[offset + slot];
     }
-    let divider_y = inner.y + 6;
+    let divider_y = inner.y + 7;
     fill(
         frame,
         Rect::new(inner.x, divider_y, inner.width, 1),
@@ -16917,6 +17088,54 @@ mod tests {
             .find(|cell| cell.symbol() == "保")
             .expect("opaque save button");
         assert_ne!(save.bg, Color::Reset);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn repo_page_shows_enriched_facts() {
+        let dir = std::env::temp_dir().join(format!("gitx-repo-facts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.page = Page::Repo;
+        app.page_repo = Some(Repo {
+            name: "demo".to_string(),
+            full_name: "me/demo".to_string(),
+            default_branch: "main".to_string(),
+            language: Some("Rust".to_string()),
+            topics: vec!["tui".to_string(), "catppuccin".to_string()],
+            homepage: Some("https://example.com/demo".to_string()),
+            pushed_at: Some("2026-11-30T10:00:00Z".to_string()),
+            created_at: "2024-01-01T00:00:00Z".to_string(),
+            archived: true,
+            fork: true,
+            stargazers_count: 1234,
+            ..Default::default()
+        });
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render repo facts");
+        let compact = buffer_text(terminal.backend().buffer())
+            .split_whitespace()
+            .collect::<String>();
+        for expected in [
+            "公开喵~",
+            "main",
+            "Rust",
+            "归档",
+            "Fork",
+            "#tui",
+            "#catppuccin",
+            "推送",
+            "创建",
+            "https://example.com/demo",
+            "1.2k",
+        ] {
+            assert!(compact.contains(expected), "missing {expected}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
