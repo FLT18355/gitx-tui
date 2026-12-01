@@ -4050,16 +4050,33 @@ fn draw_repo_page(
         !starred,
     );
 
-    let title_width = inner.width.saturating_sub(star_width + 3);
+    let copy_label = icons::label(icons::COPY, "链接喵~");
+    let copy_width = format::text_width(&copy_label) as u16 + 4;
+    let title_width = inner.width.saturating_sub(star_width + copy_width + 5);
     let owner_hovered = app
         .hover
         .as_ref()
         .is_some_and(|action| action == &Action::OpenProfile(repo.owner_name().to_string()));
+    let title = repo_title_line(theme, &repo, owner_hovered, title_width);
+    let title_used = title.width() as u16;
     frame.render_widget(
-        Paragraph::new(repo_title_line(theme, &repo, owner_hovered, title_width)),
+        Paragraph::new(title),
         Rect::new(inner.x, inner.y + 1, title_width, 1),
     );
-    register_owner_hit(hits, inner.x, inner.y + 1, title_width, repo.owner_name());
+    let copy_x = inner.x + title_used.min(title_width) + 1;
+    if copy_x + copy_width <= inner.x + inner.width.saturating_sub(star_width + 1) {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(copy_x, inner.y + 1, copy_width, 1),
+            &copy_label,
+            Action::CopyRepoUrl,
+            false,
+        );
+    }
+    register_owner_hit(hits, inner.x, inner.y + 1, title_used, repo.owner_name());
     frame.render_widget(
         Paragraph::new(format::truncate(
             &format::clean_text(repo.description_text()),
@@ -17298,6 +17315,11 @@ mod tests {
         ] {
             assert!(compact.contains(expected), "missing {expected}");
         }
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::CopyRepoUrl)
+        );
         assert!(
             app.hitboxes
                 .iter()

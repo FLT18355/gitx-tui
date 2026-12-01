@@ -358,6 +358,7 @@ pub enum Action {
     RepoActionsLeft,
     RepoActionsRight,
     CopyClone,
+    CopyRepoUrl,
     SetTheme(String),
     CycleTheme,
     OpenThemes,
@@ -7920,6 +7921,19 @@ impl App {
         self.open_url(&repo.html_url);
     }
 
+    pub fn copy_repo_url(&mut self) {
+        let Some(repo) = self.context_repo() else {
+            self.set_status(StatusKind::Info, "还没有选中仓库呢喵~");
+            return;
+        };
+        let url = if repo.html_url.trim().is_empty() {
+            format!("https://github.com/{}", repo.display_full_name())
+        } else {
+            repo.html_url.clone()
+        };
+        self.copy_text(&url, "仓库链接喵~");
+    }
+
     pub fn copy_clone(&mut self) {
         let Some(repo) = self.effective_repo() else {
             self.set_status(StatusKind::Info, "还没有选中仓库呢喵~");
@@ -12423,6 +12437,7 @@ impl App {
             }
             Action::RepoActionsRight => self.repo_actions_offset += 1,
             Action::CopyClone => self.copy_clone(),
+            Action::CopyRepoUrl => self.copy_repo_url(),
             Action::SetTheme(flavor) => self.set_theme(flavor),
             Action::CycleTheme => self.cycle_theme(1),
             Action::OpenThemes => self.open_themes(),
