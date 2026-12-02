@@ -5174,20 +5174,7 @@ fn draw_release_page(
         .map(str::trim)
         .filter(|body| !body.is_empty())
         .unwrap_or("这个发行版没有写说明喵~");
-    let mut lines: Vec<Line> = Vec::new();
-    for raw in body_text.lines().take(400) {
-        let cleaned = strip_markdown_inline(raw.trim());
-        if cleaned.trim().is_empty() {
-            lines.push(Line::default());
-        } else {
-            for part in format::wrap_text(&cleaned, body_rect.width as usize, 1_000) {
-                lines.push(Line::from(Span::styled(
-                    part,
-                    Style::default().fg(theme.color("subtext0")),
-                )));
-            }
-        }
-    }
+    let lines = markdown_lines(body_text, body_rect.width as usize, theme);
     app.release_scroll_max = lines.len().saturating_sub(body_rect.height as usize) as u16;
     app.release_scroll = app.release_scroll.min(app.release_scroll_max);
     frame.render_widget(
@@ -17074,7 +17061,7 @@ fn fill(frame: &mut Frame, rect: Rect, color: Color) {
 }
 
 fn language_text(language: &str, icons_on: bool) -> String {
-    icons::language_label(language, icons_on).into_owned()
+    icons::language_label(language, icons_on)
 }
 
 fn language_with_icon(language: &str, icons_on: bool) -> String {
@@ -17387,7 +17374,7 @@ mod tests {
         for expected in [
             "公开喵~",
             "main",
-            "\u{e7a8}",
+            "\u{e7a8}Rust",
             "归档",
             "Fork",
             "#tui",
@@ -17878,6 +17865,7 @@ mod tests {
         });
         app.releases = vec![crate::model::Release {
             tag_name: "v1".to_string(),
+            body: Some("## 更新内容\n\n- 修好啦喵~\n\n```rust\nfn main() {}\n```\n".to_string()),
             assets: vec![crate::model::ReleaseAsset {
                 name: "gitx-tui-v1.0.13-aarch64-unknown-linux-gnu.tar.gz".to_string(),
                 ..Default::default()
@@ -17890,6 +17878,10 @@ mod tests {
             .draw(|frame| draw(frame, &mut app))
             .expect("render release detail");
         let before = buffer_text(terminal.backend().buffer());
+        let compact = before.split_whitespace().collect::<String>();
+        assert!(compact.contains("更新内容"));
+        assert!(compact.contains("修好啦喵~"));
+        assert!(compact.contains("fnmain(){}"));
         app.release_asset_scroll = 18;
         terminal.clear().expect("clear terminal");
         terminal
@@ -17989,7 +17981,7 @@ mod tests {
         );
         let text = buffer_text(terminal.backend().buffer());
         let compact = text.split_whitespace().collect::<String>();
-        assert!(compact.contains("语言：\u{e7a8}"));
+        assert!(compact.contains("语言：\u{e7a8}Rust"));
         assert!(compact.contains("me/rust"));
         assert!(!compact.contains("me/go"));
         let _ = std::fs::remove_dir_all(dir);

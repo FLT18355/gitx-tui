@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 pub const GITHUB: &str = "\u{f09b}";
 pub const REPO: &str = "\u{f07b}";
 pub const STAR: &str = "\u{f005}";
@@ -141,11 +139,11 @@ pub fn language(name: &str) -> Option<&'static str> {
     Some(icon)
 }
 
-/// 图标模式下返回图标，其他情况原样返回文字；图标缺失时自动退化成文字喵~
-pub fn language_label(name: &str, icons: bool) -> Cow<'_, str> {
+/// 图标模式下返回「图标 语言名」，图标缺失或关闭时退回文字喵~
+pub fn language_label(name: &str, icons: bool) -> String {
     match if icons { language(name) } else { None } {
-        Some(icon) => Cow::Borrowed(icon),
-        None => Cow::Borrowed(name),
+        Some(icon) => format!("{icon} {name}"),
+        None => name.to_string(),
     }
 }
 
@@ -157,7 +155,7 @@ mod tests {
     fn language_icons_fall_back_to_text() {
         assert_eq!(language("Rust"), Some("\u{e7a8}"));
         assert_eq!(language("Brainfuck"), None);
-        assert_eq!(language_label("Rust", true), "\u{e7a8}");
+        assert_eq!(language_label("Rust", true), "\u{e7a8} Rust");
         assert_eq!(language_label("Rust", false), "Rust");
         assert_eq!(language_label("未知语言", true), "未知语言");
     }
