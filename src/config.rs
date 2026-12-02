@@ -57,6 +57,7 @@ pub struct Config {
     pub search_history: Vec<String>,
     pub show_file_tree: bool,
     pub show_readme: bool,
+    pub language_icons: bool,
     pub download_dir: String,
     pub clone_dir: String,
     pub local_clone_dir: String,
@@ -79,6 +80,7 @@ impl Default for Config {
             search_history: Vec::new(),
             show_file_tree: false,
             show_readme: false,
+            language_icons: true,
             download_dir: default_download_dir(),
             clone_dir: default_clone_dir(),
             local_clone_dir: default_local_clone_dir(),
@@ -310,6 +312,7 @@ mod tests {
                 .expect("old config");
         assert!(!config.show_file_tree);
         assert!(!config.show_readme);
+        assert!(config.language_icons);
         assert!(!config.transparent);
         assert_eq!(config.download_dir, default_download_dir());
         assert_eq!(config.local_clone_dir, default_local_clone_dir());

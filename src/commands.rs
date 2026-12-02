@@ -123,10 +123,11 @@ fn config_value(config: &Config, key: &str) -> Result<String, String> {
         "search_ttl_secs" => Ok(config.search_ttl_secs.to_string()),
         "show_file_tree" => Ok(config.show_file_tree.to_string()),
         "show_readme" => Ok(config.show_readme.to_string()),
+        "language_icons" => Ok(config.language_icons.to_string()),
         "download_dir" => Ok(config.download_dir.clone()),
         "commit_limit" => Ok(config.commit_limit.to_string()),
         _ => Err(format!(
-            "不认识的配置键：{key}喵~支持 theme / transparent / proxy / repos_ttl_secs / detail_ttl_secs / search_ttl_secs / show_file_tree / show_readme / download_dir / commit_limit"
+            "不认识的配置键：{key}喵~支持 theme / transparent / proxy / repos_ttl_secs / detail_ttl_secs / search_ttl_secs / show_file_tree / show_readme / language_icons / download_dir / commit_limit"
         )),
     }
 }
@@ -165,6 +166,7 @@ fn set_config_value(
         "search_ttl_secs" => config.search_ttl_secs = number()?,
         "show_file_tree" => config.show_file_tree = boolean()?,
         "show_readme" => config.show_readme = boolean()?,
+        "language_icons" => config.language_icons = boolean()?,
         "download_dir" => {
             if value.trim().is_empty() {
                 return Err("下载目录不能空着喵~".to_string());
@@ -341,6 +343,8 @@ mod tests {
         assert!(set_config_value(&mut config, &paths, "show_readme", "maybe").is_err());
         set_config_value(&mut config, &paths, "transparent", "on").unwrap();
         assert!(config.transparent);
+        set_config_value(&mut config, &paths, "language_icons", "off").unwrap();
+        assert!(!config.language_icons);
         assert!(set_config_value(&mut config, &paths, "theme", "neon").is_err());
         assert!(set_config_value(&mut config, &paths, "nope", "1").is_err());
     }

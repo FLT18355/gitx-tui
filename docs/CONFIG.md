@@ -20,6 +20,7 @@ search_ttl_secs = 600
 search_history = []
 show_file_tree = false
 show_readme = false
+language_icons = true
 download_dir = "~/Downloads/gitx-tui"
 clone_dir = "~/gitx-tui/clones"
 local_clone_dir = "~/gitx-tui/local"
@@ -40,6 +41,7 @@ default_page = "home"
 | `search_history` | 最近搜索，最多 8 条 |
 | `show_file_tree` | 是否加载仓库文件树 |
 | `show_readme` | 是否加载 README |
+| `language_icons` | 语言名称是否用 Nerd Font 图标显示；没有对应图标的语言会自动退回文字，默认开启 |
 | `download_dir` | 下载目录，支持 `~/` 开头 |
 | `clone_dir` | 普通 `git clone` 的目录，支持 `~/` 开头 |
 | `local_clone_dir` | 本地克隆管理页的专用目录，和普通克隆分开；在本地页按 `e` 修改 |

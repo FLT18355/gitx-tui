@@ -662,7 +662,8 @@ fn draw_sidebar(
         let action = Action::Language(Some(language.clone()));
         let hovered = app.hover.as_ref() == Some(&action);
         let rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
-        draw_sidebar_item(frame, theme, rect, language, *count, active, hovered);
+        let label = language_text(language, app.config.language_icons);
+        draw_sidebar_item(frame, theme, rect, &label, *count, active, hovered);
         register(hits, rect, action);
         shown += 1;
         y += 1;
@@ -1013,6 +1014,7 @@ fn draw_starred_main(
         ],
     );
     let language = app.language_filter.as_deref().unwrap_or("全部");
+    let language = language_text(language, app.config.language_icons);
     let language_label = format!("{} 语言：{language}喵~", icons::CODE);
     let language_width = format::text_width(&language_label) as u16 + 4;
     draw_button(
@@ -1174,7 +1176,12 @@ fn draw_trending_page(
     let language = app
         .language_filter
         .as_deref()
-        .map(|language| format!(" · 只看 {language}"))
+        .map(|language| {
+            format!(
+                " · 只看 {}",
+                language_text(language, app.config.language_icons)
+            )
+        })
         .unwrap_or_default();
     draw_page_title(
         frame,
@@ -1645,11 +1652,10 @@ fn draw_home_pins(
             format!("{} 待取回", icons::CLOCK)
         } else {
             format!(
-                "{} {}   {} {}",
+                "{} {}   {}",
                 icons::STAR,
                 format::human_count(repo.stargazers_count),
-                icons::CODE,
-                repo.language_label()
+                language_with_icon(repo.language_label(), app.config.language_icons)
             )
         };
         let right_width = format::text_width(&right) as u16 + 1;
@@ -1757,11 +1763,10 @@ fn draw_home_recent(
             format!("{} 待取回", icons::CLOCK)
         } else {
             format!(
-                "{} {}   {} {}",
+                "{} {}   {}",
                 icons::STAR,
                 format::human_count(repo.stargazers_count),
-                icons::CODE,
-                repo.language_label()
+                language_with_icon(repo.language_label(), app.config.language_icons)
             )
         };
         let right_width = format::text_width(&right) as u16 + 1;
@@ -1888,7 +1893,7 @@ fn draw_home_quick(
         area.width,
         area.height.saturating_sub(languages_y - area.y + 2),
     );
-    draw_language_bars(frame, theme, bars, &languages);
+    draw_language_bars(frame, theme, bars, &languages, app.config.language_icons);
 }
 
 fn draw_insights_page(
@@ -1983,6 +1988,7 @@ fn draw_insights_left(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         theme,
         Rect::new(area.x, area.y + 2, area.width, language_height),
         &languages,
+        app.config.language_icons,
     );
 
     let top_y = area.y + 2 + language_height + 1;
@@ -2205,7 +2211,13 @@ fn draw_metric_bar(
     );
 }
 
-fn draw_language_bars(frame: &mut Frame, theme: &Theme, area: Rect, languages: &[(String, usize)]) {
+fn draw_language_bars(
+    frame: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    languages: &[(String, usize)],
+    language_icons: bool,
+) {
     if languages.is_empty() || area.height == 0 {
         frame.render_widget(
             Paragraph::new("还没有语言数据喵~").style(Style::default().fg(theme.color("overlay0"))),
@@ -2232,15 +2244,21 @@ fn draw_language_bars(frame: &mut Frame, theme: &Theme, area: Rect, languages: &
     for (index, (language, count)) in languages.iter().take(area.height as usize).enumerate() {
         let y = area.y + index as u16;
         let color = palette[index % palette.len()];
+        let label = language_text(language, language_icons);
+        let icon = if language_icons && icons::language(language).is_some() {
+            ""
+        } else {
+            icons::CODE
+        };
         draw_metric_bar(
             frame,
             theme,
             Rect::new(area.x, y, area.width, 1),
-            language,
+            &label,
             *count as f32 / max as f32,
             &count.to_string(),
             color,
-            icons::CODE,
+            icon,
         );
     }
 }
@@ -3138,6 +3156,7 @@ fn draw_cards(
             is_hovered,
             owner_hovered,
             app.is_pinned(&repo),
+            app.config.language_icons,
             hits,
         );
     }
@@ -3330,6 +3349,7 @@ fn draw_repo_card(
     hovered: bool,
     owner_hovered: bool,
     pinned: bool,
+    language_icons: bool,
     hits: &mut Vec<HitBox>,
 ) {
     let bg = if selected || hovered {
@@ -3423,7 +3443,7 @@ fn draw_repo_card(
 
     let mut meta = vec![
         Span::styled(
-            repo.language_label().to_string(),
+            language_text(repo.language_label(), language_icons),
             Style::default().fg(language_color(theme, repo.language_label())),
         ),
         Span::styled(
@@ -3631,10 +3651,9 @@ fn draw_repository_detail(
         icons::GLOBE
     };
     let badges = format!(
-        "{visibility_icon} {}   {} {}   {} {}",
+        "{visibility_icon} {}   {}   {} {}",
         repo.visibility(),
-        icons::CODE,
-        repo.language_label(),
+        language_with_icon(repo.language_label(), app.config.language_icons),
         icons::LICENSE,
         repo.license_label()
     );
@@ -4136,7 +4155,7 @@ fn draw_repo_page(
     add_pill(
         &mut facts,
         &mut facts_used,
-        icons::label(icons::CODE, repo.language_label()),
+        language_with_icon(repo.language_label(), app.config.language_icons),
         language_color(theme, repo.language_label()),
     );
     add_pill(
@@ -10162,146 +10181,57 @@ fn draw_settings_page(
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     frame.render_widget(
-        Paragraph::new("想改什么就点一点，改完记得让人家保存哦喵~")
+        Paragraph::new("左边挑分类，右边改这一类的设置，改完记得保存哦喵~")
             .style(Style::default().fg(theme.color("subtext0"))),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
     let actions_y = inner.y + inner.height.saturating_sub(2);
     let y = inner.y + 2;
     let gap = 2_u16;
-    let theme_width = (inner.width.saturating_mul(2) / 5).max(26);
-    let left_column = Rect::new(inner.x, y, theme_width, actions_y.saturating_sub(y));
+    let category_width = (inner.width / 4).clamp(18, 24);
+    let left_column = Rect::new(inner.x, y, category_width, actions_y.saturating_sub(y));
     let right_column = Rect::new(
-        inner.x + theme_width + gap,
+        inner.x + category_width + gap,
         y,
-        inner.width.saturating_sub(theme_width + gap),
+        inner.width.saturating_sub(category_width + gap),
         actions_y.saturating_sub(y),
     );
 
-    let themes = app.themes.clone();
-    let theme_header = icons::label(icons::PALETTE, "主题喵~");
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
-                theme_header,
+                format!("{category_icon} {category_name}"),
                 Style::default()
                     .fg(theme.color("text"))
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                "  点一下就换喵~",
+                "   j/k 选  h/l 调  Enter 操作喵~",
                 Style::default().fg(theme.color("overlay0")),
             ),
         ])),
-        Rect::new(left_column.x, y, left_column.width, 1),
+        Rect::new(right_column.x, y, right_column.width, 1),
     );
-    let theme_rows = left_column.height.saturating_sub(2) as usize;
-    for (index, flavor) in themes.iter().take(theme_rows).enumerate() {
-        draw_theme_row(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(left_column.x, y + 1 + index as u16, left_column.width, 1),
-            flavor,
-        );
-    }
-    let note_y = y + 1 + themes.len().min(theme_rows) as u16;
-    if note_y < actions_y {
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{} 自定义主题放 ~/.config/gitx-tui/themes/",
-                icons::THEME
-            ))
-            .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(left_column.x, note_y, left_column.width, 1),
-        );
-    }
-    if note_y + 1 < actions_y {
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{} {}",
-                icons::TERMINAL,
-                format::truncate(
-                    &app.config_file_label(),
-                    left_column.width.saturating_sub(3) as usize
-                )
-            ))
-            .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(left_column.x, note_y + 1, left_column.width, 1),
-        );
-    }
+    let row = |offset: u16| Rect::new(right_column.x, y + 1 + offset, right_column.width, 1);
 
-    let row = |offset: u16| Rect::new(right_column.x, y + offset, right_column.width, 1);
-    if y < actions_y {
-        draw_toggle_row(
-            frame,
-            app,
-            theme,
-            hits,
-            row(0),
-            1,
-            "文件树预览喵~",
-            app.config.show_file_tree,
-            Action::ToggleFileTree,
-        );
-    }
-    if y + 1 < actions_y {
-        draw_toggle_row(
-            frame,
-            app,
-            theme,
-            hits,
-            row(1),
-            2,
-            "README 预览喵~",
-            app.config.show_readme,
-            Action::ToggleReadme,
-        );
-    }
-    if y + 2 < actions_y {
-        draw_toggle_row(
-            frame,
-            app,
-            theme,
-            hits,
-            row(2),
-            3,
-            "透明背景喵~",
-            app.config.transparent,
-            Action::ToggleTransparent,
-        );
-    }
-    if y + 3 < actions_y {
-        draw_download_dir_row(frame, app, theme, hits, row(3));
-    }
-    if y + 4 < actions_y {
-        draw_clone_dir_row(frame, app, theme, hits, row(4));
-    }
-    if y + 5 < actions_y {
-        draw_proxy_row(frame, app, theme, hits, row(5));
-    }
-    for (index, (label, kind)) in [
-        ("仓库列表缓存喵~", TtlKind::Repositories),
-        ("详情缓存喵~", TtlKind::Detail),
-        ("搜索缓存喵~", TtlKind::Search),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let offset = 6 + index as u16;
-        if y + offset < actions_y {
-            draw_ttl_row(frame, app, theme, hits, row(offset), label, kind, 7 + index);
+    match app.settings_category {
+        0 => {
+            draw_settings_theme_row(frame, app, theme, hits, row(0));
+            draw_toggle_row(
+                frame,
+                app,
+                theme,
+                hits,
+                row(1),
+                1,
+                "透明背景喵~",
+                app.config.transparent,
+                Action::ToggleTransparent,
+            );
+            draw_default_page_row(frame, app, theme, hits, row(2));
         }
     }
-    if y + 9 < actions_y {
-        draw_commit_limit_row(frame, app, theme, hits, row(9));
-    }
-    if y + 10 < actions_y {
-        draw_default_page_row(frame, app, theme, hits, row(10));
-    }
 
-    let mut x = inner.x;
     let save_width = 18;
     let save_label = format!("{} 保存设置喵~", icons::SAVE);
     draw_button(
@@ -10309,54 +10239,102 @@ fn draw_settings_page(
         app,
         theme,
         hits,
-        Rect::new(x, actions_y, save_width, 1),
+        Rect::new(inner.x, actions_y, save_width, 1),
         &save_label,
         Action::SaveConfig,
         true,
     );
-    x += save_width + 1;
-    let clear_action = Action::ClearCache;
-    let clear_hover = app.hover.as_ref() == Some(&clear_action);
-    let clear_width = 16;
-    fill(
-        frame,
-        Rect::new(x, actions_y, clear_width, 1),
-        if clear_hover {
-            theme.color("surface1")
+    frame.render_widget(
+        Paragraph::new(if app.config_dirty {
+            "有改动还没保存呢喵~"
         } else {
-            theme.color("surface0")
-        },
+            "Ctrl+S 也能保存喵~"
+        })
+        .alignment(Alignment::Right)
+        .style(Style::default().fg(if app.config_dirty {
+            theme.color("peach")
+        } else {
+            theme.color("overlay0")
+        })),
+        Rect::new(inner.x, actions_y, inner.width, 1),
+    );
+}
+
+fn draw_settings_theme_row(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    hits: &mut Vec<HitBox>,
+    rect: Rect,
+) {
+    let action = Action::OpenThemes;
+    let selected = app.settings_row == 0;
+    let hovered = app.hover.as_ref() == Some(&action);
+    if selected || hovered {
+        fill(frame, rect, theme.color("surface0"));
+    }
+    frame.render_widget(
+        Paragraph::new(icons::label(icons::PALETTE, "主题喵~"))
+            .style(Style::default().fg(theme.color("subtext1"))),
+        Rect::new(rect.x + 1, rect.y, 16, 1),
     );
     frame.render_widget(
-        Paragraph::new(format!("{} 清掉缓存喵~", icons::TRASH))
-            .alignment(Alignment::Center)
-            .style(Style::default().fg(theme.color("red"))),
-        Rect::new(x, actions_y, clear_width, 1),
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::THEME),
+                Style::default().fg(theme.color("pink")),
+            ),
+            Span::styled(
+                app.theme.display_name().to_string(),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect::new(rect.x + 17, rect.y, rect.width.saturating_sub(30), 1),
     );
-    register(hits, Rect::new(x, actions_y, clear_width, 1), clear_action);
-    x += clear_width + 1;
-    let manage_label = icons::label(icons::DATABASE, "缓存管理喵~");
-    let manage_width = format::text_width(&manage_label) as u16 + 4;
-    if x + manage_width <= inner.x + inner.width {
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(x, actions_y, manage_width, 1),
-            &manage_label,
-            Action::OpenCacheManager,
-            false,
-        );
+    frame.render_widget(
+        Paragraph::new("Enter 挑喵~")
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(rect.x, rect.y, rect.width.saturating_sub(1), 1),
+    );
+    register(hits, rect, action);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_action_row(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    hits: &mut Vec<HitBox>,
+    rect: Rect,
+    row: usize,
+    label: &str,
+    action: Action,
+    color: Color,
+) {
+    let selected = app.settings_row == row;
+    let hovered = app.hover.as_ref() == Some(&action);
+    if selected || hovered {
+        fill(frame, rect, theme.color("surface0"));
     }
-    if app.config_dirty {
-        frame.render_widget(
-            Paragraph::new("有改动还没保存呢喵~")
-                .alignment(Alignment::Right)
-                .style(Style::default().fg(theme.color("peach"))),
-            Rect::new(inner.x, actions_y, inner.width, 1),
-        );
-    }
+    let icon = match action {
+        Action::OpenCacheManager => icons::DATABASE,
+        _ => icons::TRASH,
+    };
+    frame.render_widget(
+        Paragraph::new(icons::label(icon, label))
+            .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
+        Rect::new(rect.x + 1, rect.y, rect.width.saturating_sub(13), 1),
+    );
+    frame.render_widget(
+        Paragraph::new("Enter 执行喵~")
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(rect.x, rect.y, rect.width.saturating_sub(1), 1),
+    );
+    register(hits, rect, action);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -10371,7 +10349,8 @@ fn draw_toggle_row(
     enabled: bool,
     action: Action,
 ) {
-    if app.settings_row == row {
+    let hovered = app.hover.as_ref() == Some(&action);
+    if app.settings_row == row || hovered {
         fill(frame, rect, theme.color("surface0"));
     }
     let icon = if enabled {
@@ -10409,7 +10388,9 @@ fn draw_download_dir_row(
     hits: &mut Vec<HitBox>,
     rect: Rect,
 ) {
-    if app.settings_row == 4 {
+    register(hits, rect, Action::SetSettingsRow(0));
+    let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(0));
+    if app.settings_row == 0 || hovered {
         fill(frame, rect, theme.color("surface0"));
     }
     frame.render_widget(
@@ -10466,7 +10447,6 @@ fn draw_download_dir_row(
         edit_action,
         false,
     );
-    register(hits, rect, Action::SetSettingsRow(4));
 }
 
 fn draw_clone_dir_row(
@@ -10476,7 +10456,9 @@ fn draw_clone_dir_row(
     hits: &mut Vec<HitBox>,
     rect: Rect,
 ) {
-    if app.settings_row == 5 {
+    register(hits, rect, Action::SetSettingsRow(1));
+    let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(1));
+    if app.settings_row == 1 || hovered {
         fill(frame, rect, theme.color("surface0"));
     }
     frame.render_widget(
@@ -10522,72 +10504,12 @@ fn draw_clone_dir_row(
         Action::StartCloneDirEdit,
         false,
     );
-    register(hits, rect, Action::SetSettingsRow(5));
-}
-
-fn draw_theme_row(
-    frame: &mut Frame,
-    app: &App,
-    theme: &Theme,
-    hits: &mut Vec<HitBox>,
-    area: Rect,
-    flavor: &str,
-) {
-    let selected = app.theme.flavor == flavor;
-    let action = Action::SetTheme(flavor.to_string());
-    let hovered = app.hover.as_ref() == Some(&action);
-    let preview = Theme::load(&app.paths, flavor);
-    let accent = theme.color("blue");
-    if selected || hovered {
-        fill(frame, area, theme.color("surface0"));
-    }
-    let icon = if selected {
-        icons::CHECK
-    } else {
-        icons::PALETTE
-    };
-    let label = format::truncate(
-        preview.display_name(),
-        area.width.saturating_sub(14) as usize,
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!(" {icon} "),
-                Style::default().fg(if selected {
-                    accent
-                } else {
-                    theme.color("overlay0")
-                }),
-            ),
-            Span::styled(
-                label,
-                Style::default()
-                    .fg(if selected {
-                        accent
-                    } else {
-                        theme.color("text")
-                    })
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ])),
-        area,
-    );
-    if area.width > 26 {
-        let swatches = ["blue", "mauve", "green", "peach"]
-            .into_iter()
-            .map(|name| Span::styled("  ", Style::default().bg(preview.color(name))))
-            .collect::<Vec<_>>();
-        frame.render_widget(
-            Paragraph::new(Line::from(swatches)).alignment(Alignment::Right),
-            Rect::new(area.x, area.y, area.width.saturating_sub(1), 1),
-        );
-    }
-    register(hits, area, action);
 }
 
 fn draw_proxy_row(frame: &mut Frame, app: &App, theme: &Theme, hits: &mut Vec<HitBox>, rect: Rect) {
-    if app.settings_row == 6 {
+    register(hits, rect, Action::SetSettingsRow(0));
+    let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(0));
+    if app.settings_row == 0 || hovered {
         fill(frame, rect, theme.color("surface0"));
     }
     frame.render_widget(
@@ -10627,7 +10549,6 @@ fn draw_proxy_row(frame: &mut Frame, app: &App, theme: &Theme, hits: &mut Vec<Hi
         Action::StartProxyEdit,
         false,
     );
-    register(hits, rect, Action::SetSettingsRow(6));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -10642,7 +10563,8 @@ fn draw_ttl_row(
     row_index: usize,
 ) {
     register(hits, area, Action::SetSettingsRow(row_index));
-    if app.settings_row == row_index {
+    let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(row_index));
+    if app.settings_row == row_index || hovered {
         fill(frame, area, theme.color("surface0"));
     }
     frame.render_widget(
@@ -10690,7 +10612,9 @@ fn draw_commit_limit_row(
     hits: &mut Vec<HitBox>,
     area: Rect,
 ) {
-    if app.settings_row == 10 {
+    register(hits, area, Action::SetSettingsRow(3));
+    let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(3));
+    if app.settings_row == 3 || hovered {
         fill(frame, area, theme.color("surface0"));
     }
     frame.render_widget(
@@ -10725,7 +10649,6 @@ fn draw_commit_limit_row(
         );
         register(hits, rect, action);
     }
-    register(hits, area, Action::SetSettingsRow(11));
 }
 
 fn draw_default_page_row(
@@ -10735,7 +10658,8 @@ fn draw_default_page_row(
     hits: &mut Vec<HitBox>,
     area: Rect,
 ) {
-    if app.settings_row == 11 {
+    let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(2));
+    if app.settings_row == 2 || hovered {
         fill(frame, area, theme.color("surface0"));
     }
     let page = Page::from_default_name(&app.config.default_page);
@@ -10764,7 +10688,7 @@ fn draw_default_page_row(
             .style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(area.x, area.y, area.width.saturating_sub(1), 1),
     );
-    register(hits, area, Action::SetSettingsRow(10));
+    register(hits, area, Action::SetSettingsRow(2));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11129,15 +11053,21 @@ fn draw_repo_languages_overlay(
                 language.bytes as f64 * 100.0 / total as f64
             };
             let value = format!("{percent:>5.1}% · {}", format::format_size(language.bytes));
+            let label = language_text(&language.name, app.config.language_icons);
+            let icon = if app.config.language_icons && icons::language(&language.name).is_some() {
+                ""
+            } else {
+                icons::CODE
+            };
             draw_metric_bar(
                 frame,
                 theme,
                 row_rect,
-                &language.name,
+                &label,
                 percent as f32 / 100.0,
                 &value,
                 language_color(theme, &language.name),
-                icons::CODE,
+                icon,
             );
         }
     }
@@ -12002,11 +11932,12 @@ fn draw_languages_overlay(
         if active {
             fill(frame, Rect::new(rect.x, rect.y, 1, 1), theme.color("blue"));
         }
+        let display = language_text(label, app.config.language_icons);
         frame.render_widget(
             Paragraph::new(format!(
                 "{} {}",
                 if active { icons::CHECK } else { icons::SQUARE },
-                label
+                display
             ))
             .style(if active {
                 Style::default()
@@ -17000,6 +16931,18 @@ fn fill(frame: &mut Frame, rect: Rect, color: Color) {
     frame.render_widget(Block::new().style(Style::default().bg(color)), rect);
 }
 
+fn language_text(language: &str, icons_on: bool) -> String {
+    icons::language_label(language, icons_on).into_owned()
+}
+
+fn language_with_icon(language: &str, icons_on: bool) -> String {
+    if icons_on {
+        language_text(language, true)
+    } else {
+        format!("{} {}", icons::CODE, language)
+    }
+}
+
 fn language_color(theme: &Theme, language: &str) -> Color {
     const NAMES: [&str; 10] = [
         "blue", "mauve", "green", "peach", "teal", "yellow", "sapphire", "lavender", "pink", "sky",
@@ -17302,7 +17245,7 @@ mod tests {
         for expected in [
             "公开喵~",
             "main",
-            "Rust",
+            "\u{e7a8}",
             "归档",
             "Fork",
             "#tui",
@@ -17507,7 +17450,23 @@ mod tests {
             "默认页",
             "保存设置",
         ] {
-            assert!(text.contains(label), "missing {label}");
+            app.settings_category = index;
+            app.settings_row = 0;
+            terminal.clear().expect("clear terminal");
+            terminal
+                .draw(|frame| draw(frame, &mut app))
+                .expect("render settings category");
+            let text = buffer_text(terminal.backend().buffer())
+                .split_whitespace()
+                .collect::<String>();
+            for label in labels {
+                assert!(text.contains(label), "missing {label} in category {index}");
+            }
+            assert!(
+                app.hitboxes
+                    .iter()
+                    .any(|hit| hit.action == Action::SetSettingsCategory(index))
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -17861,7 +17820,7 @@ mod tests {
         );
         let text = buffer_text(terminal.backend().buffer());
         let compact = text.split_whitespace().collect::<String>();
-        assert!(compact.contains("语言：Rust"));
+        assert!(compact.contains("语言：\u{e7a8}"));
         assert!(compact.contains("me/rust"));
         assert!(!compact.contains("me/go"));
         let _ = std::fs::remove_dir_all(dir);

@@ -335,6 +335,26 @@ pub enum TtlKind {
     Search,
 }
 
+/// 设置页左边分类：名字 + 图标喵~
+pub const SETTINGS_CATEGORIES: [(&str, &str); 5] = [
+    ("外观喵~", icons::PALETTE),
+    ("界面喵~", icons::COGS),
+    ("缓存喵~", icons::DATABASE),
+    ("网络喵~", icons::NETWORK),
+    ("路径喵~", icons::FOLDER_OPEN),
+];
+
+pub fn settings_category_len(category: usize) -> usize {
+    match category {
+        0 => 3,
+        1 => 4,
+        2 => 5,
+        3 => 1,
+        4 => 2,
+        _ => 1,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Navigate(Page),
@@ -404,6 +424,8 @@ pub enum Action {
     CopyDownloadPath,
     ClearDownloadHistory,
     SetSettingsRow(usize),
+    SetSettingsCategory(usize),
+    ToggleLanguageIcons,
     CommitLimit(i32),
     OpenLanguages,
     DownloadAsset { release: usize, asset: usize },
@@ -1481,6 +1503,7 @@ pub struct App {
     pub repo_edit: Option<RepoEdit>,
     pub release_draft: Option<ReleaseDraft>,
     pub settings_row: usize,
+    pub settings_category: usize,
     pub editing_proxy: bool,
     pub proxy_input: TextInput,
     pub editing_download_dir: bool,
@@ -1831,6 +1854,7 @@ impl App {
             repo_edit: None,
             release_draft: None,
             settings_row: 0,
+            settings_category: 0,
             editing_proxy: false,
             proxy_input: TextInput::new(""),
             editing_download_dir: false,
@@ -9146,11 +9170,7 @@ impl App {
             }
         }
         if self.page == Page::Settings {
-            if delta > 0 {
-                self.settings_row = (self.settings_row + 1).min(13);
-            } else {
-                self.settings_row = self.settings_row.saturating_sub(1);
-            }
+            self.move_settings_row(delta.signum());
             return;
         }
         if self.page == Page::ReleaseDetail {
@@ -11344,11 +11364,11 @@ impl App {
                     return;
                 }
                 KeyCode::Tab => {
-                    self.settings_row = (self.settings_row + 1).min(13);
+                    self.move_settings_category(1);
                     return;
                 }
                 KeyCode::BackTab => {
-                    self.settings_row = self.settings_row.saturating_sub(1);
+                    self.move_settings_category(-1);
                     return;
                 }
                 KeyCode::Char('h') => {
@@ -11362,7 +11382,7 @@ impl App {
                 KeyCode::Char('?') => {
                     self.set_status(
                         StatusKind::Info,
-                        "j/k 选  h/l 调  Tab 换行  Enter 操作  Ctrl+S 保存  Esc 退出喵~",
+                        "j/k 选  h/l 调  Tab 换分类  Enter 操作  Ctrl+S 保存  Esc 退出喵~",
                     );
                     return;
                 }
@@ -11388,6 +11408,15 @@ impl App {
             }
         }
 
+        if self.page == Page::Settings
+            && !self.editing_proxy
+            && !self.editing_download_dir
+            && !self.editing_clone_dir
+            && matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
+        {
+            self.move_settings_category(if key.code == KeyCode::Tab { 1 } else { -1 });
+            return;
+        }
         if self.page == Page::Repo && key.code == KeyCode::Tab {
             self.cycle_repo_pane();
             return;
@@ -11657,7 +11686,7 @@ impl App {
             Page::Commits => self.move_commit_selection(-1),
             Page::ReleaseDetail => self.move_release_asset_selection(-1),
             Page::Notifications => self.move_notification_selection(-1),
-            Page::Settings => self.settings_row = self.settings_row.saturating_sub(1),
+            Page::Settings => self.move_settings_row(-1),
             Page::Home => self.move_home_selection(-1),
             Page::IssueDetail => self.issue_scroll_by(-1),
             Page::Gists => self.move_gist_selection(-1),
@@ -11679,7 +11708,7 @@ impl App {
             Page::Commits => self.move_commit_selection(1),
             Page::ReleaseDetail => self.move_release_asset_selection(1),
             Page::Notifications => self.move_notification_selection(1),
-            Page::Settings => self.settings_row = (self.settings_row + 1).min(13),
+            Page::Settings => self.move_settings_row(1),
             Page::Home => self.move_home_selection(1),
             Page::IssueDetail => self.issue_scroll_by(1),
             Page::Gists => self.move_gist_selection(1),
@@ -11723,7 +11752,9 @@ impl App {
     fn key_end(&mut self) {
         match self.page {
             Page::Repo => self.set_repo_pane_scroll(u16::MAX),
-            Page::Settings => self.settings_row = 13,
+            Page::Settings => {
+                self.settings_row = settings_category_len(self.settings_category).saturating_sub(1)
+            }
             Page::Actions => {
                 self.select_action_run(self.action_runs.len().saturating_sub(1));
             }
@@ -11778,7 +11809,7 @@ impl App {
             Page::Network => self.move_network_selection(-5),
             Page::LocalClones => self.move_local_clone_selection(-5),
             Page::Downloads => self.move_download_selection(-5),
-            Page::Settings => self.settings_row = self.settings_row.saturating_sub(3),
+            Page::Settings => self.move_settings_row(-3),
             Page::Account => {}
             _ => self.prev_list_page(),
         }
@@ -11804,7 +11835,7 @@ impl App {
             Page::Network => self.move_network_selection(5),
             Page::LocalClones => self.move_local_clone_selection(5),
             Page::Downloads => self.move_download_selection(5),
-            Page::Settings => self.settings_row = (self.settings_row + 3).min(13),
+            Page::Settings => self.move_settings_row(3),
             Page::Account => {}
             _ => self.next_list_page(),
         }
@@ -11906,36 +11937,38 @@ impl App {
     }
 
     fn adjust_settings(&mut self, direction: i32) {
-        match self.settings_row {
-            0 => self.cycle_theme(direction),
-            1 => self.toggle_file_tree(),
-            2 => self.toggle_readme(),
-            3 => self.toggle_transparent(),
-            7 => self.adjust_ttl(TtlKind::Repositories, direction),
-            8 => self.adjust_ttl(TtlKind::Detail, direction),
-            9 => self.adjust_ttl(TtlKind::Search, direction),
-            10 => self.adjust_commit_limit(direction),
-            11 => self.cycle_default_page(direction),
+        match (self.settings_category, self.settings_row) {
+            (0, 0) => self.cycle_theme(direction),
+            (0, 1) => self.toggle_transparent(),
+            (0, 2) => self.cycle_default_page(direction),
+            (1, 0) => self.toggle_file_tree(),
+            (1, 1) => self.toggle_readme(),
+            (1, 2) => self.toggle_language_icons(),
+            (1, 3) => self.adjust_commit_limit(direction),
+            (2, 0) => self.adjust_ttl(TtlKind::Repositories, direction),
+            (2, 1) => self.adjust_ttl(TtlKind::Detail, direction),
+            (2, 2) => self.adjust_ttl(TtlKind::Search, direction),
             _ => {}
         }
     }
 
     fn activate_settings_row(&mut self) {
-        match self.settings_row {
-            0 => self.cycle_theme(1),
-            1 => self.toggle_file_tree(),
-            2 => self.toggle_readme(),
-            3 => self.toggle_transparent(),
-            4 => self.start_download_dir_edit(),
-            5 => self.start_clone_dir_edit(),
-            6 => self.start_proxy_edit(),
-            7 => self.adjust_ttl(TtlKind::Repositories, 1),
-            8 => self.adjust_ttl(TtlKind::Detail, 1),
-            9 => self.adjust_ttl(TtlKind::Search, 1),
-            10 => self.adjust_commit_limit(1),
-            11 => self.cycle_default_page(1),
-            12 => self.clear_cache(),
-            13 => self.save_config(true),
+        match (self.settings_category, self.settings_row) {
+            (0, 0) => self.open_themes(),
+            (0, 1) => self.toggle_transparent(),
+            (0, 2) => self.cycle_default_page(1),
+            (1, 0) => self.toggle_file_tree(),
+            (1, 1) => self.toggle_readme(),
+            (1, 2) => self.toggle_language_icons(),
+            (1, 3) => self.adjust_commit_limit(1),
+            (2, 0) => self.adjust_ttl(TtlKind::Repositories, 1),
+            (2, 1) => self.adjust_ttl(TtlKind::Detail, 1),
+            (2, 2) => self.adjust_ttl(TtlKind::Search, 1),
+            (2, 3) => self.clear_cache(),
+            (2, 4) => self.open_cache_manager(),
+            (3, 0) => self.start_proxy_edit(),
+            (4, 0) => self.start_download_dir_edit(),
+            (4, 1) => self.start_clone_dir_edit(),
             _ => {}
         }
     }
@@ -11950,7 +11983,8 @@ impl App {
         let page = Page::DEFAULT_PAGES[next];
         self.config.default_page = page.default_name().to_string();
         self.config_dirty = true;
-        self.settings_row = 11;
+        self.settings_category = 0;
+        self.settings_row = 2;
         self.set_status(
             StatusKind::Info,
             &format!(
@@ -11965,6 +11999,8 @@ impl App {
         let next = (self.config.commit_limit as i64 + step).clamp(10, 100);
         self.config.commit_limit = next as usize;
         self.config_dirty = true;
+        self.settings_category = 1;
+        self.settings_row = 3;
         self.set_status(
             StatusKind::Info,
             &format!("提交页每次读 {} 条，记得到设置页保存哦喵~", next),
@@ -11990,6 +12026,8 @@ impl App {
         self.theme = theme;
         self.config.theme = flavor;
         self.config_dirty = true;
+        self.settings_category = 0;
+        self.settings_row = 0;
         self.set_status(
             StatusKind::Info,
             &format!(
@@ -12002,19 +12040,22 @@ impl App {
     pub fn start_proxy_edit(&mut self) {
         self.editing_proxy = true;
         self.proxy_input = TextInput::new(self.config.proxy.clone());
-        self.settings_row = 6;
+        self.settings_category = 3;
+        self.settings_row = 0;
     }
 
     pub fn start_download_dir_edit(&mut self) {
         self.editing_download_dir = true;
         self.download_input = TextInput::new(self.config.download_dir.clone());
-        self.settings_row = 4;
+        self.settings_category = 4;
+        self.settings_row = 0;
     }
 
     pub fn start_clone_dir_edit(&mut self) {
         self.editing_clone_dir = true;
         self.clone_input = TextInput::new(self.config.clone_dir.clone());
-        self.settings_row = 5;
+        self.settings_category = 4;
+        self.settings_row = 1;
     }
 
     fn commit_download_dir_edit(&mut self) {
@@ -12084,7 +12125,8 @@ impl App {
     }
 
     pub fn toggle_file_tree(&mut self) {
-        self.settings_row = 1;
+        self.settings_category = 1;
+        self.settings_row = 0;
         self.config.show_file_tree = !self.config.show_file_tree;
         self.config_dirty = true;
         if !self.config.show_file_tree && self.repo_pane == RepoPane::Tree {
@@ -12107,7 +12149,8 @@ impl App {
     }
 
     pub fn toggle_readme(&mut self) {
-        self.settings_row = 2;
+        self.settings_category = 1;
+        self.settings_row = 1;
         self.config.show_readme = !self.config.show_readme;
         self.config_dirty = true;
         if !self.config.show_readme && self.repo_pane == RepoPane::Readme {
@@ -12130,7 +12173,8 @@ impl App {
     }
 
     pub fn toggle_transparent(&mut self) {
-        self.settings_row = 3;
+        self.settings_category = 0;
+        self.settings_row = 1;
         self.config.transparent = !self.config.transparent;
         self.theme.transparent = self.config.transparent;
         self.config_dirty = true;
@@ -12140,6 +12184,21 @@ impl App {
                 "透明背景打开啦，记得保存设置喵~"
             } else {
                 "透明背景关掉啦喵~"
+            },
+        );
+    }
+
+    pub fn toggle_language_icons(&mut self) {
+        self.settings_category = 1;
+        self.settings_row = 2;
+        self.config.language_icons = !self.config.language_icons;
+        self.config_dirty = true;
+        self.set_status(
+            StatusKind::Info,
+            if self.config.language_icons {
+                "语言图标打开啦，没有图标语言还是会显示文字喵~"
+            } else {
+                "语言改回文字显示啦喵~"
             },
         );
     }
@@ -12182,6 +12241,12 @@ impl App {
             }
             TtlKind::Search => self.config.search_ttl_secs = next,
         }
+        self.settings_category = 2;
+        self.settings_row = match kind {
+            TtlKind::Repositories => 0,
+            TtlKind::Detail => 1,
+            TtlKind::Search => 2,
+        };
         self.config_dirty = true;
         self.set_status(
             StatusKind::Info,
@@ -12224,6 +12289,11 @@ impl App {
 
     pub fn handle_settings_row(&mut self, row: usize) {
         self.settings_row = row.min(13);
+    }
+
+    pub fn handle_settings_category(&mut self, category: usize) {
+        self.settings_category = category.min(SETTINGS_CATEGORIES.len() - 1);
+        self.settings_row = 0;
     }
 
     pub fn handle_paste(&mut self, text: &str) {
@@ -12486,6 +12556,7 @@ impl App {
             Action::ToggleFileTree => self.toggle_file_tree(),
             Action::ToggleReadme => self.toggle_readme(),
             Action::ToggleTransparent => self.toggle_transparent(),
+            Action::ToggleLanguageIcons => self.toggle_language_icons(),
             Action::Ttl(kind, direction) => self.adjust_ttl(kind, direction),
             Action::ClearCache => self.clear_cache(),
             Action::SaveConfig => self.save_config(true),
@@ -12509,8 +12580,10 @@ impl App {
             Action::CopyDownloadPath => self.copy_download_path(),
             Action::ClearDownloadHistory => self.clear_download_history(),
             Action::SetSettingsRow(row) => self.handle_settings_row(row),
+            Action::SetSettingsCategory(category) => self.handle_settings_category(category),
             Action::CommitLimit(direction) => {
-                self.settings_row = 10;
+                self.settings_category = 1;
+                self.settings_row = 3;
                 self.adjust_commit_limit(direction);
             }
             Action::OpenLanguages => self.open_languages(),
@@ -12753,10 +12826,7 @@ impl App {
         self.should_quit = true;
     }
 
-    pub fn config_file_label(&self) -> String {
-        format::display_path(&self.paths.config_file())
     }
-}
 
 fn should_schedule_selected_detail(page: Page) -> bool {
     matches!(
@@ -13535,10 +13605,27 @@ mod tests {
         app.config.default_page = "home".to_string();
         app.cycle_default_page(1);
         assert_eq!(app.config.default_page, "repositories");
-        assert_eq!(app.settings_row, 11);
+        assert_eq!(app.settings_category, 0);
+        assert_eq!(app.settings_row, 2);
         assert!(app.config_dirty);
         app.cycle_default_page(-1);
         assert_eq!(app.config.default_page, "home");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_tab_switches_categories_and_resets_row() {
+        let root = std::env::temp_dir().join(format!("gitx-settings-tabs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::for_test(root.join("config"), root.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_row = 2;
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.settings_category, 1);
+        assert_eq!(app.settings_row, 0);
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
+        assert_eq!(app.settings_category, 0);
+        assert_eq!(app.settings_row, 0);
         let _ = std::fs::remove_dir_all(root);
     }
 

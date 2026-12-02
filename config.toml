@@ -30,6 +30,9 @@ show_file_tree = false
 # 仓库页底部 README 预览。默认关闭，在设置页开启。
 show_readme = false
 
+# 语言名称用 Nerd Font 图标显示；没有对应图标的语言会自动退回文字。
+language_icons = true
+
 # 发行版与源码下载目录。不会覆盖同名文件。
 download_dir = "~/Downloads/gitx-tui"
 
