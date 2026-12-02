@@ -11973,6 +11973,17 @@ impl App {
         }
     }
 
+    fn move_settings_category(&mut self, delta: i32) {
+        let last = SETTINGS_CATEGORIES.len() as i32 - 1;
+        self.settings_category = (self.settings_category as i32 + delta).clamp(0, last) as usize;
+        self.settings_row = 0;
+    }
+
+    fn move_settings_row(&mut self, delta: i32) {
+        let last = settings_category_len(self.settings_category) as i32 - 1;
+        self.settings_row = (self.settings_row as i32 + delta).clamp(0, last) as usize;
+    }
+
     pub fn cycle_default_page(&mut self, direction: i32) {
         let current = Page::from_default_name(&self.config.default_page);
         let index = Page::DEFAULT_PAGES
@@ -12288,7 +12299,8 @@ impl App {
     }
 
     pub fn handle_settings_row(&mut self, row: usize) {
-        self.settings_row = row.min(13);
+        self.settings_row =
+            row.min(settings_category_len(self.settings_category).saturating_sub(1));
     }
 
     pub fn handle_settings_category(&mut self, category: usize) {
@@ -12825,8 +12837,7 @@ impl App {
         }
         self.should_quit = true;
     }
-
-    }
+}
 
 fn should_schedule_selected_detail(page: Page) -> bool {
     matches!(

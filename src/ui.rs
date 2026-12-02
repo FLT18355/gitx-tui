@@ -1,6 +1,7 @@
 use crate::app::{
     Action, App, CompareSide, CompareView, GistField, HitBox, IssueKind, LayoutRects, NetworkTab,
-    Overlay, Page, PullField, ReleaseField, RepoPane, StatusKind, TextInput, TtlKind, cache_groups,
+    Overlay, Page, PullField, ReleaseField, RepoPane, SETTINGS_CATEGORIES, StatusKind, TextInput,
+    TtlKind, cache_groups,
 };
 use crate::format;
 use crate::icons;
@@ -499,7 +500,9 @@ fn hints_for(app: &App) -> &'static str {
         Page::Notifications => {
             "j/k 挑通知  Enter 打开  m 已读  M 全部已读  u 未读/全部  r 刷新  Esc 返回喵~"
         }
-        Page::Settings => "j/k 选    h/l 调    Enter 操作    Ctrl+S 保存    Esc 离开喵~",
+        Page::Settings => {
+            "j/k 选    h/l 调    Tab 换分类    Enter 操作    Ctrl+S 保存    Esc 离开喵~"
+        }
         Page::Repo => {
             "Esc 返回  Tab 换面板  ←/→ 翻按钮  Ctrl+G 克隆  b 分支  C 提交  v 标签  L 语言  a 工作流  i 议题  u SSH  N 全名喵~"
         }
@@ -10198,6 +10201,60 @@ fn draw_settings_page(
     );
 
     frame.render_widget(
+        Paragraph::new(icons::label(icons::COGS, "分类喵~")).style(
+            Style::default()
+                .fg(theme.color("overlay0"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(left_column.x, y, left_column.width, 1),
+    );
+    for (index, (label, icon)) in SETTINGS_CATEGORIES.iter().enumerate() {
+        let row_y = y + 1 + index as u16;
+        if row_y >= actions_y {
+            break;
+        }
+        let rect = Rect::new(left_column.x, row_y, left_column.width, 1);
+        let action = Action::SetSettingsCategory(index);
+        let selected = app.settings_category == index;
+        let hovered = app.hover.as_ref() == Some(&action);
+        if selected || hovered {
+            fill(frame, rect, theme.color("surface0"));
+        }
+        if selected {
+            fill(frame, Rect::new(rect.x, rect.y, 1, 1), theme.color("blue"));
+        }
+        frame.render_widget(
+            Paragraph::new(format!(
+                " {icon} {}",
+                format::truncate(label, rect.width.saturating_sub(3) as usize)
+            ))
+            .style(if selected {
+                Style::default()
+                    .fg(theme.color("blue"))
+                    .add_modifier(Modifier::BOLD)
+            } else if hovered {
+                Style::default().fg(theme.color("text"))
+            } else {
+                Style::default().fg(theme.color("subtext0"))
+            }),
+            rect,
+        );
+        register(hits, rect, action);
+    }
+    if y + 2 + (SETTINGS_CATEGORIES.len() as u16) < actions_y {
+        frame.render_widget(
+            Paragraph::new("Tab 换分类喵~").style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(
+                left_column.x,
+                actions_y.saturating_sub(2),
+                left_column.width,
+                1,
+            ),
+        );
+    }
+
+    let (category_name, category_icon) = SETTINGS_CATEGORIES[app.settings_category];
+    frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
                 format!("{category_icon} {category_name}"),
@@ -10230,6 +10287,91 @@ fn draw_settings_page(
             );
             draw_default_page_row(frame, app, theme, hits, row(2));
         }
+        1 => {
+            draw_toggle_row(
+                frame,
+                app,
+                theme,
+                hits,
+                row(0),
+                0,
+                "文件树预览喵~",
+                app.config.show_file_tree,
+                Action::ToggleFileTree,
+            );
+            draw_toggle_row(
+                frame,
+                app,
+                theme,
+                hits,
+                row(1),
+                1,
+                "README 预览喵~",
+                app.config.show_readme,
+                Action::ToggleReadme,
+            );
+            draw_toggle_row(
+                frame,
+                app,
+                theme,
+                hits,
+                row(2),
+                2,
+                "语言图标喵~",
+                app.config.language_icons,
+                Action::ToggleLanguageIcons,
+            );
+            draw_commit_limit_row(frame, app, theme, hits, row(3));
+        }
+        2 => {
+            for (index, (label, kind)) in [
+                ("仓库列表缓存喵~", TtlKind::Repositories),
+                ("详情缓存喵~", TtlKind::Detail),
+                ("搜索缓存喵~", TtlKind::Search),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                draw_ttl_row(
+                    frame,
+                    app,
+                    theme,
+                    hits,
+                    row(index as u16),
+                    label,
+                    kind,
+                    index,
+                );
+            }
+            draw_action_row(
+                frame,
+                app,
+                theme,
+                hits,
+                row(3),
+                3,
+                "清掉缓存喵~",
+                Action::ClearCache,
+                theme.color("red"),
+            );
+            draw_action_row(
+                frame,
+                app,
+                theme,
+                hits,
+                row(4),
+                4,
+                "缓存管理喵~",
+                Action::OpenCacheManager,
+                theme.color("blue"),
+            );
+        }
+        3 => draw_proxy_row(frame, app, theme, hits, row(0)),
+        4 => {
+            draw_download_dir_row(frame, app, theme, hits, row(0));
+            draw_clone_dir_row(frame, app, theme, hits, row(1));
+        }
+        _ => {}
     }
 
     let save_width = 18;
@@ -17438,17 +17580,44 @@ mod tests {
         terminal
             .draw(|frame| draw(frame, &mut app))
             .expect("render compact settings");
-        let text = buffer_text(terminal.backend().buffer())
-            .split_whitespace()
-            .collect::<String>();
-        for label in [
-            "主题喵~",
-            "文件树预览",
-            "下载目录",
-            "克隆目录",
-            "API代理",
-            "默认页",
-            "保存设置",
+        let category = app
+            .hitboxes
+            .iter()
+            .find(|hit| hit.action == Action::SetSettingsCategory(1))
+            .map(|hit| hit.rect)
+            .expect("category hitbox");
+        app.handle_mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Moved,
+            column: category.x + 1,
+            row: category.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        assert_eq!(app.hover, Some(Action::SetSettingsCategory(1)));
+
+        for (index, labels) in [
+            (0, vec!["主题喵~", "透明背景", "默认页", "保存设置"]),
+            (
+                1,
+                vec![
+                    "文件树预览",
+                    "README预览",
+                    "语言图标",
+                    "提交条数",
+                    "保存设置",
+                ],
+            ),
+            (
+                2,
+                vec![
+                    "仓库列表缓存",
+                    "详情缓存",
+                    "搜索缓存",
+                    "清掉缓存",
+                    "缓存管理",
+                ],
+            ),
+            (3, vec!["API代理", "保存设置"]),
+            (4, vec!["下载目录", "克隆目录", "保存设置"]),
         ] {
             app.settings_category = index;
             app.settings_row = 0;
