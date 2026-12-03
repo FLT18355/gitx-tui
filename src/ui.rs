@@ -3289,7 +3289,13 @@ fn draw_empty_state(
             ),
         }
     };
-    draw_center_message(frame, theme, area, &format!("ᓚᘏᗢ  {title}"), detail);
+    draw_center_message(
+        frame,
+        theme,
+        area,
+        &format!("{}  {title}", icons::CAT),
+        detail,
+    );
 }
 
 fn draw_search_history(
@@ -4045,7 +4051,7 @@ fn draw_repo_page(
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.height < 12 {
+    if inner.height < 13 {
         draw_center_message(
             frame,
             theme,
@@ -4131,8 +4137,8 @@ fn draw_repo_page(
         }
     }
 
-    // 仓库名片：圆角卡片加一条彩虹小侧边喵~
-    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 6);
+    // 仓库名片：圆角卡片，标题行铺一条深浅带分隔层级喵~
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 7);
     fill(frame, hero, theme.color("mantle"));
     frame.render_widget(
         Block::new()
@@ -4141,16 +4147,14 @@ fn draw_repo_page(
             .border_style(Style::default().fg(theme.color("surface1"))),
         hero,
     );
-    for (index, name) in ["blue", "mauve", "pink", "sapphire"].iter().enumerate() {
-        fill(
-            frame,
-            Rect::new(hero.x + 1, hero.y + 1 + index as u16, 1, 1),
-            theme.color(name),
-        );
-    }
     let hx = hero.x + 3;
     let hw = hero.width.saturating_sub(5);
     let hy = hero.y + 1;
+    fill(
+        frame,
+        Rect::new(hero.x + 1, hy, hero.width.saturating_sub(2), 1),
+        theme.color("surface0"),
+    );
 
     let starred = app.is_current_starred();
     let star_label = if app.star_loading.is_some() {
@@ -4361,7 +4365,10 @@ fn draw_repo_page(
     ];
     for (index, (icon, value, color)) in stats.into_iter().enumerate() {
         if index > 0 {
-            stat_spans.push(Span::raw("    "));
+            stat_spans.push(Span::styled(
+                "   ",
+                Style::default().fg(theme.color("surface2")),
+            ));
         }
         stat_spans.push(Span::styled(
             format!("{icon} "),
@@ -4372,6 +4379,12 @@ fn draw_repo_page(
             Style::default().fg(theme.color("text")),
         ));
     }
+    frame.render_widget(
+        Paragraph::new(Line::from(stat_spans)),
+        Rect::new(hx, hy + 3, hw, 1),
+    );
+
+    // 最底下一行放时间线，颜色收一点，别抢数字的视线喵~
     let pushed = repo
         .pushed_at
         .as_deref()
@@ -4383,47 +4396,45 @@ fn draw_repo_page(
     } else {
         format::relative_time(&repo.created_at)
     };
-    stat_spans.push(Span::raw("    "));
-    stat_spans.push(Span::styled(
-        format!("{} 推送 ", icons::COMMIT),
-        Style::default().fg(theme.color("blue")),
-    ));
-    stat_spans.push(Span::styled(
-        pushed,
-        Style::default().fg(theme.color("subtext0")),
-    ));
-    stat_spans.push(Span::raw("    "));
-    stat_spans.push(Span::styled(
-        format!("{} 创建 ", icons::CLOCK),
-        Style::default().fg(theme.color("mauve")),
-    ));
-    stat_spans.push(Span::styled(
-        created,
-        Style::default().fg(theme.color("subtext0")),
-    ));
+    let mut meta_spans: Vec<Span<'static>> = vec![
+        Span::styled(
+            format!("{} 推送 ", icons::COMMIT),
+            Style::default().fg(theme.color("overlay0")),
+        ),
+        Span::styled(pushed, Style::default().fg(theme.color("subtext0"))),
+        Span::styled("  ·  ", Style::default().fg(theme.color("surface2"))),
+        Span::styled(
+            format!("{} 创建 ", icons::CLOCK),
+            Style::default().fg(theme.color("overlay0")),
+        ),
+        Span::styled(created, Style::default().fg(theme.color("subtext0"))),
+    ];
     if let Some(homepage) = repo
         .homepage
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        stat_spans.push(Span::raw("    "));
-        stat_spans.push(Span::styled(
-            format!("{} ", icons::HOME),
-            Style::default().fg(theme.color("green")),
+        meta_spans.push(Span::styled(
+            "  ·  ",
+            Style::default().fg(theme.color("surface2")),
         ));
-        stat_spans.push(Span::styled(
+        meta_spans.push(Span::styled(
+            format!("{} ", icons::HOME),
+            Style::default().fg(theme.color("overlay0")),
+        ));
+        meta_spans.push(Span::styled(
             format::truncate(homepage, 40),
             Style::default().fg(theme.color("overlay1")),
         ));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(stat_spans)),
-        Rect::new(hx, hy + 3, hw, 1),
+        Paragraph::new(Line::from(meta_spans)),
+        Rect::new(hx, hy + 4, hw, 1),
     );
 
     // 操作条：放不下就左右翻页喵~
-    let actions_y = inner.y + 7;
+    let actions_y = inner.y + 8;
     let action_row = Rect::new(inner.x, actions_y, inner.width, 1);
     frame.render_widget(Clear, action_row);
     fill(frame, action_row, theme.color("base"));
@@ -4573,25 +4584,21 @@ fn draw_repo_page(
             action_x += 1;
         }
         let (label, action, primary) = &buttons[offset + slot];
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(action_x, actions_y, widths[offset + slot], 1),
-            label,
-            action.clone(),
-            *primary,
-        );
+        let rect = Rect::new(action_x, actions_y, widths[offset + slot], 1);
+        if *primary {
+            draw_button(frame, app, theme, hits, rect, label, action.clone(), true);
+        } else {
+            draw_flat_button(frame, app, theme, hits, rect, label, action.clone());
+        }
         action_x += widths[offset + slot];
     }
 
     // 内容区：两张圆角小卡片，需要时再加一张 README 喵~
     let content = Rect::new(
         inner.x,
-        inner.y + 8,
+        inner.y + 9,
         inner.width,
-        inner.height.saturating_sub(8),
+        inner.height.saturating_sub(9),
     );
     if content.height < 4 {
         return;
@@ -10952,6 +10959,39 @@ fn draw_button(
     register(hits, rect, action);
 }
 
+/// 仓库页操作条的轻按钮：平时不铺底色，悬浮时才亮起来喵~
+fn draw_flat_button(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    hits: &mut Vec<HitBox>,
+    rect: Rect,
+    label: &str,
+    action: Action,
+) {
+    let hovered = app.hover.as_ref() == Some(&action);
+    if hovered {
+        fill(frame, rect, theme.color("surface0"));
+    }
+    frame.render_widget(
+        Paragraph::new(label).alignment(Alignment::Center).style(
+            Style::default()
+                .fg(if hovered {
+                    theme.color("text")
+                } else {
+                    theme.color("subtext0")
+                })
+                .add_modifier(if hovered {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ),
+        rect,
+    );
+    register(hits, rect, action);
+}
+
 fn draw_center_message(frame: &mut Frame, theme: &Theme, area: Rect, title: &str, detail: &str) {
     let mut lines = vec![
         Line::from(Span::styled(
@@ -17055,6 +17095,7 @@ fn icon_tint(symbol: &str, theme: &Theme) -> Color {
         || symbol == icons::THEME
         || symbol == icons::IMAGE
         || symbol == icons::HOME
+        || symbol == icons::CAT
     {
         theme.color("pink")
     } else if symbol == icons::BACK

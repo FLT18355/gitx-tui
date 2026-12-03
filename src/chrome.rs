@@ -90,6 +90,7 @@ fn icon_tint(symbol: &str, theme: &Theme) -> Color {
         || symbol == icons::THEME
         || symbol == icons::IMAGE
         || symbol == icons::HOME
+        || symbol == icons::CAT
     {
         theme.color("pink")
     } else if symbol == icons::BACK
