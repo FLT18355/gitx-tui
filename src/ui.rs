@@ -1117,12 +1117,22 @@ fn draw_search_page(
     app.layout.search = search_rect;
 
     let sort_y = search_rect.y + 4;
+    let language = app.language_filter.as_deref().unwrap_or("全部");
+    let language = language_text(language, app.config.language_icons);
+    let language_label = format!("{} 语言：{language}喵~", icons::CODE);
+    let language_width = format::text_width(&language_label) as u16 + 4;
+    let show_language = inner.width > language_width + 36;
+    let chips_width = if show_language {
+        inner.width.saturating_sub(language_width + 1)
+    } else {
+        inner.width
+    };
     draw_sort_chips(
         frame,
         app,
         theme,
         hits,
-        Rect::new(inner.x, sort_y, inner.width, 1),
+        Rect::new(inner.x, sort_y, chips_width, 1),
         &icons::label(icons::CLOCK, "排序喵~"),
         &[
             (
@@ -1142,14 +1152,81 @@ fn draw_search_page(
             ),
         ],
     );
+    if show_language {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(
+                inner.x + inner.width.saturating_sub(language_width),
+                sort_y,
+                language_width,
+                1,
+            ),
+            &language_label,
+            Action::OpenLanguages,
+            app.language_filter.is_some(),
+        );
+    }
+
+    let query = app
+        .search_submitted
+        .clone()
+        .filter(|query| !query.trim().is_empty())
+        .or_else(|| {
+            let input = app.search_input.value.trim();
+            (!input.is_empty()).then(|| input.to_string())
+        });
+    let depth_y = sort_y + 1;
+    let gh_label = icons::label(icons::EXTERNAL, "GitHub 搜喵~");
+    let gh_width = format::text_width(&gh_label) as u16 + 4;
+    let show_gh = query.is_some() && inner.width > gh_width + 28;
+    let mut depth = app.search_depth_label();
+    if app.list_filter_active() {
+        depth.push_str(&format!(" · 筛出 {} 个", app.visible_indices().len()));
+    }
+    let depth_width = if show_gh {
+        inner.width.saturating_sub(gh_width + 1)
+    } else {
+        inner.width
+    };
     frame.render_widget(
-        Paragraph::new(format::truncate(
-            &app.search_depth_label(),
-            inner.width as usize,
-        ))
-        .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, sort_y + 1, inner.width, 1),
+        Paragraph::new(format::truncate(&depth, depth_width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(inner.x, depth_y, depth_width, 1),
     );
+    if let Some(mut query) = query
+        && show_gh
+    {
+        if let Some(language) = app.language_filter.as_deref() {
+            query.push_str(&format!(" language:{language}"));
+        }
+        let mut url = format!(
+            "https://github.com/search?q={}&type=repositories",
+            crate::api::percent_encode(&query)
+        );
+        match app.search_sort {
+            SearchSort::Stars => url.push_str("&s=stars&o=desc"),
+            SearchSort::Updated => url.push_str("&s=updated&o=desc"),
+            SearchSort::BestMatch => {}
+        }
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(
+                inner.x + inner.width.saturating_sub(gh_width),
+                depth_y,
+                gh_width,
+                1,
+            ),
+            &gh_label,
+            Action::OpenExternal(url),
+            false,
+        );
+    }
 
     draw_list_filter(
         frame,
@@ -3048,13 +3125,34 @@ fn draw_search_field(
     frame.render_widget(
         Block::new()
             .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
             .border_style(Style::default().fg(border_color)),
         area,
     );
-    let button_width = 9;
-    let input_width = area.width.saturating_sub(button_width + 5);
-    let input_rect = Rect::new(area.x + 2, area.y + 1, input_width, 1);
-    let placeholder = "想找什么喵~？输入后按回车嘛";
+    let button_label = icons::label(icons::SEARCH, "找找喵~");
+    let button_width =
+        (format::text_width(&button_label) as u16 + 4).min(area.width.saturating_sub(4));
+    let button_rect = Rect::new(
+        area.x + area.width.saturating_sub(button_width + 1),
+        area.y + 1,
+        button_width,
+        1,
+    );
+    let icon = format!("{} ", icons::SEARCH);
+    let icon_width = format::text_width(&icon) as u16;
+    let icon_x = area.x + 2;
+    let input_x = icon_x + icon_width;
+    let input_width = button_rect.x.saturating_sub(input_x + 1).max(1);
+    frame.render_widget(
+        Paragraph::new(icon).style(Style::default().fg(if app.search_focus {
+            theme.color("blue")
+        } else {
+            theme.color("overlay1")
+        })),
+        Rect::new(icon_x, area.y + 1, icon_width, 1),
+    );
+    let input_rect = Rect::new(input_x, area.y + 1, input_width, 1);
+    let placeholder = "搜仓库喵~，回车出发";
     let (visible, cursor_column) = if app.search_input.is_empty() {
         (format::truncate(placeholder, input_width as usize), 0_u16)
     } else {
@@ -3068,19 +3166,13 @@ fn draw_search_field(
     frame.render_widget(Paragraph::new(visible).style(text_style), input_rect);
     let field_hit = Rect::new(area.x, area.y, area.width, area.height);
     register(hits, field_hit, Action::SearchFocus);
-    let button_rect = Rect::new(
-        area.x + area.width.saturating_sub(button_width + 1),
-        area.y + 1,
-        button_width,
-        1,
-    );
     draw_button(
         frame,
         app,
         theme,
         hits,
         button_rect,
-        &icons::label(icons::SEARCH, "找找喵~"),
+        &button_label,
         Action::SubmitSearch,
         true,
     );
@@ -3289,13 +3381,14 @@ fn draw_empty_state(
             ),
         }
     };
-    draw_center_message(
-        frame,
-        theme,
-        area,
-        &format!("{}  {title}", icons::CAT),
-        detail,
-    );
+    let icon = match kind {
+        EmptyKind::Repositories => icons::REPO,
+        EmptyKind::Starred => icons::STAR,
+        EmptyKind::Search => icons::SEARCH,
+        EmptyKind::Trending => icons::FLAME,
+        EmptyKind::Profile => icons::USER,
+    };
+    draw_center_message(frame, theme, area, &format!("{icon}  {title}"), detail);
 }
 
 fn draw_search_history(
@@ -3306,14 +3399,24 @@ fn draw_search_history(
     hits: &mut Vec<HitBox>,
 ) {
     if app.search_submitted.is_none() {
-        let title = if app.search_loading {
-            "人家正在找仓库喵~..."
+        let loading = app.search_loading;
+        let title = if loading {
+            format!("{}  人家正在找仓库喵~...", app.spinner())
         } else {
-            "还没有开始搜索呢喵~"
+            format!("{}  还没有开始搜索呢喵~", icons::SEARCH)
         };
-        let mut y = area.y + 2;
+        let detail = if loading {
+            "搜索结果一会儿就回来啦喵~"
+        } else {
+            "在上面输入关键词，按回车人家就去找啦喵~"
+        };
+        let mut y = area.y + 1;
         frame.render_widget(
-            Paragraph::new(title).style(
+            Paragraph::new(format::truncate(
+                &title,
+                area.width.saturating_sub(2) as usize,
+            ))
+            .style(
                 Style::default()
                     .fg(theme.color("subtext1"))
                     .add_modifier(Modifier::BOLD),
@@ -3322,14 +3425,17 @@ fn draw_search_history(
         );
         y += 1;
         frame.render_widget(
-            Paragraph::new("在上面输入关键词，按回车人家就去找啦喵~")
-                .style(Style::default().fg(theme.color("overlay0"))),
+            Paragraph::new(format::truncate(
+                detail,
+                area.width.saturating_sub(2) as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1),
         );
-        y += 3;
+        y += 2;
         if !app.config.search_history.is_empty() {
             frame.render_widget(
-                Paragraph::new("人家最近找过喵~").style(
+                Paragraph::new(icons::label(icons::CLOCK, "最近找过喵~")).style(
                     Style::default()
                         .fg(theme.color("subtext0"))
                         .add_modifier(Modifier::BOLD),
@@ -3339,23 +3445,47 @@ fn draw_search_history(
             y += 1;
             let history = app.config.search_history.clone();
             for query in history {
-                if y >= area.y + area.height {
+                if y >= area.y + area.height.saturating_sub(1) {
                     break;
                 }
-                let rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
                 let action = Action::SearchHistory(query.clone());
                 let hovered = app.hover.as_ref() == Some(&action);
-                if hovered {
-                    fill(frame, rect, theme.color("surface0"));
-                }
+                let pill_width =
+                    (format::text_width(&query) as u16 + 10).min(area.width.saturating_sub(2));
+                let rect = Rect::new(area.x + 1, y, pill_width, 1);
+                fill(
+                    frame,
+                    rect,
+                    if hovered {
+                        theme.color("surface1")
+                    } else {
+                        theme.color("surface0")
+                    },
+                );
                 frame.render_widget(
-                    Paragraph::new(format!("  {query}"))
-                        .style(Style::default().fg(theme.color("subtext1"))),
+                    Paragraph::new(format!("  {} {query}", icons::CLOCK)).style(
+                        Style::default().fg(if hovered {
+                            theme.color("text")
+                        } else {
+                            theme.color("subtext0")
+                        }),
+                    ),
                     rect,
                 );
                 register(hits, rect, action);
                 y += 1;
             }
+        }
+        let tip_y = area.y + area.height.saturating_sub(1);
+        if tip_y > y + 1 {
+            frame.render_widget(
+                Paragraph::new(format::truncate(
+                    "Enter 搜索 · / 结果内筛选 · l 换语言 · Ctrl+U 清空输入喵~",
+                    area.width.saturating_sub(2) as usize,
+                ))
+                .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(area.x + 1, tip_y, area.width.saturating_sub(2), 1),
+            );
         }
         return;
     }
@@ -3364,7 +3494,7 @@ fn draw_search_history(
             frame,
             theme,
             area,
-            "人家正在找仓库喵~...",
+            &format!("{} 人家正在找仓库喵~...", app.spinner()),
             "搜索结果一会儿就回来啦喵~",
         );
         return;
@@ -3374,7 +3504,7 @@ fn draw_search_history(
             frame,
             theme,
             area,
-            "没有搜到仓库喵~",
+            &format!("{}  没有搜到仓库喵~", icons::SEARCH),
             "换个关键词，或者去掉一些限定条件试试嘛喵~",
         );
     }
@@ -4150,11 +4280,6 @@ fn draw_repo_page(
     let hx = hero.x + 3;
     let hw = hero.width.saturating_sub(5);
     let hy = hero.y + 1;
-    fill(
-        frame,
-        Rect::new(hero.x + 1, hy, hero.width.saturating_sub(2), 1),
-        theme.color("surface0"),
-    );
 
     let starred = app.is_current_starred();
     let star_label = if app.star_loading.is_some() {
@@ -4585,11 +4710,16 @@ fn draw_repo_page(
         }
         let (label, action, primary) = &buttons[offset + slot];
         let rect = Rect::new(action_x, actions_y, widths[offset + slot], 1);
-        if *primary {
-            draw_button(frame, app, theme, hits, rect, label, action.clone(), true);
-        } else {
-            draw_flat_button(frame, app, theme, hits, rect, label, action.clone());
-        }
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            rect,
+            label,
+            action.clone(),
+            *primary,
+        );
         action_x += widths[offset + slot];
     }
 
@@ -10959,39 +11089,6 @@ fn draw_button(
     register(hits, rect, action);
 }
 
-/// 仓库页操作条的轻按钮：平时不铺底色，悬浮时才亮起来喵~
-fn draw_flat_button(
-    frame: &mut Frame,
-    app: &App,
-    theme: &Theme,
-    hits: &mut Vec<HitBox>,
-    rect: Rect,
-    label: &str,
-    action: Action,
-) {
-    let hovered = app.hover.as_ref() == Some(&action);
-    if hovered {
-        fill(frame, rect, theme.color("surface0"));
-    }
-    frame.render_widget(
-        Paragraph::new(label).alignment(Alignment::Center).style(
-            Style::default()
-                .fg(if hovered {
-                    theme.color("text")
-                } else {
-                    theme.color("subtext0")
-                })
-                .add_modifier(if hovered {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-        ),
-        rect,
-    );
-    register(hits, rect, action);
-}
-
 fn draw_center_message(frame: &mut Frame, theme: &Theme, area: Rect, title: &str, detail: &str) {
     let mut lines = vec![
         Line::from(Span::styled(
@@ -17095,7 +17192,6 @@ fn icon_tint(symbol: &str, theme: &Theme) -> Color {
         || symbol == icons::THEME
         || symbol == icons::IMAGE
         || symbol == icons::HOME
-        || symbol == icons::CAT
     {
         theme.color("pink")
     } else if symbol == icons::BACK

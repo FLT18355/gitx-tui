@@ -391,7 +391,7 @@ fn draw_files(frame: &mut Frame, app: &mut MdApp, theme: &Theme, area: Rect) {
             "筛选后什么都不剩喵~"
         };
         frame.render_widget(
-            Paragraph::new(format!("{}  {text}", icons::CAT))
+            Paragraph::new(format!("{}  {text}", icons::BOOK))
                 .alignment(Alignment::Center)
                 .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(body.x, body.y + body.height / 2, body.width, 1),
@@ -571,7 +571,7 @@ fn draw_outline(frame: &mut Frame, app: &mut MdApp, theme: &Theme, area: Rect) {
             "先挑一篇文档喵~"
         };
         frame.render_widget(
-            Paragraph::new(format!("{}  {text}", icons::CAT))
+            Paragraph::new(format!("{}  {text}", icons::BOOK))
                 .alignment(Alignment::Center)
                 .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(body.x, body.y + body.height / 2, body.width, 1),
@@ -771,7 +771,7 @@ fn draw_preview(frame: &mut Frame, app: &mut MdApp, theme: &Theme, area: Rect) {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(Span::styled(
-                    format!("{}  左边挑一篇文档，Enter 打开喵~", icons::CAT),
+                    format!("{}  左边挑一篇文档，Enter 打开喵~", icons::BOOK),
                     Style::default().fg(theme.color("subtext0")),
                 )),
                 Line::default(),

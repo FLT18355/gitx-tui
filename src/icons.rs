@@ -62,8 +62,6 @@ pub const THEME: &str = "\u{f1fc}";
 pub const SPARKLE: &str = STAR;
 pub const CHEVRON_LEFT: &str = "\u{f053}";
 pub const CHEVRON_RIGHT: &str = "\u{f054}";
-/// Font Awesome 的小猫，替换旧版加拿大音节猫脸，避免字体缺字变豆腐块喵~
-pub const CAT: &str = "\u{f6be}";
 
 /// GitHub 语言名 → Nerd Font devicon。没收录的语言返回 None，界面会退回文字喵~
 pub fn language(name: &str) -> Option<&'static str> {
