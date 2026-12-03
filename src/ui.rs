@@ -21,6 +21,7 @@ const MIN_WIDTH: u16 = 72;
 const MIN_HEIGHT: u16 = 22;
 const CARD_HEIGHT: u16 = 4;
 const CARD_STEP: u16 = 5;
+const LANGUAGE_OVERLAY_ANIM_MS: f32 = 180.0;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -74,10 +75,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     match app.overlay {
         Some(Overlay::Help) => draw_help(frame, app, &theme, area, &mut hits),
-        Some(Overlay::Languages) => draw_languages_overlay(frame, app, &theme, area, &mut hits),
-        Some(Overlay::RepoLanguages) => {
-            draw_repo_languages_overlay(frame, app, &theme, area, &mut hits)
-        }
+        Some(Overlay::Languages) => draw_languages_overlay(
+            frame,
+            app,
+            &theme,
+            area,
+            &mut hits,
+            language_overlay_progress(app),
+        ),
+        Some(Overlay::RepoLanguages) => draw_repo_languages_overlay(
+            frame,
+            app,
+            &theme,
+            area,
+            &mut hits,
+            language_overlay_progress(app),
+        ),
         Some(Overlay::Topics) => draw_topics_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::NewIssue) => draw_new_issue_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::EditRepo) => draw_repo_edit_overlay(frame, app, &theme, area, &mut hits),
@@ -109,6 +122,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_notification_detail_overlay(frame, app, &theme, area, &mut hits)
         }
         None => app.layout.overlay = Rect::default(),
+    }
+
+    if app.overlay.is_none()
+        && let Some((overlay, at)) = app.language_overlay_closing
+    {
+        let elapsed = at.elapsed().as_millis() as f32;
+        if elapsed < LANGUAGE_OVERLAY_ANIM_MS {
+            let progress = 1.0 - elapsed / LANGUAGE_OVERLAY_ANIM_MS;
+            match overlay {
+                Overlay::Languages => {
+                    draw_languages_overlay(frame, app, &theme, area, &mut hits, progress)
+                }
+                Overlay::RepoLanguages => {
+                    draw_repo_languages_overlay(frame, app, &theme, area, &mut hits, progress)
+                }
+                _ => {}
+            }
+            hits.clear();
+        }
     }
 
     app.hitboxes = hits;
@@ -4327,28 +4359,13 @@ fn draw_repo_page(
     fill(frame, action_row, theme.color("base"));
     let mut buttons = vec![
         (
-            icons::label(icons::EXTERNAL, "去主页喵~"),
-            Action::OpenCurrent,
-            false,
-        ),
-        (
-            icons::label(icons::COPY, "复制克隆喵~"),
-            Action::CopyClone,
-            false,
-        ),
-        (
             icons::label(icons::TERMINAL, "克隆喵~"),
             Action::CloneRepo,
             false,
         ),
         (
-            icons::label(icons::FOLDER_OPEN, "本地克隆喵~"),
-            Action::CloneLocalRepo,
-            false,
-        ),
-        (
-            icons::label(icons::DOWNLOAD, "下载源码喵~"),
-            Action::DownloadSource,
+            icons::label(icons::COPY, "复制克隆喵~"),
+            Action::CopyClone,
             false,
         ),
         (
@@ -4361,12 +4378,6 @@ fn draw_repo_page(
             Action::OpenCommits,
             false,
         ),
-        (icons::label(icons::TAG, "标签喵~"), Action::OpenTags, false),
-        (
-            icons::label(icons::CODE, "语言喵~"),
-            Action::OpenRepoLanguages,
-            false,
-        ),
         (
             icons::label(icons::ISSUE, "议题喵~"),
             Action::OpenIssues,
@@ -4377,30 +4388,45 @@ fn draw_repo_page(
             Action::OpenPullRequests,
             false,
         ),
+        (icons::label(icons::TAG, "标签喵~"), Action::OpenTags, false),
+        (
+            icons::label(icons::CODE, "语言喵~"),
+            Action::OpenRepoLanguages,
+            false,
+        ),
         (
             icons::label(icons::COGS, "工作流喵~"),
             Action::OpenActions,
             false,
         ),
+        (
+            icons::label(icons::EXTERNAL, "去主页喵~"),
+            Action::OpenCurrent,
+            false,
+        ),
+        (
+            icons::label(icons::DOWNLOAD, "下载源码喵~"),
+            Action::DownloadSource,
+            false,
+        ),
+        (
+            icons::label(icons::FOLDER_OPEN, "本地克隆喵~"),
+            Action::CloneLocalRepo,
+            false,
+        ),
     ];
     if !app.is_own_repo(&repo) {
-        buttons.insert(
-            2,
-            (
-                icons::label(icons::FORK, "Fork 喵~"),
-                Action::ForkRepo,
-                false,
-            ),
-        );
+        buttons.push((
+            icons::label(icons::FORK, "Fork 喵~"),
+            Action::ForkRepo,
+            false,
+        ));
     } else {
-        buttons.insert(
-            2,
-            (
-                icons::label(icons::TRASH, "删除喵~"),
-                Action::DeleteRepo,
-                false,
-            ),
-        );
+        buttons.push((
+            icons::label(icons::TRASH, "删除喵~"),
+            Action::DeleteRepo,
+            false,
+        ));
     }
     let widths: Vec<u16> = buttons
         .iter()
@@ -11068,15 +11094,27 @@ fn draw_topics_overlay(
     );
 }
 
+fn language_overlay_progress(app: &App) -> f32 {
+    (app.language_overlay_since.elapsed().as_millis() as f32 / LANGUAGE_OVERLAY_ANIM_MS)
+        .clamp(0.0, 1.0)
+}
+
 fn draw_repo_languages_overlay(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
+    progress: f32,
 ) {
-    let width = area.width.saturating_sub(12).min(64);
-    let height = area.height.saturating_sub(8).clamp(10, 24);
+    let base_width = area.width.saturating_sub(12).min(64);
+    let base_height = area.height.saturating_sub(8).clamp(10, 24);
+    let scale = progress.clamp(0.0, 1.0);
+    let width = (base_width as f32 * scale).round() as u16;
+    let height = (base_height as f32 * scale).round() as u16;
+    if width < 8 || height < 4 {
+        return;
+    }
     let rect = Rect::new(
         area.x + (area.width.saturating_sub(width)) / 2,
         area.y + (area.height.saturating_sub(height)) / 2,
@@ -11979,10 +12017,17 @@ fn draw_languages_overlay(
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
+    progress: f32,
 ) {
     let choices = app.language_choices();
-    let width = area.width.saturating_sub(12).min(58);
-    let height = area.height.saturating_sub(8).clamp(10, 24);
+    let base_width = area.width.saturating_sub(12).min(58);
+    let base_height = area.height.saturating_sub(8).clamp(10, 24);
+    let scale = progress.clamp(0.0, 1.0);
+    let width = (base_width as f32 * scale).round() as u16;
+    let height = (base_height as f32 * scale).round() as u16;
+    if width < 8 || height < 4 {
+        return;
+    }
     let rect = Rect::new(
         area.x + (area.width.saturating_sub(width)) / 2,
         area.y + (area.height.saturating_sub(height)) / 2,
@@ -17443,7 +17488,7 @@ mod tests {
         assert_eq!(app.repo_actions_offset, 0);
         let text = buffer_text(terminal.backend().buffer());
         let compact = text.split_whitespace().collect::<String>();
-        assert!(compact.contains("去主页喵~"));
+        assert!(compact.contains("克隆喵~"));
         assert!(compact.contains('>'));
         for _ in 0..20 {
             app.handle_action(Action::RepoActionsRight);
@@ -17460,7 +17505,7 @@ mod tests {
         assert!(
             app.hitboxes
                 .iter()
-                .any(|hit| hit.action == Action::OpenActions)
+                .any(|hit| hit.action == Action::ForkRepo)
         );
         let arrow = app
             .hitboxes

@@ -1401,6 +1401,8 @@ pub struct App {
     pub page: Page,
     pub return_page: Page,
     pub overlay: Option<Overlay>,
+    pub language_overlay_since: Instant,
+    pub language_overlay_closing: Option<(Overlay, Instant)>,
     pub palette_input: TextInput,
     pub palette_selected: usize,
     pub theme_selected: usize,
@@ -1758,6 +1760,8 @@ impl App {
             page: start_page,
             return_page: start_page,
             overlay: None,
+            language_overlay_since: Instant::now(),
+            language_overlay_closing: None,
             palette_input: TextInput::new(""),
             palette_selected: 0,
             theme_selected: 0,
@@ -4855,6 +4859,8 @@ impl App {
         };
         let name = repo.display_full_name();
         self.overlay = Some(Overlay::RepoLanguages);
+        self.language_overlay_since = Instant::now();
+        self.language_overlay_closing = None;
         self.repo_language_offset = 0;
         match self
             .cache
@@ -6083,8 +6089,17 @@ impl App {
         choices
     }
 
+    fn close_language_overlay(&mut self) {
+        if let Some(overlay @ (Overlay::Languages | Overlay::RepoLanguages)) = self.overlay {
+            self.language_overlay_closing = Some((overlay, Instant::now()));
+        }
+        self.overlay = None;
+    }
+
     pub fn open_languages(&mut self) {
         self.overlay = Some(Overlay::Languages);
+        self.language_overlay_since = Instant::now();
+        self.language_overlay_closing = None;
         let choices = self.language_choices();
         self.language_selected = choices
             .iter()
@@ -7833,7 +7848,7 @@ impl App {
         let page = self.current_list_page();
         self.set_selection_for(page, 0);
         self.list_offset = 0;
-        self.overlay = None;
+        self.close_language_overlay();
         if Self::is_list_page(page) {
             self.follow_selection();
         }
@@ -10653,7 +10668,9 @@ impl App {
         }
         if self.overlay == Some(Overlay::RepoLanguages) {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => self.overlay = None,
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
+                    self.close_language_overlay()
+                }
                 KeyCode::Up | KeyCode::Char('k') => {
                     self.repo_language_offset = self.repo_language_offset.saturating_sub(1);
                 }
@@ -10827,7 +10844,7 @@ impl App {
         }
         if self.overlay == Some(Overlay::Languages) {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
+                KeyCode::Esc | KeyCode::Char('q') => self.close_language_overlay(),
                 KeyCode::Up | KeyCode::Char('k') => self.move_language_selection(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.move_language_selection(1),
                 KeyCode::Char('g') | KeyCode::Home => {
@@ -12439,7 +12456,7 @@ impl App {
                         .layout
                         .contains(self.layout.overlay, mouse.column, mouse.row)
                     {
-                        self.overlay = None;
+                        self.close_language_overlay();
                     }
                     return;
                 }
@@ -12641,7 +12658,7 @@ impl App {
                 {
                     return;
                 }
-                self.overlay = None;
+                self.close_language_overlay();
                 self.repo_edit = None;
                 self.release_draft = None;
                 self.fork_repo = None;
@@ -13287,6 +13304,24 @@ mod tests {
         let mut release = item;
         release.subject.subject_type = "Release".to_string();
         assert!(notification_issue(&release).is_none());
+    }
+
+    #[test]
+    fn closing_language_picker_starts_animation() {
+        let root = std::env::temp_dir().join(format!("gitx-language-anim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::for_test(root.join("config"), root.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.open_languages();
+        assert_eq!(app.overlay, Some(Overlay::Languages));
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.overlay, None);
+        assert!(matches!(
+            app.language_overlay_closing,
+            Some((Overlay::Languages, _))
+        ));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
