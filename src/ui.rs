@@ -3968,6 +3968,54 @@ fn draw_sort_chips(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 仓库页的小卡片：圆角边框，标题压在边线上喵~
+fn repo_panel(
+    theme: &Theme,
+    area: Rect,
+    focused: bool,
+    icon: &str,
+    title: &str,
+    note: &str,
+) -> Block<'static> {
+    let border = if focused {
+        theme.color("blue")
+    } else {
+        theme.color("surface1")
+    };
+    let left = format!(" {icon} {title} ");
+    let note_max = (area.width as usize).saturating_sub(format::text_width(&left) + 4);
+    let note = format::truncate(note, note_max);
+    let note_line = if note.is_empty() {
+        Line::default()
+    } else {
+        Line::from(Span::styled(
+            format!(" {note} "),
+            Style::default().fg(theme.color("overlay0")),
+        ))
+        .right_aligned()
+    };
+    Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(border))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {icon} "),
+                Style::default()
+                    .fg(theme.color("blue"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                title.to_string(),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+        ]))
+        .title_top(note_line)
+}
+
 fn draw_repo_page(
     frame: &mut Frame,
     app: &mut App,
@@ -4007,22 +4055,26 @@ fn draw_repo_page(
         );
         return;
     }
+    app.layout.page_tree = Rect::default();
+    app.layout.page_releases = Rect::default();
+    app.layout.page_readme = Rect::default();
 
     if app.readme_fullscreen {
         app.layout.page_readme = inner;
-        app.layout.page_tree = Rect::default();
-        app.layout.page_releases = Rect::default();
         draw_readme_panel(frame, app, theme, inner, hits);
         return;
     }
 
+    // 路牌行：返回、当前位置和操作入口喵~
     let back_label = icons::label(icons::BACK, "返回喵~");
     let back_width = format::text_width(&back_label) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
     let back_hover = app.hover.as_ref() == Some(&Action::Back);
     frame.render_widget(
         Paragraph::new(back_label).style(if back_hover {
-            Style::default().fg(theme.color("blue"))
+            Style::default()
+                .fg(theme.color("blue"))
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.color("subtext0"))
         }),
@@ -4079,6 +4131,27 @@ fn draw_repo_page(
         }
     }
 
+    // 仓库名片：圆角卡片加一条彩虹小侧边喵~
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 6);
+    fill(frame, hero, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("surface1"))),
+        hero,
+    );
+    for (index, name) in ["blue", "mauve", "pink", "sapphire"].iter().enumerate() {
+        fill(
+            frame,
+            Rect::new(hero.x + 1, hero.y + 1 + index as u16, 1, 1),
+            theme.color(name),
+        );
+    }
+    let hx = hero.x + 3;
+    let hw = hero.width.saturating_sub(5);
+    let hy = hero.y + 1;
+
     let starred = app.is_current_starred();
     let star_label = if app.star_loading.is_some() {
         format!("{} 处理中喵~", icons::STAR)
@@ -4088,57 +4161,50 @@ fn draw_repo_page(
         format!("{} 收藏喵~", icons::STAR_EMPTY)
     };
     let star_width = format::text_width(&star_label) as u16 + 4;
+    let star_x = hero.x + hero.width.saturating_sub(star_width + 2);
     draw_button(
         frame,
         app,
         theme,
         hits,
-        Rect::new(
-            inner.x + inner.width.saturating_sub(star_width),
-            inner.y + 1,
-            star_width,
-            1,
-        ),
+        Rect::new(star_x, hy, star_width, 1),
         &star_label,
         Action::ToggleStar,
         !starred,
     );
-
     let copy_label = icons::label(icons::COPY, "链接喵~");
     let copy_width = format::text_width(&copy_label) as u16 + 4;
-    let title_width = inner.width.saturating_sub(star_width + copy_width + 5);
+    let copy_x = star_x.saturating_sub(copy_width + 1);
+    if copy_x > hx + 12 {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(copy_x, hy, copy_width, 1),
+            &copy_label,
+            Action::CopyRepoUrl,
+            false,
+        );
+    }
+    let title_width = copy_x.saturating_sub(hx + 1).max(8);
     let owner_hovered = app
         .hover
         .as_ref()
         .is_some_and(|action| action == &Action::OpenProfile(repo.owner_name().to_string()));
     let title = repo_title_line(theme, &repo, owner_hovered, title_width);
     let title_used = title.width() as u16;
-    frame.render_widget(
-        Paragraph::new(title),
-        Rect::new(inner.x, inner.y + 1, title_width, 1),
-    );
-    let copy_x = inner.x + title_used.min(title_width) + 1;
-    if copy_x + copy_width <= inner.x + inner.width.saturating_sub(star_width + 1) {
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(copy_x, inner.y + 1, copy_width, 1),
-            &copy_label,
-            Action::CopyRepoUrl,
-            false,
-        );
-    }
-    register_owner_hit(hits, inner.x, inner.y + 1, title_used, repo.owner_name());
+    frame.render_widget(Paragraph::new(title), Rect::new(hx, hy, title_width, 1));
+    register_owner_hit(hits, hx, hy, title_used, repo.owner_name());
     frame.render_widget(
         Paragraph::new(format::truncate(
             &format::clean_text(repo.description_text()),
-            inner.width as usize,
+            hw as usize,
         ))
         .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        Rect::new(hx, hy + 1, hw, 1),
     );
+
     let visibility_icon = if repo.private {
         icons::LOCK
     } else {
@@ -4158,8 +4224,8 @@ fn draw_repo_page(
     };
     let facts_max = topics_button
         .as_ref()
-        .map(|(_, width)| inner.width.saturating_sub(width + 1))
-        .unwrap_or(inner.width);
+        .map(|(_, width)| hw.saturating_sub(width + 1))
+        .unwrap_or(hw);
     let add_pill = |spans: &mut Vec<Span<'static>>, used: &mut u16, text: String, color: Color| {
         let text_width = format::text_width(&text) as u16;
         push_repo_pill(
@@ -4243,17 +4309,19 @@ fn draw_repo_page(
     }
     frame.render_widget(
         Paragraph::new(Line::from(facts)),
-        Rect::new(inner.x, inner.y + 3, inner.width, 1),
+        Rect::new(hx, hy + 2, hw, 1),
     );
-    if let Some((label, width)) = topics_button {
+    if let Some((label, width)) = topics_button
+        && hw > width + 8
+    {
         draw_button(
             frame,
             app,
             theme,
             hits,
             Rect::new(
-                inner.x + inner.width.saturating_sub(width),
-                inner.y + 3,
+                hero.x + hero.width.saturating_sub(width + 2),
+                hy + 2,
                 width,
                 1,
             ),
@@ -4262,6 +4330,7 @@ fn draw_repo_page(
             false,
         );
     }
+
     let mut stat_spans: Vec<Span<'static>> = Vec::new();
     let stats = [
         (
@@ -4350,10 +4419,11 @@ fn draw_repo_page(
     }
     frame.render_widget(
         Paragraph::new(Line::from(stat_spans)),
-        Rect::new(inner.x, inner.y + 4, inner.width, 1),
+        Rect::new(hx, hy + 3, hw, 1),
     );
 
-    let actions_y = inner.y + 5;
+    // 操作条：放不下就左右翻页喵~
+    let actions_y = inner.y + 7;
     let action_row = Rect::new(inner.x, actions_y, inner.width, 1);
     frame.render_widget(Clear, action_row);
     fill(frame, action_row, theme.color("base"));
@@ -4361,7 +4431,7 @@ fn draw_repo_page(
         (
             icons::label(icons::TERMINAL, "克隆喵~"),
             Action::CloneRepo,
-            false,
+            true,
         ),
         (
             icons::label(icons::COPY, "复制克隆喵~"),
@@ -4473,20 +4543,6 @@ fn draw_repo_page(
         }
     }
     let fit = fit.max(1).min(widths.len() - offset);
-    let group_width = widths[offset..offset + fit]
-        .iter()
-        .fold(0u16, |sum, width| sum.saturating_add(*width))
-        .saturating_add((fit as u16).saturating_sub(1));
-    let fresh = !left_arrow && !right_arrow;
-    let spread = if fresh || right_arrow {
-        end.saturating_sub(start).saturating_sub(group_width)
-    } else {
-        0
-    };
-    let gaps = fit.saturating_sub(1) as u16;
-    let gap_extra = spread.checked_div(gaps).unwrap_or(0);
-    let gap_rest = spread.checked_rem(gaps).unwrap_or(0);
-    let mut action_x = start;
     if left_arrow {
         draw_button(
             frame,
@@ -4511,9 +4567,10 @@ fn draw_repo_page(
             false,
         );
     }
+    let mut action_x = start;
     for slot in 0..fit {
         if slot > 0 {
-            action_x += 1 + gap_extra + u16::from(slot as u16 <= gap_rest);
+            action_x += 1;
         }
         let (label, action, primary) = &buttons[offset + slot];
         draw_button(
@@ -4528,38 +4585,48 @@ fn draw_repo_page(
         );
         action_x += widths[offset + slot];
     }
-    let divider_y = inner.y + 6;
-    fill(
-        frame,
-        Rect::new(inner.x, divider_y, inner.width, 1),
-        theme.color("surface0"),
-    );
+
+    // 内容区：两张圆角小卡片，需要时再加一张 README 喵~
     let content = Rect::new(
         inner.x,
-        divider_y + 1,
+        inner.y + 8,
         inner.width,
-        (inner.y + inner.height).saturating_sub(divider_y + 1),
+        inner.height.saturating_sub(8),
     );
     if content.height < 4 {
         return;
     }
-
-    let show_readme = app.config.show_readme && content.height >= 9;
-    let readme_height = (content.height * 2 / 5).max(4);
+    let show_readme = app.config.show_readme && content.height >= 10;
     let (main_area, readme_area) = if show_readme {
-        let split = Layout::vertical([
-            Constraint::Min(4),
-            Constraint::Length(readme_height.min(content.height.saturating_sub(4))),
-        ])
-        .split(content);
-        (split[0], split[1])
+        let available = content.height - 1;
+        let main_height = (available * 58 / 100)
+            .max(4)
+            .min(available.saturating_sub(4));
+        (
+            Rect::new(content.x, content.y, content.width, main_height),
+            Rect::new(
+                content.x,
+                content.y + main_height + 1,
+                content.width,
+                available.saturating_sub(main_height),
+            ),
+        )
     } else {
         (content, Rect::default())
     };
-    let columns = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
-        .split(main_area);
-    let tree_rect = columns[0];
-    let releases_rect = columns[1];
+    let gap = 1u16;
+    let left_width = if main_area.width > 20 {
+        main_area.width.saturating_sub(gap) * 55 / 100
+    } else {
+        main_area.width
+    };
+    let tree_rect = Rect::new(main_area.x, main_area.y, left_width, main_area.height);
+    let releases_rect = Rect::new(
+        main_area.x + left_width + gap,
+        main_area.y,
+        main_area.width.saturating_sub(left_width + gap),
+        main_area.height,
+    );
     app.layout.page_tree = tree_rect;
     app.layout.page_releases = releases_rect;
     app.layout.page_readme = readme_area;
@@ -8198,7 +8265,6 @@ fn draw_file_tree_panel(
     fill(frame, area, theme.color("mantle"));
     register(hits, area, Action::FocusRepoPane(RepoPane::Tree));
     let focused = app.repo_pane == RepoPane::Tree;
-    let title = icons::label(icons::FOLDER_OPEN, "文件树喵~");
     let current_dir = app.tree_dir.as_str();
     let counts = app
         .tree
@@ -8215,37 +8281,18 @@ fn draw_file_tree_panel(
     } else {
         format::truncate(current_dir, 24)
     };
-    let heading = format!(
-        "{}   {} {}   {dir_label}   {counts}",
-        title,
+    let branch = app.branch_for(repo);
+    let mut note = format!(
+        "{} {}  ·  {dir_label}",
         icons::BRANCH,
-        format::truncate(&app.branch_for(repo), 18)
+        format::truncate(&branch, 18)
     );
-    frame.render_widget(
-        Paragraph::new(format::truncate(
-            &heading,
-            area.width.saturating_sub(2) as usize,
-        ))
-        .style(if focused {
-            Style::default()
-                .fg(theme.color("blue"))
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.color("text"))
-        }),
-        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
-    );
-    fill(
-        frame,
-        Rect::new(area.x, area.y + 1, area.width, 1),
-        theme.color("surface0"),
-    );
-    let body = Rect::new(
-        area.x + 1,
-        area.y + 2,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
-    );
+    if !counts.is_empty() {
+        note.push_str(&format!("  ·  {counts}"));
+    }
+    let block = repo_panel(theme, area, focused, icons::FOLDER_OPEN, "文件树喵~", &note);
+    frame.render_widget(block.clone(), area);
+    let body = block.inner(area);
     if !app.config.show_file_tree {
         draw_center_message(
             frame,
@@ -8443,32 +8490,26 @@ fn draw_releases_panel(
     fill(frame, area, theme.color("mantle"));
     register(hits, area, Action::FocusRepoPane(RepoPane::Releases));
     let focused = app.repo_pane == RepoPane::Releases;
+    let dir_label = format!("{} {}", icons::DOWNLOAD, app.download_path_label());
+    let block = repo_panel(theme, area, focused, icons::TAG, "发行版喵~", &dir_label);
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    if inner.height == 0 {
+        return;
+    }
     let publish = icons::label(icons::TAG, "发布喵~");
     let publish_width = format::text_width(&publish) as u16 + 4;
-    let title_width = if app.is_own_repo(repo) && area.width > publish_width + 12 {
-        area.width.saturating_sub(publish_width + 3)
-    } else {
-        area.width.saturating_sub(2)
-    };
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::TAG, "发行版喵~")).style(if focused {
-            Style::default()
-                .fg(theme.color("blue"))
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.color("text"))
-        }),
-        Rect::new(area.x + 1, area.y, title_width, 1),
-    );
-    if app.is_own_repo(repo) && area.width > publish_width + 12 {
+    let show_publish =
+        app.is_own_repo(repo) && inner.width > publish_width + 16 && inner.height >= 2;
+    if show_publish {
         draw_button(
             frame,
             app,
             theme,
             hits,
             Rect::new(
-                area.x + area.width.saturating_sub(publish_width + 1),
-                area.y,
+                inner.x + inner.width.saturating_sub(publish_width),
+                inner.y,
                 publish_width,
                 1,
             ),
@@ -8477,19 +8518,15 @@ fn draw_releases_panel(
             false,
         );
     }
-    let dir_label = format!("{} {}", icons::DOWNLOAD, app.download_path_label());
-    frame.render_widget(
-        Paragraph::new(format::truncate(
-            &dir_label,
-            area.width.saturating_sub(2) as usize,
-        ))
-        .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(area.x + 1, area.y + 1, area.width.saturating_sub(2), 1),
-    );
+    let filter_width = if show_publish {
+        inner.width.saturating_sub(publish_width + 1)
+    } else {
+        inner.width
+    };
     draw_filter_line(
         frame,
         theme,
-        Rect::new(area.x + 1, area.y + 2, area.width.saturating_sub(2), 1),
+        Rect::new(inner.x, inner.y, filter_width, 1),
         hits,
         &app.release_filter,
         app.release_filter_focus,
@@ -8497,16 +8534,11 @@ fn draw_releases_panel(
         Action::ReleaseFilterFocus,
         "按 / 搜发行版喵~",
     );
-    fill(
-        frame,
-        Rect::new(area.x, area.y + 3, area.width, 1),
-        theme.color("mantle"),
-    );
     let body = Rect::new(
-        area.x + 1,
-        area.y + 4,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(5),
+        inner.x,
+        inner.y + 1,
+        inner.width,
+        inner.height.saturating_sub(1),
     );
     if let Some(loading) = app.releases_loading.as_ref()
         && loading == &repo.display_full_name()
@@ -8632,100 +8664,78 @@ fn draw_readme_panel(
         .as_ref()
         .map(|repo| repo.display_full_name())
         .unwrap_or_default();
-    let title_text = if app.readme_fullscreen {
-        icons::label(icons::BOOK, "README · 全屏喵~")
+    let title = if app.readme_fullscreen {
+        "README · 全屏喵~"
     } else {
-        icons::label(icons::BOOK, "README")
+        "README"
     };
-    frame.render_widget(
-        Paragraph::new(title_text).style(if focused || app.readme_fullscreen {
-            Style::default()
-                .fg(theme.color("blue"))
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.color("text"))
-        }),
-        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
+    let path_label = app
+        .readme
+        .as_ref()
+        .map(|readme| format::clean_text(&readme.path))
+        .unwrap_or_default();
+    let block = repo_panel(
+        theme,
+        area,
+        focused || app.readme_fullscreen,
+        icons::BOOK,
+        title,
+        &path_label,
     );
-    if let Some(readme) = app.readme.as_ref() {
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let mut body = inner;
+    if let Some(readme_url) = app.readme.as_ref().map(|readme| readme.html_url.clone()) {
         let open_label = icons::label(icons::EXTERNAL, "去 GitHub 看喵~");
         let open_width = format::text_width(&open_label) as u16 + 2;
-        let open_rect = Rect::new(
-            area.x + area.width.saturating_sub(open_width),
-            area.y,
-            open_width,
-            1,
-        );
-        let hovered = app.hover == Some(Action::OpenExternal(readme.html_url.clone()));
-        frame.render_widget(
-            Paragraph::new(open_label).style(if hovered {
-                Style::default().fg(theme.color("blue"))
+        let full_label = icons::label(
+            icons::EXPAND,
+            if app.readme_fullscreen {
+                "退出全屏喵~"
             } else {
-                Style::default().fg(theme.color("overlay0"))
-            }),
-            open_rect,
+                "全屏喵~"
+            },
         );
-        register(
-            hits,
-            open_rect,
-            Action::OpenExternal(readme.html_url.clone()),
-        );
-        if app.readme_fullscreen {
-            let exit_label = icons::label(icons::BACK, "退出全屏喵~");
-            let exit_width = format::text_width(&exit_label) as u16 + 4;
-            let exit_x = open_rect.x.saturating_sub(exit_width + 1);
-            if exit_x > area.x + 12 {
-                draw_button(
-                    frame,
-                    app,
-                    theme,
-                    hits,
-                    Rect::new(exit_x, area.y, exit_width, 1),
-                    &exit_label,
-                    Action::ToggleReadmeFullscreen,
-                    true,
-                );
-            }
-        } else {
-            let full_label = icons::label(icons::EXPAND, "全屏喵~");
-            let full_width = format::text_width(&full_label) as u16 + 4;
+        let full_width = format::text_width(&full_label) as u16 + 4;
+        let toolbar = inner.width > open_width + full_width + 6 && inner.height >= 3;
+        if toolbar {
+            let open_rect = Rect::new(
+                inner.x + inner.width.saturating_sub(open_width),
+                inner.y,
+                open_width,
+                1,
+            );
+            let hovered = app.hover == Some(Action::OpenExternal(readme_url.clone()));
+            frame.render_widget(
+                Paragraph::new(open_label).style(if hovered {
+                    Style::default().fg(theme.color("blue"))
+                } else {
+                    Style::default().fg(theme.color("overlay0"))
+                }),
+                open_rect,
+            );
+            register(hits, open_rect, Action::OpenExternal(readme_url));
             let full_x = open_rect.x.saturating_sub(full_width + 1);
-            if full_x > area.x + 12 {
+            if full_x > inner.x + 8 {
                 draw_button(
                     frame,
                     app,
                     theme,
                     hits,
-                    Rect::new(full_x, area.y, full_width, 1),
+                    Rect::new(full_x, inner.y, full_width, 1),
                     &full_label,
                     Action::ToggleReadmeFullscreen,
-                    false,
+                    app.readme_fullscreen,
                 );
             }
-            let path_width = full_x.saturating_sub(area.x + 13);
-            if path_width > 4 {
-                frame.render_widget(
-                    Paragraph::new(format::truncate(
-                        &format::clean_text(&readme.path),
-                        path_width as usize,
-                    ))
-                    .style(Style::default().fg(theme.color("overlay0"))),
-                    Rect::new(area.x + 12, area.y, path_width, 1),
-                );
-            }
+            body = Rect::new(
+                inner.x,
+                inner.y + 1,
+                inner.width,
+                inner.height.saturating_sub(1),
+            );
         }
     }
-    fill(
-        frame,
-        Rect::new(area.x, area.y + 1, area.width, 1),
-        theme.color("surface0"),
-    );
-    let body = Rect::new(
-        area.x + 1,
-        area.y + 2,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
-    );
     if let Some(loading) = app.readme_loading.as_ref()
         && loading == &repo_name
     {
