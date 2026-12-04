@@ -1,7 +1,7 @@
 use crate::app::{
     Action, App, CompareSide, CompareView, DownloadJob, GistField, HitBox, IssueKind, LayoutRects,
-    NetworkTab, Overlay, Page, PullField, ReleaseField, RepoPane, SETTINGS_CATEGORIES, StatusKind,
-    TextInput, TtlKind, cache_groups,
+    NetworkTab, Overlay, Page, PullField, ReleaseDraft, ReleaseField, RepoPane,
+    SETTINGS_CATEGORIES, StatusKind, TextInput, TtlKind, cache_groups,
 };
 use crate::format;
 use crate::icons;
@@ -12206,7 +12206,7 @@ fn draw_publish_release_overlay(
     app.layout.overlay = rect;
     let subtitle = if editing {
         format!(
-            "{} · 改完 Ctrl+S 保存 · 新附件会追加 · Esc 关闭喵~",
+            "{} · 改完 Ctrl+S 保存 · Space 标记删附件 · Esc 关闭喵~",
             draft.repo.display_full_name()
         )
     } else {
@@ -12335,12 +12335,37 @@ fn draw_publish_release_overlay(
     let buttons_y = inner.y + inner.height.saturating_sub(1);
     let error_y = buttons_y.saturating_sub(1);
     let notes_y = inner.y + if editing { 7 } else { 8 };
-    let notes_outer = Rect::new(
+    let notes_area = Rect::new(
         inner.x,
         notes_y,
         inner.width,
         error_y.saturating_sub(notes_y).max(1),
     );
+    let existing_width = if editing && inner.width >= 50 {
+        (inner.width / 3).clamp(24, 32)
+    } else {
+        0
+    };
+    let notes_outer = if existing_width > 0 {
+        Rect::new(
+            notes_area.x,
+            notes_area.y,
+            notes_area.width.saturating_sub(existing_width + 2),
+            notes_area.height,
+        )
+    } else {
+        notes_area
+    };
+    let existing_outer = if existing_width > 0 {
+        Some(Rect::new(
+            notes_area.x + notes_area.width.saturating_sub(existing_width),
+            notes_area.y,
+            existing_width,
+            notes_area.height,
+        ))
+    } else {
+        None
+    };
     let notes_focused = draft.field == ReleaseField::Notes;
     let block = Block::new()
         .borders(Borders::ALL)
@@ -12395,6 +12420,9 @@ fn draw_publish_release_overlay(
         notes_outer,
         Action::FocusReleaseField(ReleaseField::Notes),
     );
+    if let Some(existing_outer) = existing_outer {
+        draw_release_existing_assets(frame, app, theme, existing_outer, hits, &draft);
+    }
 
     if let Some(error) = draft.error.as_deref() {
         frame.render_widget(
@@ -12403,10 +12431,24 @@ fn draw_publish_release_overlay(
             Rect::new(inner.x, error_y, inner.width, 1),
         );
     } else if draft.confirming {
+        let pending_assets = draft
+            .assets
+            .value
+            .split(',')
+            .filter(|part| !part.trim().is_empty())
+            .count();
+        let extras = if editing && (pending_assets > 0 || !draft.deleted_assets.is_empty()) {
+            format!(
+                "（新附件 {pending_assets}，删附件 {}）",
+                draft.deleted_assets.len()
+            )
+        } else {
+            String::new()
+        };
         frame.render_widget(
             Paragraph::new(format::truncate(
                 &format!(
-                    "要{} {} {} 吗？Enter 确认，Esc 取消喵~",
+                    "要{} {} {}{extras} 吗？Enter 确认，Esc 取消喵~",
                     if editing { "保存" } else { "发布" },
                     draft.repo.display_full_name(),
                     draft.tag.value.trim()
@@ -12482,6 +12524,100 @@ fn draw_publish_release_overlay(
         },
         true,
     );
+}
+
+fn draw_release_existing_assets(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+    draft: &ReleaseDraft,
+) {
+    let focused = draft.field == ReleaseField::ExistingAssets;
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(if focused {
+            theme.color("blue")
+        } else {
+            theme.color("surface1")
+        }));
+    let body = block.inner(area);
+    frame.render_widget(block, area);
+    if body.height == 0 {
+        return;
+    }
+    let deleted = draft.deleted_assets.len();
+    frame.render_widget(
+        Paragraph::new(icons::label(icons::ARCHIVE, "现有附件喵~")).style(
+            Style::default()
+                .fg(theme.color("overlay0"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(body.x + 1, body.y, body.width.saturating_sub(12), 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format!("{} 个 · 删 {deleted}", draft.existing_assets.len()))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(if deleted > 0 {
+                theme.color("red")
+            } else {
+                theme.color("overlay0")
+            })),
+        Rect::new(body.x, body.y, body.width.saturating_sub(1), 1),
+    );
+    if draft.existing_assets.is_empty() {
+        frame.render_widget(
+            Paragraph::new("还没有附件喵~").style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(body.x + 1, body.y + 1, body.width.saturating_sub(2), 1),
+        );
+        return;
+    }
+    if body.height < 2 {
+        return;
+    }
+    let viewport = body.height.saturating_sub(1) as usize;
+    let selected = draft.asset_selected.min(draft.existing_assets.len() - 1);
+    let start = list_window_offset(selected, draft.existing_assets.len(), viewport);
+    let end = (start + viewport).min(draft.existing_assets.len());
+    for (offset, index) in (start..end).enumerate() {
+        let y = body.y + 1 + offset as u16;
+        let rect = Rect::new(body.x, y, body.width, 1);
+        let action = Action::ToggleReleaseEditAsset(index);
+        let hovered = app.hover.as_ref() == Some(&action);
+        if index == selected || hovered {
+            fill(frame, rect, theme.color("surface0"));
+        }
+        if index == selected {
+            fill(frame, Rect::new(rect.x, rect.y, 1, 1), theme.color("blue"));
+        }
+        let asset = &draft.existing_assets[index];
+        let marked = draft.existing_asset_deleted(index);
+        let name_width = body.width.saturating_sub(6) as usize;
+        let mut style = Style::default().fg(if marked {
+            theme.color("red")
+        } else {
+            theme.color("text")
+        });
+        if marked {
+            style = style.add_modifier(Modifier::CROSSED_OUT);
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    if marked { "[x] " } else { "[ ] " },
+                    Style::default().fg(if marked {
+                        theme.color("red")
+                    } else {
+                        theme.color("overlay0")
+                    }),
+                ),
+                Span::styled(format::truncate(&asset.name, name_width), style),
+            ])),
+            Rect::new(rect.x + 1, y, rect.width.saturating_sub(1), 1),
+        );
+        register(hits, rect, action);
+    }
 }
 
 fn draw_languages_overlay(
@@ -13025,7 +13161,7 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         ),
         (
             "发行版喵~",
-            "仓库页点发行版进详情；自己的仓库 n 新建、e 编辑、D 删附件，Enter 下载喵~",
+            "仓库页点发行版进详情；自己的仓库 n 新建、e 编辑（Space 标记删附件）、D 删附件，Enter 下载喵~",
         ),
         (
             "标签喵~",

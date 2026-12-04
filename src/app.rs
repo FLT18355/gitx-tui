@@ -459,6 +459,7 @@ pub enum Action {
     ConfirmDeleteReleaseAsset,
     FocusReleaseField(ReleaseField),
     ToggleReleaseField(ReleaseField),
+    ToggleReleaseEditAsset(usize),
     SubmitRelease,
     ConfirmRelease,
     ClearReleaseDraft,
@@ -854,6 +855,7 @@ pub enum ReleaseField {
     Title,
     Target,
     Assets,
+    ExistingAssets,
     Notes,
     Draft,
     Prerelease,
@@ -867,7 +869,8 @@ impl ReleaseField {
             Self::Tag => Self::Title,
             Self::Title => Self::Target,
             Self::Target => Self::Assets,
-            Self::Assets => Self::Notes,
+            Self::Assets => Self::ExistingAssets,
+            Self::ExistingAssets => Self::Notes,
             Self::Notes => Self::Draft,
             Self::Draft => Self::Prerelease,
             Self::Prerelease => Self::GenerateNotes,
@@ -882,7 +885,8 @@ impl ReleaseField {
             Self::Title => Self::Tag,
             Self::Target => Self::Title,
             Self::Assets => Self::Target,
-            Self::Notes => Self::Assets,
+            Self::ExistingAssets => Self::Assets,
+            Self::Notes => Self::ExistingAssets,
             Self::Draft => Self::Notes,
             Self::Prerelease => Self::Draft,
             Self::GenerateNotes => Self::Prerelease,
@@ -892,7 +896,9 @@ impl ReleaseField {
 
     fn next_allowed(self, editing: bool) -> Self {
         let mut next = self.next();
-        while editing && matches!(next, Self::Target | Self::GenerateNotes) {
+        while (editing && matches!(next, Self::Target | Self::GenerateNotes))
+            || (!editing && next == Self::ExistingAssets)
+        {
             next = next.next();
         }
         next
@@ -900,7 +906,9 @@ impl ReleaseField {
 
     fn prev_allowed(self, editing: bool) -> Self {
         let mut prev = self.prev();
-        while editing && matches!(prev, Self::Target | Self::GenerateNotes) {
+        while (editing && matches!(prev, Self::Target | Self::GenerateNotes))
+            || (!editing && prev == Self::ExistingAssets)
+        {
             prev = prev.prev();
         }
         prev
@@ -912,6 +920,7 @@ impl ReleaseField {
             Self::Title => Some(&mut draft.title),
             Self::Target => Some(&mut draft.target),
             Self::Assets => Some(&mut draft.assets),
+            Self::ExistingAssets => None,
             Self::Notes => Some(&mut draft.notes),
             _ => None,
         }
@@ -926,6 +935,9 @@ pub struct ReleaseDraft {
     pub title: TextInput,
     pub target: TextInput,
     pub assets: TextInput,
+    pub existing_assets: Vec<ReleaseAsset>,
+    pub deleted_assets: Vec<u64>,
+    pub asset_selected: usize,
     pub notes: TextInput,
     pub draft: bool,
     pub prerelease: bool,
@@ -962,6 +974,9 @@ impl ReleaseDraft {
             title: TextInput::new(release.name.clone().unwrap_or_default()),
             target: TextInput::new(""),
             assets: TextInput::new(""),
+            existing_assets: release.assets.clone(),
+            deleted_assets: Vec::new(),
+            asset_selected: 0,
             notes: TextInput::new(release.body.clone().unwrap_or_default()),
             draft: release.draft,
             prerelease: release.prerelease,
@@ -990,6 +1005,9 @@ impl ReleaseDraft {
             title: TextInput::new(""),
             target: TextInput::new(target),
             assets: TextInput::new(""),
+            existing_assets: Vec::new(),
+            deleted_assets: Vec::new(),
+            asset_selected: 0,
             notes: TextInput::new(""),
             draft,
             prerelease,
@@ -1004,6 +1022,33 @@ impl ReleaseDraft {
 
     pub fn editing(&self) -> bool {
         self.editing_id.is_some()
+    }
+
+    pub fn existing_asset_deleted(&self, index: usize) -> bool {
+        self.existing_assets
+            .get(index)
+            .is_some_and(|asset| self.deleted_assets.contains(&asset.id))
+    }
+
+    pub fn toggle_existing_asset_delete(&mut self, index: usize) {
+        let Some(asset) = self.existing_assets.get(index) else {
+            return;
+        };
+        let id = asset.id;
+        if let Some(position) = self.deleted_assets.iter().position(|item| *item == id) {
+            self.deleted_assets.remove(position);
+        } else if id != 0 {
+            self.deleted_assets.push(id);
+        }
+    }
+
+    pub fn move_existing_asset_selection(&mut self, delta: i32) {
+        if self.existing_assets.is_empty() {
+            self.asset_selected = 0;
+            return;
+        }
+        let last = self.existing_assets.len() - 1;
+        self.asset_selected = (self.asset_selected as i32 + delta).clamp(0, last as i32) as usize;
     }
 
     fn assets_list(&self) -> Vec<String> {
@@ -1175,11 +1220,11 @@ enum Msg {
     RepoUpdated(Result<Repo, String>),
     ReleasePublished {
         repo: String,
-        result: Result<(Release, usize, Option<String>), String>,
+        result: Result<(Release, usize, usize, Option<String>), String>,
     },
     ReleaseUpdated {
         repo: String,
-        result: Result<(Release, usize, Option<String>), String>,
+        result: Result<(Release, usize, usize, Option<String>), String>,
     },
     ReleaseAssetDeleted {
         repo: String,
@@ -2656,7 +2701,7 @@ impl App {
                     draft.publishing = false;
                 }
                 match result {
-                    Ok((release, uploaded, asset_error)) => {
+                    Ok((release, uploaded, _deleted, asset_error)) => {
                         self.release_draft = None;
                         self.overlay = None;
                         if let Some(repo_obj) = repo_obj.or_else(|| self.repo_by_name(&repo)) {
@@ -2693,7 +2738,7 @@ impl App {
                     draft.publishing = false;
                 }
                 match result {
-                    Ok((release, uploaded, asset_error)) => {
+                    Ok((release, uploaded, deleted, asset_error)) => {
                         self.release_draft = None;
                         self.overlay = None;
                         if let Some(repo_obj) = repo_obj.or_else(|| self.repo_by_name(&repo)) {
@@ -2701,18 +2746,22 @@ impl App {
                         }
                         if let Some(error) = asset_error {
                             self.set_status(StatusKind::Error, &format!("发行版改好啦，但{error}"));
-                        } else if uploaded == 0 {
-                            self.set_status(
-                                StatusKind::Ok,
-                                &format!("{} {} 改好啦喵~", repo, release.tag_name),
-                            );
                         } else {
+                            let mut notes = Vec::new();
+                            if uploaded > 0 {
+                                notes.push(format!("又传了 {uploaded} 个附件"));
+                            }
+                            if deleted > 0 {
+                                notes.push(format!("删掉 {deleted} 个附件"));
+                            }
+                            let suffix = if notes.is_empty() {
+                                String::new()
+                            } else {
+                                format!("，{}", notes.join("，"))
+                            };
                             self.set_status(
                                 StatusKind::Ok,
-                                &format!(
-                                    "{} {} 改好啦，又传了 {uploaded} 个附件喵~",
-                                    repo, release.tag_name
-                                ),
+                                &format!("{} {} 改好啦{suffix}喵~", repo, release.tag_name),
                             );
                         }
                     }
@@ -5418,7 +5467,11 @@ impl App {
             return;
         };
         if release.id == 0 {
-            self.set_status(StatusKind::Error, "这个发行版没有 ID，改不了喵~");
+            self.fetch_releases(&repo);
+            self.set_status(
+                StatusKind::Info,
+                "发行版缓存太旧啦，人家正在刷新，刷好再按 e 喵~",
+            );
             return;
         }
         if !self.client.token_present() {
@@ -5428,6 +5481,22 @@ impl App {
         let latest = self.release_selected == 0;
         self.release_draft = Some(ReleaseDraft::edit(repo, &release, latest));
         self.overlay = Some(Overlay::PublishRelease);
+    }
+
+    pub fn edit_selected_release(&mut self) {
+        if self.page == Page::Repo {
+            if self.repo_pane != RepoPane::Releases {
+                self.set_status(StatusKind::Info, "先切到发行版面板再按 e 喵~");
+                return;
+            }
+            let index = self.release_selected;
+            if index >= self.releases.len() {
+                self.set_status(StatusKind::Info, "先挑一个发行版嘛喵~");
+                return;
+            }
+            self.open_release_detail(index);
+        }
+        self.open_edit_release();
     }
 
     pub fn open_delete_release_asset(&mut self) {
@@ -5534,6 +5603,19 @@ impl App {
         }
         let field = draft.field;
         match field {
+            ReleaseField::ExistingAssets => match key.code {
+                KeyCode::Down | KeyCode::Char('j') => draft.move_existing_asset_selection(1),
+                KeyCode::Up | KeyCode::Char('k') => draft.move_existing_asset_selection(-1),
+                KeyCode::Home | KeyCode::Char('g') => draft.asset_selected = 0,
+                KeyCode::End | KeyCode::Char('G') => {
+                    draft.asset_selected = draft.existing_assets.len().saturating_sub(1);
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    let index = draft.asset_selected;
+                    draft.toggle_existing_asset_delete(index);
+                }
+                _ => {}
+            },
             ReleaseField::Draft
             | ReleaseField::Prerelease
             | ReleaseField::GenerateNotes
@@ -5616,6 +5698,7 @@ impl App {
         let tag = draft.tag.value.trim().to_string();
         let payload = draft.payload();
         let assets = draft.assets_list();
+        let deleted_assets = draft.deleted_assets.clone();
         let editing_id = draft.editing_id;
         if let Some(current) = self.release_draft.as_mut() {
             current.publishing = true;
@@ -5643,6 +5726,7 @@ impl App {
             };
             let result = result.map(|release| {
                 let mut uploaded = 0;
+                let mut deleted = 0;
                 let mut asset_error = None;
                 for asset in &assets {
                     match client.upload_release_asset(
@@ -5657,7 +5741,18 @@ impl App {
                         }
                     }
                 }
-                (release, uploaded, asset_error)
+                if asset_error.is_none() && !created {
+                    for asset_id in &deleted_assets {
+                        match client.delete_release_asset(&repo, *asset_id) {
+                            Ok(()) => deleted += 1,
+                            Err(error) => {
+                                asset_error = Some(format!("旧附件没删掉：{error}"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                (release, uploaded, deleted, asset_error)
             });
             let _ = tx.send(if created {
                 Msg::ReleasePublished { repo, result }
@@ -11837,8 +11932,11 @@ impl App {
                     self.open_publish_release();
                     return;
                 }
-                KeyCode::Char('e') if self.page == Page::ReleaseDetail => {
-                    self.open_edit_release();
+                KeyCode::Char('e')
+                    if self.page == Page::ReleaseDetail
+                        || (self.page == Page::Repo && self.repo_pane == RepoPane::Releases) =>
+                {
+                    self.edit_selected_release();
                     return;
                 }
                 KeyCode::Char('D') if self.page == Page::ReleaseDetail => {
@@ -13127,6 +13225,13 @@ impl App {
                 }
             }
             Action::ToggleReleaseField(field) => self.toggle_release_field(field),
+            Action::ToggleReleaseEditAsset(index) => {
+                if let Some(draft) = self.release_draft.as_mut() {
+                    draft.field = ReleaseField::ExistingAssets;
+                    draft.asset_selected = index;
+                    draft.toggle_existing_asset_delete(index);
+                }
+            }
             Action::SubmitRelease => self.submit_release(),
             Action::ConfirmRelease => self.confirm_release(),
             Action::ClearReleaseDraft => self.clear_release_draft(),
