@@ -979,8 +979,11 @@ impl ReleaseDraft {
 pub struct DownloadJob {
     pub id: u64,
     pub label: String,
+    pub source: String,
+    pub destination: std::path::PathBuf,
     pub received: u64,
     pub total: Option<u64>,
+    pub started_at: Instant,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -1516,7 +1519,7 @@ pub struct App {
     pub clone_input: TextInput,
     pub config_dirty: bool,
     pub cache_stats: CacheStats,
-    pub download_job: Option<DownloadJob>,
+    pub download_jobs: Vec<DownloadJob>,
     pub download_history: Vec<DownloadRecord>,
     pub download_history_selected: usize,
     pub clone_job: Option<String>,
@@ -1869,7 +1872,7 @@ impl App {
             clone_input: TextInput::new(clone_dir_initial),
             config_dirty: false,
             cache_stats,
-            download_job: None,
+            download_jobs: Vec::new(),
             download_history,
             download_history_selected: 0,
             clone_job: None,
@@ -2962,9 +2965,7 @@ impl App {
                 received,
                 total,
             } => {
-                if let Some(job) = self.download_job.as_mut()
-                    && job.id == id
-                {
+                if let Some(job) = self.download_jobs.iter_mut().find(|job| job.id == id) {
                     job.received = received;
                     job.total = total;
                 }
@@ -3578,16 +3579,20 @@ impl App {
                 url,
                 result,
             } => {
-                if self.download_job.as_ref().is_some_and(|job| job.id == id) {
-                    self.download_job = None;
-                }
+                self.download_jobs.retain(|job| job.id != id);
                 match result {
                     Ok(path) => {
                         self.record_download(&label, &path, &source, &url);
+                        let remaining = self.download_jobs.len();
+                        let note = if remaining == 0 {
+                            String::new()
+                        } else {
+                            format!("还有 {remaining} 个在后台喵~")
+                        };
                         self.set_status(
                             StatusKind::Ok,
                             &format!(
-                                "{label} 下载好啦，人家放在 {} 啦喵~",
+                                "{label} 下载好啦，人家放在 {} 啦喵~{note}",
                                 format::display_path(&path)
                             ),
                         );
@@ -5663,27 +5668,49 @@ impl App {
     }
 
     pub fn download_summary(&self) -> Option<String> {
-        let job = self.download_job.as_ref()?;
-        let progress = job
-            .total
+        let count = self.download_jobs.len();
+        if count == 0 {
+            return None;
+        }
+        let received: u64 = self
+            .download_jobs
+            .iter()
+            .map(|job| job.received)
+            .fold(0, u64::saturating_add);
+        let total = self
+            .download_jobs
+            .iter()
+            .try_fold(0_u64, |sum, job| job.total.map(|value| sum + value));
+        let progress = total
             .filter(|total| *total > 0)
-            .map(|total| (job.received.saturating_mul(100) / total).min(100));
-        let size = match job.total {
+            .map(|total| (received.saturating_mul(100) / total).min(100));
+        let size = match total {
             Some(total) => format!(
                 "{} / {}",
-                format::format_size(job.received),
+                format::format_size(received),
                 format::format_size(total)
             ),
-            None => format::format_size(job.received),
+            None => format::format_size(received),
         };
+        if count == 1 {
+            let job = &self.download_jobs[0];
+            return Some(format!(
+                "{} 下载 {} · {} · {}喵~",
+                icons::DOWNLOAD,
+                format::truncate(&job.label, 36),
+                size,
+                progress
+                    .map(|value| format!("{value}%"))
+                    .unwrap_or_else(|| "进行中喵~".to_string())
+            ));
+        }
         Some(format!(
-            "{} 下载 {} · {} · {}喵~",
+            "{} {count} 个下载中 · {} · {}喵~",
             icons::DOWNLOAD,
-            format::truncate(&job.label, 36),
             size,
             progress
                 .map(|value| format!("{value}%"))
-                .unwrap_or_else(|| "进行中喵~".to_string())
+                .unwrap_or_else(|| "并行进行中喵~".to_string())
         ))
     }
 
@@ -8251,13 +8278,6 @@ impl App {
         filename: String,
         source: String,
     ) {
-        if self.download_job.is_some() {
-            self.set_status(
-                StatusKind::Info,
-                "上一份还在下载呢，等人家下完再点下一份嘛喵~",
-            );
-            return;
-        }
         let directory = self.config.expanded_download_dir();
         if let Err(error) = std::fs::create_dir_all(&directory) {
             self.set_status(
@@ -8267,22 +8287,38 @@ impl App {
             return;
         }
         let filename = safe_download_name(&filename);
-        let destination = unique_download_path(&directory, &filename);
+        let reserved: Vec<std::path::PathBuf> = self
+            .download_jobs
+            .iter()
+            .map(|job| job.destination.clone())
+            .collect();
+        let destination = unique_download_path(&directory, &filename, &reserved);
         self.download_seq = self.download_seq.wrapping_add(1);
         let id = self.download_seq;
-        self.download_job = Some(DownloadJob {
+        let active = self.download_jobs.len() + 1;
+        self.download_jobs.push(DownloadJob {
             id,
             label: label.clone(),
+            source: source.clone(),
+            destination: destination.clone(),
             received: 0,
             total: None,
+            started_at: Instant::now(),
         });
-        self.set_status(
-            StatusKind::Info,
-            &format!(
-                "开始下载 {label}，人家放到 {} 里啦喵~",
-                format::display_path(&directory)
-            ),
-        );
+        if active == 1 {
+            self.set_status(
+                StatusKind::Info,
+                &format!(
+                    "开始下载 {label}，人家放到 {} 里啦喵~",
+                    format::display_path(&directory)
+                ),
+            );
+        } else {
+            self.set_status(
+                StatusKind::Info,
+                &format!("{label} 也排上啦，现在有 {active} 个下载一起跑喵~"),
+            );
+        }
         let tx = self.tx.clone();
         let client = self.client.clone();
         let record_url = url.clone();
@@ -13041,9 +13077,16 @@ fn safe_download_name(name: &str) -> String {
     }
 }
 
-fn unique_download_path(directory: &std::path::Path, filename: &str) -> std::path::PathBuf {
+fn unique_download_path(
+    directory: &std::path::Path,
+    filename: &str,
+    reserved: &[std::path::PathBuf],
+) -> std::path::PathBuf {
+    let taken = |path: &std::path::Path| {
+        path.exists() || reserved.iter().any(|item| item.as_path() == path)
+    };
     let path = directory.join(filename);
-    if !path.exists() {
+    if !taken(&path) {
         return path;
     }
     let path_buf = std::path::Path::new(filename);
@@ -13058,7 +13101,7 @@ fn unique_download_path(directory: &std::path::Path, filename: &str) -> std::pat
         .unwrap_or_default();
     for index in 1..=10_000 {
         let candidate = directory.join(format!("{stem} ({index}){extension}"));
-        if !candidate.exists() {
+        if !taken(&candidate) {
             return candidate;
         }
     }
@@ -13199,11 +13242,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gitx-download-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let first = unique_download_path(&dir, "app.zip");
+        let first = unique_download_path(&dir, "app.zip", &[]);
         assert_eq!(first.file_name().unwrap(), "app.zip");
         std::fs::write(&first, b"x").unwrap();
-        let second = unique_download_path(&dir, "app.zip");
+        let second = unique_download_path(&dir, "app.zip", &[]);
         assert_eq!(second.file_name().unwrap(), "app (1).zip");
+        let third = unique_download_path(&dir, "app.zip", std::slice::from_ref(&second));
+        assert_eq!(third.file_name().unwrap(), "app (2).zip");
         let _ = std::fs::remove_dir_all(dir);
     }
 

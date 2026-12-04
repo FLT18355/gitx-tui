@@ -1,7 +1,7 @@
 use crate::app::{
-    Action, App, CompareSide, CompareView, GistField, HitBox, IssueKind, LayoutRects, NetworkTab,
-    Overlay, Page, PullField, ReleaseField, RepoPane, SETTINGS_CATEGORIES, StatusKind, TextInput,
-    TtlKind, cache_groups,
+    Action, App, CompareSide, CompareView, DownloadJob, GistField, HitBox, IssueKind, LayoutRects,
+    NetworkTab, Overlay, Page, PullField, ReleaseField, RepoPane, SETTINGS_CATEGORIES, StatusKind,
+    TextInput, TtlKind, cache_groups,
 };
 use crate::format;
 use crate::icons;
@@ -13665,15 +13665,21 @@ fn draw_downloads_page(
         .iter()
         .filter(|item| !std::path::Path::new(&item.path).exists())
         .count();
+    let active = app.download_jobs.len();
+    let active_note = if active == 0 {
+        String::new()
+    } else {
+        format!(" · {active} 个下载中喵~")
+    };
     let subtitle = if missing == 0 {
         format!(
-            "下载好的文件都记在这里喵~ 共 {} 条 · {} · 文件都在喵~",
+            "下载好的文件都记在这里喵~ 共 {} 条 · {} · 文件都在喵~{active_note}",
             app.download_history.len(),
             format::format_size(total)
         )
     } else {
         format!(
-            "共 {} 条 · {} · {} 个文件找不到啦喵~",
+            "共 {} 条 · {} · {} 个文件找不到啦喵~{active_note}",
             app.download_history.len(),
             format::format_size(total),
             missing
@@ -13716,42 +13722,59 @@ fn draw_downloads_page(
         x += width + 1;
     }
 
-    let header_y = inner.y + 4;
+    let content = Rect::new(
+        inner.x,
+        inner.y + 4,
+        inner.width,
+        inner.height.saturating_sub(4),
+    );
+    let active_height = if active == 0 {
+        0
+    } else {
+        let shown = active.min(3) as u16;
+        shown * 2 + 1 + u16::from(active > shown as usize)
+    };
+    let panels =
+        Layout::vertical([Constraint::Length(active_height), Constraint::Min(4)]).split(content);
+    if active_height > 0 {
+        draw_active_downloads(frame, app, theme, panels[0]);
+    }
+    let history = panels[1];
+    let header_y = history.y;
     frame.render_widget(
         Paragraph::new(icons::label(icons::DOWNLOAD, "最近下载喵~")).style(
             Style::default()
                 .fg(theme.color("text"))
                 .add_modifier(Modifier::BOLD),
         ),
-        Rect::new(inner.x, header_y, inner.width.saturating_sub(12), 1),
+        Rect::new(history.x, header_y, history.width.saturating_sub(12), 1),
     );
     frame.render_widget(
         Paragraph::new(format!("{} 条喵~", app.download_history.len()))
             .alignment(Alignment::Right)
             .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(inner.x, header_y, inner.width, 1),
+        Rect::new(history.x, header_y, history.width, 1),
     );
     fill(
         frame,
-        Rect::new(inner.x, header_y + 1, inner.width, 1),
+        Rect::new(history.x, header_y + 1, history.width, 1),
         theme.color("surface0"),
     );
 
     let body = Rect::new(
-        inner.x,
+        history.x,
         header_y + 2,
-        inner.width,
-        inner.height.saturating_sub(header_y + 2 - inner.y),
+        history.width,
+        history.height.saturating_sub(2),
     );
     if app.download_history.is_empty() {
         app.layout.list = body;
-        draw_center_message(
-            frame,
-            theme,
-            body,
-            "还没有下载记录喵~",
-            "去发行版详情或标签页下载一个文件，人家就记住啦喵~",
-        );
+        let hint = if app.download_jobs.is_empty() {
+            "去发行版详情或标签页下载一个文件，人家就记住啦喵~"
+        } else {
+            "正在下载的文件完成之后，就会乖乖记到这里啦喵~"
+        };
+        draw_center_message(frame, theme, body, "还没有下载记录喵~", hint);
         return;
     }
 
@@ -13859,6 +13882,151 @@ fn draw_downloads_page(
         );
         register(hits, rect, action);
     }
+}
+
+fn draw_active_downloads(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    if area.width < 24 || area.height < 3 {
+        return;
+    }
+    fill(frame, area, theme.color("mantle"));
+    let width = area.width.saturating_sub(4);
+    frame.render_widget(
+        Paragraph::new(icons::label(icons::DOWNLOAD, "下载中喵~")).style(
+            Style::default()
+                .fg(theme.color("mauve"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(area.x + 2, area.y, width.saturating_sub(18), 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format!("{} 个任务 · 后台并行喵~", app.download_jobs.len()))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(area.x + 2, area.y, width, 1),
+    );
+    let rows = (area.height.saturating_sub(1) / 2) as usize;
+    let mut shown = app.download_jobs.len().min(rows);
+    if app.download_jobs.len() > shown && 1 + shown * 2 >= area.height as usize {
+        shown = shown.saturating_sub(1);
+    }
+    for (index, job) in app.download_jobs.iter().take(shown).enumerate() {
+        draw_active_download_row(
+            frame,
+            app,
+            theme,
+            job,
+            Rect::new(area.x + 2, area.y + 1 + index as u16 * 2, width, 2),
+        );
+    }
+    let extra = app.download_jobs.len().saturating_sub(shown);
+    if extra > 0 {
+        frame.render_widget(
+            Paragraph::new(format!("还有 {extra} 个下载在后台排队喵~"))
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(area.x + 2, area.y + area.height - 1, width, 1),
+        );
+    }
+}
+
+fn draw_active_download_row(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    job: &DownloadJob,
+    area: Rect,
+) {
+    let width = area.width as usize;
+    if width < 12 {
+        return;
+    }
+    let percent = job
+        .total
+        .filter(|total| *total > 0)
+        .map(|total| (job.received.saturating_mul(100) / total).min(100));
+    let size = match job.total {
+        Some(total) => format!(
+            "{} / {}",
+            format::format_size(job.received),
+            format::format_size(total)
+        ),
+        None => format::format_size(job.received),
+    };
+    let tail = match percent {
+        Some(value) => format!("{value}%  {size}"),
+        None => format!("{size}  ·  进行中喵~"),
+    };
+    let tail_width = format::text_width(&tail) as u16;
+    let label_width = area.width.saturating_sub(tail_width + 5).max(4) as usize;
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", app.spinner()),
+                Style::default().fg(theme.color("peach")),
+            ),
+            Span::styled(
+                format::truncate(&job.label, label_width),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(tail)
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+
+    let bar = (width.saturating_sub(12) / 2).clamp(8, 32);
+    let mut spans = Vec::new();
+    match percent {
+        Some(value) => {
+            let filled = bar * value as usize / 100;
+            spans.push(Span::styled(
+                "█".repeat(filled),
+                Style::default().fg(theme.color("mauve")),
+            ));
+            spans.push(Span::styled(
+                "░".repeat(bar.saturating_sub(filled)),
+                Style::default().fg(theme.color("surface2")),
+            ));
+        }
+        None => {
+            // 不知道总大小的时候，让人家的小光块跑来跑去喵~
+            let phase = (job.started_at.elapsed().as_millis() / 110) as usize % (bar + 8);
+            let start = phase.saturating_sub(8).min(bar);
+            let chunk = (bar / 4).max(2);
+            let end = (start + chunk).min(bar);
+            spans.push(Span::styled(
+                "░".repeat(start),
+                Style::default().fg(theme.color("surface2")),
+            ));
+            spans.push(Span::styled(
+                "█".repeat(end.saturating_sub(start)),
+                Style::default().fg(theme.color("peach")),
+            ));
+            spans.push(Span::styled(
+                "░".repeat(bar.saturating_sub(end)),
+                Style::default().fg(theme.color("surface2")),
+            ));
+        }
+    }
+    let source = if job.source.trim().is_empty() {
+        "来源未知"
+    } else {
+        job.source.as_str()
+    };
+    let note = format!("  {source} · {} 秒", job.started_at.elapsed().as_secs());
+    spans.push(Span::styled(
+        format::truncate(&note, width.saturating_sub(bar + 2)),
+        Style::default().fg(theme.color("overlay0")),
+    ));
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect::new(area.x, area.y + 1, area.width, 1),
+    );
 }
 
 fn draw_download_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
