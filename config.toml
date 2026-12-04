@@ -33,6 +33,12 @@ show_readme = false
 # 语言名称用 Nerd Font 图标显示；没有对应图标的语言会自动退回文字。
 language_icons = true
 
+# 新建发行版时的默认开关，发布弹窗里还能临时改
+release_default_draft = false
+release_default_prerelease = false
+release_default_generate_notes = true
+release_default_latest = false
+
 # 发行版与源码下载目录。不会覆盖同名文件。
 download_dir = "~/Downloads/gitx-tui"
 

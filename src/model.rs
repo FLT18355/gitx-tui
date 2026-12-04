@@ -307,6 +307,8 @@ impl RateLimit {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReleaseAsset {
     #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub size: u64,

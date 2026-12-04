@@ -230,6 +230,23 @@ impl ApiClient {
             .map_err(|err| format!("GitHub 送回来的发行版数据人家看不懂：{err}喵~"))
     }
 
+    pub fn update_release(
+        &self,
+        full_name: &str,
+        release_id: u64,
+        payload: &serde_json::Value,
+    ) -> Result<Release, String> {
+        let url = format!("{API}/repos/{full_name}/releases/{release_id}");
+        let response = self.send_json_auth("patch", &url, payload, "修改发行版")?;
+        serde_json::from_str(&response)
+            .map_err(|err| format!("GitHub 改完发行版送回来的数据人家看不懂：{err}喵~"))
+    }
+
+    pub fn delete_release_asset(&self, full_name: &str, asset_id: u64) -> Result<(), String> {
+        let url = format!("{API}/repos/{full_name}/releases/assets/{asset_id}");
+        self.send_empty_auth("delete", &url, "删除发行版附件")
+    }
+
     pub fn upload_release_asset(
         &self,
         full_name: &str,

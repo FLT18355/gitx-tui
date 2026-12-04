@@ -124,10 +124,14 @@ fn config_value(config: &Config, key: &str) -> Result<String, String> {
         "show_file_tree" => Ok(config.show_file_tree.to_string()),
         "show_readme" => Ok(config.show_readme.to_string()),
         "language_icons" => Ok(config.language_icons.to_string()),
+        "release_default_draft" => Ok(config.release_default_draft.to_string()),
+        "release_default_prerelease" => Ok(config.release_default_prerelease.to_string()),
+        "release_default_generate_notes" => Ok(config.release_default_generate_notes.to_string()),
+        "release_default_latest" => Ok(config.release_default_latest.to_string()),
         "download_dir" => Ok(config.download_dir.clone()),
         "commit_limit" => Ok(config.commit_limit.to_string()),
         _ => Err(format!(
-            "不认识的配置键：{key}喵~支持 theme / transparent / proxy / repos_ttl_secs / detail_ttl_secs / search_ttl_secs / show_file_tree / show_readme / language_icons / download_dir / commit_limit"
+            "不认识的配置键：{key}喵~支持 theme / transparent / proxy / repos_ttl_secs / detail_ttl_secs / search_ttl_secs / show_file_tree / show_readme / language_icons / release_default_draft / release_default_prerelease / release_default_generate_notes / release_default_latest / download_dir / commit_limit"
         )),
     }
 }
@@ -167,6 +171,10 @@ fn set_config_value(
         "show_file_tree" => config.show_file_tree = boolean()?,
         "show_readme" => config.show_readme = boolean()?,
         "language_icons" => config.language_icons = boolean()?,
+        "release_default_draft" => config.release_default_draft = boolean()?,
+        "release_default_prerelease" => config.release_default_prerelease = boolean()?,
+        "release_default_generate_notes" => config.release_default_generate_notes = boolean()?,
+        "release_default_latest" => config.release_default_latest = boolean()?,
         "download_dir" => {
             if value.trim().is_empty() {
                 return Err("下载目录不能空着喵~".to_string());

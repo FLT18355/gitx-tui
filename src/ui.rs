@@ -7,8 +7,8 @@ use crate::format;
 use crate::icons;
 use crate::local;
 use crate::model::{
-    Issue, IssueState, IssueTimelineEvent, Repo, RepoSort, SearchSort, StarSort, TreeEntry,
-    TreeResponse, TrendingPeriod,
+    Issue, IssueState, IssueTimelineEvent, ReleaseAsset, Repo, RepoSort, SearchSort, StarSort,
+    TreeEntry, TreeResponse, TrendingPeriod,
 };
 use crate::theme::Theme;
 use ratatui::Frame;
@@ -116,6 +116,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(Overlay::MergePr) => draw_merge_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::PublishRelease) => {
             draw_publish_release_overlay(frame, app, &theme, area, &mut hits)
+        }
+        Some(Overlay::DeleteReleaseAsset) => {
+            draw_delete_release_asset_overlay(frame, app, &theme, area, &mut hits)
         }
         Some(Overlay::CommitFile) => draw_commit_file_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::NotificationDetail) => {
@@ -546,7 +549,7 @@ fn hints_for(app: &App) -> &'static str {
         Page::Issues => "j/k 挑  / 筛选  Enter 打开  n 新建  v 类型  s 状态  r 刷新  Esc 返回喵~",
         Page::Commits => "j/k 挑提交  / 筛选  Enter/o 浏览器  b 切分支  r 刷新  Esc 返回喵~",
         Page::ReleaseDetail => {
-            "j/k 挑文件  Enter 下载  y 复制链接  o 去 GitHub  PgUp/PgDn 滚说明喵~"
+            "j/k 挑文件  Enter 下载  y 复制链接  e 编辑  D 删附件  o GitHub  PgUp/PgDn 说明喵~"
         }
         Page::Tags => {
             "j/k 挑标签  Enter/o 打开  y 复制名  z 下载 zip  Z 下载 tar.gz  u SSH  r 刷新喵~"
@@ -4849,6 +4852,33 @@ fn release_badge(icon: &str, text: &str, color: Color) -> Span<'static> {
     )
 }
 
+fn release_asset_kind(asset: &ReleaseAsset) -> String {
+    let name = asset.name.to_ascii_lowercase();
+    for (suffix, label) in [
+        (".tar.gz", "TAR.GZ"),
+        (".tgz", "TGZ"),
+        (".tar.xz", "TAR.XZ"),
+        (".zip", "ZIP"),
+        (".7z", "7Z"),
+        (".deb", "DEB"),
+        (".rpm", "RPM"),
+        (".dmg", "DMG"),
+        (".msi", "MSI"),
+        (".exe", "EXE"),
+        (".apk", "APK"),
+    ] {
+        if name.ends_with(suffix) {
+            return label.to_string();
+        }
+    }
+    let kind = asset.content_type.trim_start_matches("application/");
+    if kind.trim().is_empty() {
+        "文件".to_string()
+    } else {
+        kind.to_string()
+    }
+}
+
 fn draw_tags_page(
     frame: &mut Frame,
     app: &mut App,
@@ -5321,6 +5351,7 @@ fn draw_release_page(
         Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
     );
 
+    let own = app.is_own_repo(&repo);
     let accent = if release.prerelease {
         theme.color("mauve")
     } else if release.draft {
@@ -5328,46 +5359,66 @@ fn draw_release_page(
     } else {
         theme.color("blue")
     };
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 3);
+    fill(frame, hero, theme.color("mantle"));
+    fill(frame, Rect::new(hero.x, hero.y, 1, hero.height), accent);
+    let hero_x = inner.x + 2;
+    let hero_width = inner.width.saturating_sub(3);
+
     let tag_text = format::truncate(&release.tag_name, (inner.width / 3).max(6) as usize);
     let pill = release_tag_pill(theme, &tag_text, accent);
     let tag_width = format::text_width(&tag_text) as u16 + 2;
-    let mut badges = vec![
-        pill,
-        Span::styled("  ", Style::default()),
-        Span::styled(
-            format::truncate(
-                release.title(),
-                inner.width.saturating_sub(tag_width + 18) as usize,
-            ),
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
-    if app.release_selected == 0 {
-        badges.push(release_badge(icons::SPARKLE, "最新", theme.color("green")));
-    }
-    if release.prerelease {
-        badges.push(release_badge(icons::CLOCK, "预发布", theme.color("peach")));
-    }
-    if release.draft {
-        badges.push(release_badge(icons::WARNING, "草稿", theme.color("red")));
-    }
-    frame.render_widget(
-        Paragraph::new(Line::from(badges)),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    let title = format::truncate(
+        release.title(),
+        hero_width.saturating_sub(tag_width + 2) as usize,
     );
     frame.render_widget(
-        Paragraph::new(format!(
-            "{}  ·  {} 个附带文件喵~",
-            format::relative_time(release.date()),
-            release.assets.len()
-        ))
-        .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        Paragraph::new(Line::from(vec![
+            pill,
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                title,
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect::new(hero_x, inner.y + 1, hero_width, 1),
     );
 
-    let mut button_x = inner.x;
+    let total_downloads: u64 = release
+        .assets
+        .iter()
+        .map(|asset| asset.download_count)
+        .sum();
+    let mut stats = Vec::new();
+    if app.release_selected == 0 {
+        stats.push(release_badge(icons::SPARKLE, "最新", theme.color("green")));
+    }
+    if release.prerelease {
+        stats.push(release_badge(icons::CLOCK, "预发布", theme.color("peach")));
+    }
+    if release.draft {
+        stats.push(release_badge(icons::WARNING, "草稿", theme.color("red")));
+    }
+    stats.push(Span::styled(
+        format!(
+            "  {} {}  ·  {} {} 个附件  ·  {} 总下载 {}",
+            icons::CLOCK,
+            format::relative_time(release.date()),
+            icons::ARCHIVE,
+            release.assets.len(),
+            icons::DOWNLOAD,
+            total_downloads
+        ),
+        Style::default().fg(theme.color("subtext0")),
+    ));
+    frame.render_widget(
+        Paragraph::new(Line::from(stats)),
+        Rect::new(hero_x, inner.y + 2, hero_width, 1),
+    );
+
+    let mut button_x = hero_x;
     let open_label = icons::label(icons::EXTERNAL, "去 GitHub喵~");
     let open_width = format::text_width(&open_label) as u16 + 4;
     draw_button(
@@ -5383,7 +5434,7 @@ fn draw_release_page(
     button_x += open_width + 1;
     let source_label = icons::label(icons::DOWNLOAD, "下载源码喵~");
     let source_width = format::text_width(&source_label) as u16 + 4;
-    if button_x + source_width <= inner.x + inner.width {
+    if button_x + source_width <= hero_x + hero_width {
         draw_button(
             frame,
             app,
@@ -5394,6 +5445,23 @@ fn draw_release_page(
             Action::DownloadSource,
             false,
         );
+        button_x += source_width + 1;
+    }
+    if own {
+        let edit_label = icons::label(icons::SAVE, "编辑发行版喵~");
+        let edit_width = format::text_width(&edit_label) as u16 + 4;
+        if button_x + edit_width <= hero_x + hero_width {
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(button_x, inner.y + 3, edit_width, 1),
+                &edit_label,
+                Action::EditRelease,
+                true,
+            );
+        }
     }
     fill(
         frame,
@@ -5461,23 +5529,49 @@ fn draw_release_page(
                 .fg(theme.color("overlay0"))
                 .add_modifier(Modifier::BOLD),
         ),
+        Rect::new(right.x, right.y, right.width.saturating_sub(22), 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format!(
+            "{} 个 · {} 次下载",
+            release.assets.len(),
+            total_downloads
+        ))
+        .alignment(Alignment::Right)
+        .style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(right.x, right.y, right.width, 1),
     );
     let asset_indices = app.release_asset_indices();
+    let has_asset = !asset_indices.is_empty();
+    let mut button_right = right.x + right.width;
+    if own && has_asset {
+        let delete_label = icons::label(icons::TRASH, "删附件 D");
+        let delete_width = format::text_width(&delete_label) as u16 + 4;
+        if button_right >= right.x + delete_width + 2 {
+            button_right -= delete_width;
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(button_right, right.y + 2, delete_width, 1),
+                &delete_label,
+                Action::DeleteReleaseAsset,
+                false,
+            );
+            button_right = button_right.saturating_sub(3);
+        }
+    }
     let copy_label = icons::label(icons::COPY, "复制链接 y");
     let copy_width = format::text_width(&copy_label) as u16 + 4;
-    if !asset_indices.is_empty() && right.width > copy_width + 14 {
+    if has_asset && button_right >= right.x + copy_width {
+        button_right -= copy_width;
         draw_button(
             frame,
             app,
             theme,
             hits,
-            Rect::new(
-                right.x + right.width.saturating_sub(copy_width),
-                right.y,
-                copy_width,
-                1,
-            ),
+            Rect::new(button_right, right.y + 2, copy_width, 1),
             &copy_label,
             Action::CopyAssetUrl {
                 asset: app.release_asset_selected,
@@ -5509,7 +5603,11 @@ fn draw_release_page(
             theme,
             assets_rect,
             "没有附带文件喵~",
-            "这个发行版只有源码包喵~",
+            if own {
+                "按 e 编辑发行版，可以追加本地附件喵~"
+            } else {
+                "这个发行版只有源码包喵~"
+            },
         );
         return;
     }
@@ -5523,7 +5621,10 @@ fn draw_release_page(
         );
         return;
     }
-    let rows = assets_rect.height as usize;
+    if assets_rect.height < 2 {
+        return;
+    }
+    let rows = (assets_rect.height as usize / 2).max(1);
     let selected_pos = asset_indices
         .iter()
         .position(|index| *index == app.release_asset_selected)
@@ -5534,8 +5635,8 @@ fn draw_release_page(
     let end = (start + rows).min(asset_indices.len());
     for (offset, index) in asset_indices[start..end].iter().copied().enumerate() {
         let asset = &release.assets[index];
-        let y = assets_rect.y + offset as u16;
-        let rect = Rect::new(assets_rect.x, y, assets_rect.width, 1);
+        let y = assets_rect.y + offset as u16 * 2;
+        let rect = Rect::new(assets_rect.x, y, assets_rect.width, 2);
         let action = Action::DownloadAsset {
             release: app.release_selected,
             asset: index,
@@ -5552,9 +5653,9 @@ fn draw_release_page(
             },
         );
         if selected {
-            fill(frame, Rect::new(rect.x, rect.y, 1, 1), theme.color("blue"));
+            fill(frame, Rect::new(rect.x, rect.y, 1, 2), theme.color("blue"));
         }
-        let name_width = rect.width.saturating_sub(15) as usize;
+        let name_width = rect.width.saturating_sub(16) as usize;
         let clean_name = format::clean_text(&asset.name);
         let name = if selected {
             format::marquee(&clean_name, name_width, app.release_asset_scroll)
@@ -5572,22 +5673,37 @@ fn draw_release_page(
             Rect::new(rect.x + 2, y, rect.width.saturating_sub(2), 1),
         );
         frame.render_widget(
-            Paragraph::new(format::format_size(asset.size))
+            Paragraph::new(format!("{} 次", asset.download_count))
                 .alignment(Alignment::Right)
                 .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(rect.x, y, rect.width.saturating_sub(1), 1),
         );
+        let kind = release_asset_kind(asset);
+        frame.render_widget(
+            Paragraph::new(format!(
+                "{} {}  ·  {}",
+                icons::ARCHIVE,
+                kind,
+                format::format_size(asset.size)
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(rect.x + 2, y + 1, rect.width.saturating_sub(2), 1),
+        );
         register(hits, rect, action);
     }
-    let footer = if app.release_asset_filter.value.trim().is_empty() {
-        "Enter 或点文件下载 · 选中长名字会自动滚动喵~".to_string()
+    let mut footer = if app.release_asset_filter.value.trim().is_empty() {
+        String::from("Enter 或点文件下载")
     } else {
         format!(
-            "筛选后 {} / {} 个 · Enter 下载 · / 改搜索喵~",
+            "筛选后 {} / {} 个 · Enter 下载 · / 改搜索",
             asset_indices.len(),
             release.assets.len()
         )
     };
+    if own && app.release_asset_filter.value.trim().is_empty() {
+        footer.push_str(" · e 编辑 · D 删附件");
+    }
+    footer.push_str("喵~");
     frame.render_widget(
         Paragraph::new(format::truncate(&footer, right.width as usize))
             .style(Style::default().fg(theme.color("overlay0"))),
@@ -10571,6 +10687,45 @@ fn draw_settings_page(
             draw_download_dir_row(frame, app, theme, hits, row(0));
             draw_clone_dir_row(frame, app, theme, hits, row(1));
         }
+        5 => {
+            for (index, (label, enabled, field)) in [
+                (
+                    "新建默认草稿喵~",
+                    app.config.release_default_draft,
+                    ReleaseField::Draft,
+                ),
+                (
+                    "新建默认预发布喵~",
+                    app.config.release_default_prerelease,
+                    ReleaseField::Prerelease,
+                ),
+                (
+                    "默认自动生成说明喵~",
+                    app.config.release_default_generate_notes,
+                    ReleaseField::GenerateNotes,
+                ),
+                (
+                    "默认标记最新喵~",
+                    app.config.release_default_latest,
+                    ReleaseField::Latest,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                draw_toggle_row(
+                    frame,
+                    app,
+                    theme,
+                    hits,
+                    row(index as u16),
+                    index,
+                    label,
+                    enabled,
+                    Action::ToggleReleaseDefault(field),
+                );
+            }
+        }
         _ => {}
     }
 
@@ -11938,6 +12093,96 @@ fn draw_repo_edit_overlay(
     }
 }
 
+fn draw_delete_release_asset_overlay(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    let (rect, inner) = overlay_panel(
+        frame,
+        theme,
+        area,
+        66,
+        12,
+        &icons::label(icons::TRASH, "删除发行版附件喵~"),
+    );
+    app.layout.overlay = rect;
+    let Some(asset) = app.release_asset_delete.clone() else {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "没有选附件喵~",
+            "关掉小窗口再挑一个嘛喵~",
+        );
+        return;
+    };
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!("{} {}", icons::DOWNLOAD, asset.name),
+            inner.width as usize,
+        ))
+        .style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format!(
+            "{} · 被下载 {} 次喵~",
+            format::format_size(asset.size),
+            asset.download_count
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(inner.x, inner.y + 3, inner.width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new("会从 GitHub 发行版里删掉这个附件，不能撤销喵！")
+            .style(Style::default().fg(theme.color("peach"))),
+        Rect::new(inner.x, inner.y + 5, inner.width, 1),
+    );
+    if let Some(error) = app.release_asset_error.as_deref() {
+        frame.render_widget(
+            Paragraph::new(format::truncate(error, inner.width as usize))
+                .style(Style::default().fg(theme.color("red"))),
+            Rect::new(inner.x, inner.y + 6, inner.width, 1),
+        );
+    }
+    let bottom = inner.y + inner.height.saturating_sub(1);
+    let confirm = if app.release_asset_deleting {
+        format!("{} 正在删除喵~", app.spinner())
+    } else {
+        icons::label(icons::TRASH, "确认删除喵~")
+    };
+    let confirm_width = format::text_width(&confirm) as u16 + 4;
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(inner.x, bottom, confirm_width, 1),
+        &confirm,
+        Action::ConfirmDeleteReleaseAsset,
+        true,
+    );
+    let cancel = "取消喵~";
+    let cancel_width = format::text_width(cancel) as u16 + 4;
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(inner.x + confirm_width + 1, bottom, cancel_width, 1),
+        cancel,
+        Action::CloseOverlay,
+        false,
+    );
+}
+
 fn draw_publish_release_overlay(
     frame: &mut Frame,
     app: &mut App,
@@ -11948,21 +12193,30 @@ fn draw_publish_release_overlay(
     let Some(draft) = app.release_draft.clone() else {
         return;
     };
-    let (rect, inner) = overlay_panel(
-        frame,
-        theme,
-        area,
-        88,
-        26,
-        &icons::label(icons::TAG, "发布个人发行版喵~"),
+    let editing = draft.editing();
+    let panel_title = icons::label(
+        icons::TAG,
+        if editing {
+            "编辑发行版喵~"
+        } else {
+            "发布个人发行版喵~"
+        },
     );
+    let (rect, inner) = overlay_panel(frame, theme, area, 88, 26, &panel_title);
     app.layout.overlay = rect;
-    frame.render_widget(
-        Paragraph::new(format!(
+    let subtitle = if editing {
+        format!(
+            "{} · 改完 Ctrl+S 保存 · 新附件会追加 · Esc 关闭喵~",
+            draft.repo.display_full_name()
+        )
+    } else {
+        format!(
             "{} · 只对自己的仓库有效 · Tab 换栏 · Ctrl+S 发布 · Esc 关闭喵~",
             draft.repo.display_full_name()
-        ))
-        .style(Style::default().fg(theme.color("overlay0"))),
+        )
+    };
+    frame.render_widget(
+        Paragraph::new(subtitle).style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
 
@@ -11992,22 +12246,25 @@ fn draw_publish_release_overlay(
         title_rect,
         Action::FocusReleaseField(ReleaseField::Title),
     );
-    let target_rect = Rect::new(inner.x, inner.y + 5, inner.width, 1);
-    draw_overlay_input(
-        frame,
-        theme,
-        target_rect,
-        "目标喵~",
-        &draft.target,
-        draft.field == ReleaseField::Target,
-        "分支或提交，留空用默认分支喵~",
-    );
-    register(
-        hits,
-        target_rect,
-        Action::FocusReleaseField(ReleaseField::Target),
-    );
-    let assets_rect = Rect::new(inner.x, inner.y + 6, inner.width, 1);
+    if !editing {
+        let target_rect = Rect::new(inner.x, inner.y + 5, inner.width, 1);
+        draw_overlay_input(
+            frame,
+            theme,
+            target_rect,
+            "目标喵~",
+            &draft.target,
+            draft.field == ReleaseField::Target,
+            "分支或提交，留空用默认分支喵~",
+        );
+        register(
+            hits,
+            target_rect,
+            Action::FocusReleaseField(ReleaseField::Target),
+        );
+    }
+    let assets_y = if editing { 5 } else { 6 };
+    let assets_rect = Rect::new(inner.x, inner.y + assets_y, inner.width, 1);
     draw_overlay_input(
         frame,
         theme,
@@ -12015,7 +12272,11 @@ fn draw_publish_release_overlay(
         "附件喵~",
         &draft.assets,
         draft.field == ReleaseField::Assets,
-        "本地文件路径，逗号分隔喵~",
+        if editing {
+            "追加本地文件，逗号分隔喵~"
+        } else {
+            "本地文件路径，逗号分隔喵~"
+        },
     );
     register(
         hits,
@@ -12024,22 +12285,29 @@ fn draw_publish_release_overlay(
     );
 
     let mut x = inner.x;
-    for (field, label, enabled) in [
+    let mut chips = vec![
         (ReleaseField::Draft, "草稿", draft.draft),
         (ReleaseField::Prerelease, "预发布", draft.prerelease),
-        (
-            ReleaseField::GenerateNotes,
-            "自动说明",
-            draft.generate_notes,
-        ),
         (ReleaseField::Latest, "标记最新", draft.latest),
-    ] {
+    ];
+    if !editing {
+        chips.insert(
+            2,
+            (
+                ReleaseField::GenerateNotes,
+                "自动说明",
+                draft.generate_notes,
+            ),
+        );
+    }
+    let chips_y = if editing { 6 } else { 7 };
+    for (field, label, enabled) in chips {
         let text = format!("{} {label}", if enabled { "[x]" } else { "[ ]" });
         let width = (format::text_width(&text) as u16 + 3).min(inner.width);
         if x + width > inner.x + inner.width {
             break;
         }
-        let chip = Rect::new(x, inner.y + 7, width, 1);
+        let chip = Rect::new(x, inner.y + chips_y, width, 1);
         let hovered = app.hover.as_ref() == Some(&Action::ToggleReleaseField(field));
         fill(
             frame,
@@ -12066,7 +12334,7 @@ fn draw_publish_release_overlay(
 
     let buttons_y = inner.y + inner.height.saturating_sub(1);
     let error_y = buttons_y.saturating_sub(1);
-    let notes_y = inner.y + 8;
+    let notes_y = inner.y + if editing { 7 } else { 8 };
     let notes_outer = Rect::new(
         inner.x,
         notes_y,
@@ -12095,7 +12363,11 @@ fn draw_publish_release_overlay(
         };
         let visible: Vec<Line> = if draft.notes.is_empty() {
             vec![Line::from(Span::styled(
-                "发行说明喵~ 留空就自动生成，Enter 换行喵~",
+                if editing {
+                    "发行说明喵~ 支持 Markdown，Enter 换行喵~"
+                } else {
+                    "发行说明喵~ 留空就自动生成，Enter 换行喵~"
+                },
                 Style::default().fg(theme.color("overlay0")),
             ))]
         } else {
@@ -12134,7 +12406,8 @@ fn draw_publish_release_overlay(
         frame.render_widget(
             Paragraph::new(format::truncate(
                 &format!(
-                    "要发布 {} {} 吗？Enter 确认，Esc 取消喵~",
+                    "要{} {} {} 吗？Enter 确认，Esc 取消喵~",
+                    if editing { "保存" } else { "发布" },
                     draft.repo.display_full_name(),
                     draft.tag.value.trim()
                 ),
@@ -12157,24 +12430,37 @@ fn draw_publish_release_overlay(
         Action::CloseOverlay,
         false,
     );
-    let clear = icons::label(icons::TRASH, "清空喵~");
-    let clear_width = format::text_width(&clear) as u16 + 4;
-    draw_button(
-        frame,
-        app,
-        theme,
-        hits,
-        Rect::new(inner.x + cancel_width + 1, buttons_y, clear_width, 1),
-        &clear,
-        Action::ClearReleaseDraft,
-        false,
-    );
+    if !editing {
+        let clear = icons::label(icons::TRASH, "清空喵~");
+        let clear_width = format::text_width(&clear) as u16 + 4;
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(inner.x + cancel_width + 1, buttons_y, clear_width, 1),
+            &clear,
+            Action::ClearReleaseDraft,
+            false,
+        );
+    }
     let publish = if draft.publishing {
-        format!("{} 发布中...", app.spinner())
+        format!(
+            "{} {}中...",
+            app.spinner(),
+            if editing { "保存" } else { "发布" }
+        )
     } else if draft.confirming {
-        icons::label(icons::CHECK, "确认发布喵~")
+        icons::label(
+            icons::CHECK,
+            if editing {
+                "确认保存喵~"
+            } else {
+                "确认发布喵~"
+            },
+        )
     } else {
-        icons::label(icons::CHECK, "发布喵~")
+        icons::label(icons::CHECK, if editing { "保存喵~" } else { "发布喵~" })
     };
     let publish_width = format::text_width(&publish) as u16 + 4;
     draw_button(
@@ -12737,7 +13023,10 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
             "社交喵~",
             "账号或主页按 n 看粉丝、关注和组织，f 关注/取关喵~",
         ),
-        ("发行版喵~", "仓库页点发行版按钮进详情，再挑文件下载喵~"),
+        (
+            "发行版喵~",
+            "仓库页点发行版进详情；自己的仓库 n 新建、e 编辑、D 删附件，Enter 下载喵~",
+        ),
         (
             "标签喵~",
             "仓库页 v 看 tags：Enter 打开树，y 复制名，z/Z 下载源码包喵~",

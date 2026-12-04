@@ -220,6 +220,7 @@ pub enum Overlay {
     NewPull,
     MergePr,
     PublishRelease,
+    DeleteReleaseAsset,
     CommitFile,
     NotificationDetail,
     Topics,
@@ -336,12 +337,13 @@ pub enum TtlKind {
 }
 
 /// 设置页左边分类：名字 + 图标喵~
-pub const SETTINGS_CATEGORIES: [(&str, &str); 5] = [
+pub const SETTINGS_CATEGORIES: [(&str, &str); 6] = [
     ("外观喵~", icons::PALETTE),
     ("界面喵~", icons::COGS),
     ("缓存喵~", icons::DATABASE),
     ("网络喵~", icons::NETWORK),
     ("路径喵~", icons::FOLDER_OPEN),
+    ("发行版喵~", icons::TAG),
 ];
 
 pub fn settings_category_len(category: usize) -> usize {
@@ -351,6 +353,7 @@ pub fn settings_category_len(category: usize) -> usize {
         2 => 5,
         3 => 1,
         4 => 2,
+        5 => 4,
         _ => 1,
     }
 }
@@ -428,6 +431,7 @@ pub enum Action {
     SetSettingsRow(usize),
     SetSettingsCategory(usize),
     ToggleLanguageIcons,
+    ToggleReleaseDefault(ReleaseField),
     CommitLimit(i32),
     OpenLanguages,
     DownloadAsset { release: usize, asset: usize },
@@ -450,6 +454,9 @@ pub enum Action {
     EditRepoRow(usize),
     SaveRepoEdit,
     OpenPublishRelease,
+    EditRelease,
+    DeleteReleaseAsset,
+    ConfirmDeleteReleaseAsset,
     FocusReleaseField(ReleaseField),
     ToggleReleaseField(ReleaseField),
     SubmitRelease,
@@ -883,6 +890,22 @@ impl ReleaseField {
         }
     }
 
+    fn next_allowed(self, editing: bool) -> Self {
+        let mut next = self.next();
+        while editing && matches!(next, Self::Target | Self::GenerateNotes) {
+            next = next.next();
+        }
+        next
+    }
+
+    fn prev_allowed(self, editing: bool) -> Self {
+        let mut prev = self.prev();
+        while editing && matches!(prev, Self::Target | Self::GenerateNotes) {
+            prev = prev.prev();
+        }
+        prev
+    }
+
     fn text_input_mut(self, draft: &mut ReleaseDraft) -> Option<&mut TextInput> {
         match self {
             Self::Tag => Some(&mut draft.tag),
@@ -898,6 +921,7 @@ impl ReleaseField {
 #[derive(Clone)]
 pub struct ReleaseDraft {
     pub repo: Repo,
+    pub editing_id: Option<u64>,
     pub tag: TextInput,
     pub title: TextInput,
     pub target: TextInput,
@@ -914,24 +938,72 @@ pub struct ReleaseDraft {
 }
 
 impl ReleaseDraft {
+    #[cfg(test)]
     pub(crate) fn new(repo: Repo) -> Self {
-        let target = repo.default_branch.clone();
+        Self::with_flags(repo, None, false, false, true, false)
+    }
+
+    pub(crate) fn from_config(repo: Repo, config: &Config) -> Self {
+        Self::with_flags(
+            repo,
+            None,
+            config.release_default_draft,
+            config.release_default_prerelease,
+            config.release_default_generate_notes,
+            config.release_default_latest,
+        )
+    }
+
+    pub(crate) fn edit(repo: Repo, release: &Release, latest: bool) -> Self {
         Self {
             repo,
-            tag: TextInput::new(""),
-            title: TextInput::new(""),
-            target: TextInput::new(target),
+            editing_id: Some(release.id),
+            tag: TextInput::new(release.tag_name.clone()),
+            title: TextInput::new(release.name.clone().unwrap_or_default()),
+            target: TextInput::new(""),
             assets: TextInput::new(""),
-            notes: TextInput::new(""),
-            draft: false,
-            prerelease: false,
-            generate_notes: true,
-            latest: false,
+            notes: TextInput::new(release.body.clone().unwrap_or_default()),
+            draft: release.draft,
+            prerelease: release.prerelease,
+            generate_notes: false,
+            latest,
             field: ReleaseField::Tag,
             publishing: false,
             confirming: false,
             error: None,
         }
+    }
+
+    fn with_flags(
+        repo: Repo,
+        editing_id: Option<u64>,
+        draft: bool,
+        prerelease: bool,
+        generate_notes: bool,
+        latest: bool,
+    ) -> Self {
+        let target = repo.default_branch.clone();
+        Self {
+            repo,
+            editing_id,
+            tag: TextInput::new(""),
+            title: TextInput::new(""),
+            target: TextInput::new(target),
+            assets: TextInput::new(""),
+            notes: TextInput::new(""),
+            draft,
+            prerelease,
+            generate_notes,
+            latest,
+            field: ReleaseField::Tag,
+            publishing: false,
+            confirming: false,
+            error: None,
+        }
+    }
+
+    pub fn editing(&self) -> bool {
+        self.editing_id.is_some()
     }
 
     fn assets_list(&self) -> Vec<String> {
@@ -958,6 +1030,11 @@ impl ReleaseDraft {
         });
         let map = payload.as_object_mut().expect("release payload object");
         let title = self.title.value.trim();
+        if self.editing() {
+            map.insert("name".to_string(), title.into());
+            map.insert("body".to_string(), self.notes.value.trim().into());
+            return payload;
+        }
         if !title.is_empty() {
             map.insert("name".to_string(), title.into());
         }
@@ -1099,6 +1176,16 @@ enum Msg {
     ReleasePublished {
         repo: String,
         result: Result<(Release, usize, Option<String>), String>,
+    },
+    ReleaseUpdated {
+        repo: String,
+        result: Result<(Release, usize, Option<String>), String>,
+    },
+    ReleaseAssetDeleted {
+        repo: String,
+        asset_name: String,
+        asset_id: u64,
+        result: Result<(), String>,
     },
     ActionRuns {
         name: String,
@@ -1440,6 +1527,9 @@ pub struct App {
     pub release_filter_focus: bool,
     pub release_asset_filter: TextInput,
     pub release_asset_filter_focus: bool,
+    pub release_asset_delete: Option<ReleaseAsset>,
+    pub release_asset_deleting: bool,
+    pub release_asset_error: Option<String>,
     pub search_sort: SearchSort,
     pub repo_sort: RepoSort,
     pub star_sort: StarSort,
@@ -1798,6 +1888,9 @@ impl App {
             release_filter_focus: false,
             release_asset_filter: TextInput::new(""),
             release_asset_filter_focus: false,
+            release_asset_delete: None,
+            release_asset_deleting: false,
+            release_asset_error: None,
             search_sort: SearchSort::BestMatch,
             repo_sort: RepoSort::Updated,
             star_sort: StarSort::Starred,
@@ -2590,6 +2683,70 @@ impl App {
                         if let Some(draft) = self.release_draft.as_mut() {
                             draft.error = Some(error.clone());
                         }
+                        self.set_status(StatusKind::Error, &error);
+                    }
+                }
+            }
+            Msg::ReleaseUpdated { repo, result } => {
+                let repo_obj = self.release_draft.as_ref().map(|draft| draft.repo.clone());
+                if let Some(draft) = self.release_draft.as_mut() {
+                    draft.publishing = false;
+                }
+                match result {
+                    Ok((release, uploaded, asset_error)) => {
+                        self.release_draft = None;
+                        self.overlay = None;
+                        if let Some(repo_obj) = repo_obj.or_else(|| self.repo_by_name(&repo)) {
+                            self.fetch_releases(&repo_obj);
+                        }
+                        if let Some(error) = asset_error {
+                            self.set_status(StatusKind::Error, &format!("发行版改好啦，但{error}"));
+                        } else if uploaded == 0 {
+                            self.set_status(
+                                StatusKind::Ok,
+                                &format!("{} {} 改好啦喵~", repo, release.tag_name),
+                            );
+                        } else {
+                            self.set_status(
+                                StatusKind::Ok,
+                                &format!(
+                                    "{} {} 改好啦，又传了 {uploaded} 个附件喵~",
+                                    repo, release.tag_name
+                                ),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(draft) = self.release_draft.as_mut() {
+                            draft.error = Some(error.clone());
+                        }
+                        self.set_status(StatusKind::Error, &error);
+                    }
+                }
+            }
+            Msg::ReleaseAssetDeleted {
+                repo,
+                asset_name,
+                asset_id,
+                result,
+            } => {
+                self.release_asset_deleting = false;
+                match result {
+                    Ok(()) => {
+                        if let Some(release) = self.releases.get_mut(self.release_selected) {
+                            release.assets.retain(|asset| asset.id != asset_id);
+                        }
+                        self.clamp_release_asset_selection();
+                        self.overlay = None;
+                        self.release_asset_delete = None;
+                        self.release_asset_error = None;
+                        if let Some(repo_obj) = self.repo_by_name(&repo) {
+                            self.fetch_releases(&repo_obj);
+                        }
+                        self.set_status(StatusKind::Ok, &format!("附件 {asset_name} 删掉啦喵~"));
+                    }
+                    Err(error) => {
+                        self.release_asset_error = Some(error.clone());
                         self.set_status(StatusKind::Error, &error);
                     }
                 }
@@ -5243,8 +5400,87 @@ impl App {
             self.set_status(StatusKind::Error, "还没登录呢，发不了发行版喵~");
             return;
         }
-        self.release_draft = Some(ReleaseDraft::new(repo));
+        self.release_draft = Some(ReleaseDraft::from_config(repo, &self.config));
         self.overlay = Some(Overlay::PublishRelease);
+    }
+
+    pub fn open_edit_release(&mut self) {
+        let Some(repo) = self.effective_repo() else {
+            self.set_status(StatusKind::Info, "先挑一个仓库嘛，人家才知道改哪个喵~");
+            return;
+        };
+        if !self.is_own_repo(&repo) {
+            self.set_status(StatusKind::Info, "只能改自己仓库的发行版哦喵~");
+            return;
+        }
+        let Some(release) = self.selected_release() else {
+            self.set_status(StatusKind::Info, "先挑一个发行版嘛喵~");
+            return;
+        };
+        if release.id == 0 {
+            self.set_status(StatusKind::Error, "这个发行版没有 ID，改不了喵~");
+            return;
+        }
+        if !self.client.token_present() {
+            self.set_status(StatusKind::Error, "还没登录呢，改不了发行版喵~");
+            return;
+        }
+        let latest = self.release_selected == 0;
+        self.release_draft = Some(ReleaseDraft::edit(repo, &release, latest));
+        self.overlay = Some(Overlay::PublishRelease);
+    }
+
+    pub fn open_delete_release_asset(&mut self) {
+        let Some(repo) = self.effective_repo() else {
+            self.set_status(StatusKind::Info, "先挑一个仓库嘛喵~");
+            return;
+        };
+        if !self.is_own_repo(&repo) {
+            self.set_status(StatusKind::Info, "只能删自己仓库的附件哦喵~");
+            return;
+        }
+        let Some(asset) = self.selected_release_asset() else {
+            self.set_status(StatusKind::Info, "先挑一个附件嘛喵~");
+            return;
+        };
+        if asset.id == 0 {
+            self.set_status(StatusKind::Error, "这个附件没有 ID，删不了喵~");
+            return;
+        }
+        self.release_asset_delete = Some(asset);
+        self.release_asset_deleting = false;
+        self.release_asset_error = None;
+        self.overlay = Some(Overlay::DeleteReleaseAsset);
+    }
+
+    pub fn confirm_delete_release_asset(&mut self) {
+        if self.release_asset_deleting {
+            return;
+        }
+        let Some(asset) = self.release_asset_delete.clone() else {
+            return;
+        };
+        let Some(repo) = self.effective_repo() else {
+            return;
+        };
+        let repo_name = repo.display_full_name();
+        self.release_asset_deleting = true;
+        self.release_asset_error = None;
+        self.set_status(
+            StatusKind::Error,
+            &format!("正在删掉附件 {}，这个操作不能撤销喵~", asset.name),
+        );
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        std::thread::spawn(move || {
+            let result = client.delete_release_asset(&repo_name, asset.id);
+            let _ = tx.send(Msg::ReleaseAssetDeleted {
+                repo: repo_name,
+                asset_name: asset.name,
+                asset_id: asset.id,
+                result,
+            });
+        });
     }
 
     fn toggle_release_field(&mut self, field: ReleaseField) {
@@ -5287,11 +5523,11 @@ impl App {
                 return;
             }
             KeyCode::Tab => {
-                draft.field = draft.field.next();
+                draft.field = draft.field.next_allowed(draft.editing());
                 return;
             }
             KeyCode::BackTab => {
-                draft.field = draft.field.prev();
+                draft.field = draft.field.prev_allowed(draft.editing());
                 return;
             }
             _ => {}
@@ -5308,7 +5544,7 @@ impl App {
             }
             _ => {
                 if key.code == KeyCode::Enter && field != ReleaseField::Notes {
-                    draft.field = field.next();
+                    draft.field = field.next_allowed(draft.editing());
                     return;
                 }
                 let Some(input) = field.text_input_mut(draft) else {
@@ -5347,7 +5583,7 @@ impl App {
             draft.error = Some("标签里不能有空格喵~".to_string());
             return;
         }
-        if draft.notes.value.trim().is_empty() && !draft.generate_notes {
+        if !draft.editing() && draft.notes.value.trim().is_empty() && !draft.generate_notes {
             draft.field = ReleaseField::GenerateNotes;
             draft.error = Some("说明空着时要打开「自动生成说明」喵~".to_string());
             return;
@@ -5362,9 +5598,10 @@ impl App {
         draft.error = None;
         draft.confirming = true;
         let repo = draft.repo.display_full_name();
+        let action = if draft.editing() { "保存" } else { "发布" };
         self.set_status(
             StatusKind::Info,
-            &format!("要发布 {repo} {tag} 吗？Enter 确认，Esc 取消喵~"),
+            &format!("要{action} {repo} {tag} 吗？Enter 确认，Esc 取消喵~"),
         );
     }
 
@@ -5379,6 +5616,7 @@ impl App {
         let tag = draft.tag.value.trim().to_string();
         let payload = draft.payload();
         let assets = draft.assets_list();
+        let editing_id = draft.editing_id;
         if let Some(current) = self.release_draft.as_mut() {
             current.publishing = true;
             current.confirming = false;
@@ -5386,37 +5624,56 @@ impl App {
         }
         self.set_status(
             StatusKind::Info,
-            &format!("正在给 {repo} 发布 {tag} 喵~..."),
+            &format!(
+                "正在给 {repo} {} {tag} 喵~...",
+                if editing_id.is_some() {
+                    "保存"
+                } else {
+                    "发布"
+                }
+            ),
         );
         let tx = self.tx.clone();
         let client = self.client.clone();
         std::thread::spawn(move || {
-            let result = match client.create_release(&repo, &payload) {
-                Ok(release) => {
-                    let mut uploaded = 0;
-                    let mut asset_error = None;
-                    for asset in &assets {
-                        match client.upload_release_asset(
-                            &repo,
-                            release.id,
-                            std::path::Path::new(asset),
-                        ) {
-                            Ok(()) => uploaded += 1,
-                            Err(error) => {
-                                asset_error = Some(format!("附件 {asset} 没传上：{error}"));
-                                break;
-                            }
+            let created = editing_id.is_none();
+            let result = match editing_id {
+                Some(id) => client.update_release(&repo, id, &payload),
+                None => client.create_release(&repo, &payload),
+            };
+            let result = result.map(|release| {
+                let mut uploaded = 0;
+                let mut asset_error = None;
+                for asset in &assets {
+                    match client.upload_release_asset(
+                        &repo,
+                        release.id,
+                        std::path::Path::new(asset),
+                    ) {
+                        Ok(()) => uploaded += 1,
+                        Err(error) => {
+                            asset_error = Some(format!("附件 {asset} 没传上：{error}"));
+                            break;
                         }
                     }
-                    Ok((release, uploaded, asset_error))
                 }
-                Err(error) => Err(error),
-            };
-            let _ = tx.send(Msg::ReleasePublished { repo, result });
+                (release, uploaded, asset_error)
+            });
+            let _ = tx.send(if created {
+                Msg::ReleasePublished { repo, result }
+            } else {
+                Msg::ReleaseUpdated { repo, result }
+            });
         });
     }
 
     fn clear_release_draft(&mut self) {
+        let defaults = (
+            self.config.release_default_draft,
+            self.config.release_default_prerelease,
+            self.config.release_default_generate_notes,
+            self.config.release_default_latest,
+        );
         let Some(draft) = self.release_draft.as_mut() else {
             return;
         };
@@ -5429,10 +5686,10 @@ impl App {
         draft.assets = TextInput::new("");
         draft.notes = TextInput::new("");
         draft.target = TextInput::new(target);
-        draft.draft = false;
-        draft.prerelease = false;
-        draft.generate_notes = true;
-        draft.latest = false;
+        draft.draft = defaults.0;
+        draft.prerelease = defaults.1;
+        draft.generate_notes = defaults.2;
+        draft.latest = defaults.3;
         draft.field = ReleaseField::Tag;
         draft.confirming = false;
         draft.error = None;
@@ -10906,6 +11163,20 @@ impl App {
             }
             return;
         }
+        if self.overlay == Some(Overlay::DeleteReleaseAsset) {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    if !self.release_asset_deleting {
+                        self.overlay = None;
+                        self.release_asset_delete = None;
+                        self.release_asset_error = None;
+                    }
+                }
+                KeyCode::Enter => self.confirm_delete_release_asset(),
+                _ => {}
+            }
+            return;
+        }
         if self.overlay == Some(Overlay::Languages) {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => self.close_language_overlay(),
@@ -11566,6 +11837,14 @@ impl App {
                     self.open_publish_release();
                     return;
                 }
+                KeyCode::Char('e') if self.page == Page::ReleaseDetail => {
+                    self.open_edit_release();
+                    return;
+                }
+                KeyCode::Char('D') if self.page == Page::ReleaseDetail => {
+                    self.open_delete_release_asset();
+                    return;
+                }
                 KeyCode::Char('y') if self.page == Page::ReleaseDetail => {
                     self.copy_selected_asset_url();
                     return;
@@ -12037,6 +12316,10 @@ impl App {
             (2, 0) => self.adjust_ttl(TtlKind::Repositories, direction),
             (2, 1) => self.adjust_ttl(TtlKind::Detail, direction),
             (2, 2) => self.adjust_ttl(TtlKind::Search, direction),
+            (5, 0) => self.toggle_release_default(ReleaseField::Draft),
+            (5, 1) => self.toggle_release_default(ReleaseField::Prerelease),
+            (5, 2) => self.toggle_release_default(ReleaseField::GenerateNotes),
+            (5, 3) => self.toggle_release_default(ReleaseField::Latest),
             _ => {}
         }
     }
@@ -12058,6 +12341,10 @@ impl App {
             (3, 0) => self.start_proxy_edit(),
             (4, 0) => self.start_download_dir_edit(),
             (4, 1) => self.start_clone_dir_edit(),
+            (5, 0) => self.toggle_release_default(ReleaseField::Draft),
+            (5, 1) => self.toggle_release_default(ReleaseField::Prerelease),
+            (5, 2) => self.toggle_release_default(ReleaseField::GenerateNotes),
+            (5, 3) => self.toggle_release_default(ReleaseField::Latest),
             _ => {}
         }
     }
@@ -12303,6 +12590,46 @@ impl App {
         );
     }
 
+    pub fn toggle_release_default(&mut self, field: ReleaseField) {
+        let row = match field {
+            ReleaseField::Draft => 0,
+            ReleaseField::Prerelease => 1,
+            ReleaseField::GenerateNotes => 2,
+            ReleaseField::Latest => 3,
+            _ => return,
+        };
+        self.settings_category = 5;
+        self.settings_row = row;
+        let (enabled, label) = match field {
+            ReleaseField::Draft => {
+                self.config.release_default_draft = !self.config.release_default_draft;
+                (self.config.release_default_draft, "默认草稿")
+            }
+            ReleaseField::Prerelease => {
+                self.config.release_default_prerelease = !self.config.release_default_prerelease;
+                (self.config.release_default_prerelease, "默认预发布")
+            }
+            ReleaseField::GenerateNotes => {
+                self.config.release_default_generate_notes =
+                    !self.config.release_default_generate_notes;
+                (self.config.release_default_generate_notes, "默认自动说明")
+            }
+            ReleaseField::Latest => {
+                self.config.release_default_latest = !self.config.release_default_latest;
+                (self.config.release_default_latest, "默认标记最新")
+            }
+            _ => return,
+        };
+        self.config_dirty = true;
+        self.set_status(
+            StatusKind::Info,
+            &format!(
+                "{label}{}啦，下次打开发布表单就按这个来喵~",
+                if enabled { "打开" } else { "关掉" }
+            ),
+        );
+    }
+
     fn commit_proxy_edit(&mut self) {
         let value = self
             .proxy_input
@@ -12398,6 +12725,26 @@ impl App {
     }
 
     pub fn handle_paste(&mut self, text: &str) {
+        if self.overlay == Some(Overlay::PublishRelease) {
+            if let Some(draft) = self.release_draft.as_mut()
+                && !draft.publishing
+            {
+                let field = draft.field;
+                let multiline = field == ReleaseField::Notes;
+                if let Some(input) = field.text_input_mut(draft) {
+                    for ch in text.chars() {
+                        if ch == '\r'
+                            || (ch == '\n' && !multiline)
+                            || (ch.is_control() && ch != '\n')
+                        {
+                            continue;
+                        }
+                        input.insert(ch);
+                    }
+                }
+            }
+            return;
+        }
         if self.overlay == Some(Overlay::EditRepo) {
             if let Some(edit) = self.repo_edit.as_mut()
                 && edit.editing
@@ -12735,7 +13082,9 @@ impl App {
                 self.close_language_overlay();
                 self.repo_edit = None;
                 self.release_draft = None;
-                self.fork_repo = None;
+                self.release_asset_delete = None;
+                self.release_asset_deleting = false;
+                self.release_asset_error = None;
                 self.delete_repo = None;
                 self.clone_target = None;
                 self.local_clone_delete = None;
@@ -12760,6 +13109,10 @@ impl App {
             }
             Action::SaveRepoEdit => self.save_repo_edit(),
             Action::OpenPublishRelease => self.open_publish_release(),
+            Action::EditRelease => self.open_edit_release(),
+            Action::DeleteReleaseAsset => self.open_delete_release_asset(),
+            Action::ConfirmDeleteReleaseAsset => self.confirm_delete_release_asset(),
+            Action::ToggleReleaseDefault(field) => self.toggle_release_default(field),
             Action::FocusReleaseField(field) => {
                 if let Some(draft) = self.release_draft.as_mut() {
                     draft.field = field;
