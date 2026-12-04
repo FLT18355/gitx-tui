@@ -523,7 +523,9 @@ fn hints_for(app: &App) -> &'static str {
         Page::Starred => {
             "j/k 挑    [ ] 翻页    Enter 打开    / 筛选    f 收藏    o 主页    r 刷新喵~"
         }
-        Page::Search => "回车搜索  / 结果筛选  l 语言  j/k 挑  [ ] 翻页  Enter 打开喵~",
+        Page::Search => {
+            "回车搜索  / 结果筛选  l 语言  j/k 挑  [ ] 翻页  Enter 打开  x 清历史  Esc 回起始页喵~"
+        }
         Page::Trending => "j/k 挑  [ ] 翻页  p 换时段  / 筛选  l 语言  Enter 打开  r 刷新喵~",
         Page::Account => "r 刷新账号和额度    Enter 打开主页    Esc 回仓库喵~",
         Page::Profile => {
@@ -1181,21 +1183,24 @@ fn draw_search_page(
     let depth_y = sort_y + 1;
     let gh_label = icons::label(icons::EXTERNAL, "GitHub 搜喵~");
     let gh_width = format::text_width(&gh_label) as u16 + 4;
-    let show_gh = query.is_some() && inner.width > gh_width + 28;
+    let reset_label = icons::label(icons::BACK, "回到起始页喵~");
+    let reset_width = format::text_width(&reset_label) as u16 + 4;
+    let show_reset = app.search_submitted.is_some() && inner.width > reset_width + 24;
+    let show_gh = query.is_some()
+        && inner.width > gh_width + 28 + if show_reset { reset_width + 1 } else { 0 };
     let mut depth = app.search_depth_label();
     if app.list_filter_active() {
         depth.push_str(&format!(" · 筛出 {} 个", app.visible_indices().len()));
     }
-    let depth_width = if show_gh {
-        inner.width.saturating_sub(gh_width + 1)
-    } else {
-        inner.width
-    };
+    let reserve =
+        if show_gh { gh_width + 1 } else { 0 } + if show_reset { reset_width + 1 } else { 0 };
+    let depth_width = inner.width.saturating_sub(reserve).max(8);
     frame.render_widget(
         Paragraph::new(format::truncate(&depth, depth_width as usize))
             .style(Style::default().fg(theme.color("subtext0"))),
         Rect::new(inner.x, depth_y, depth_width, 1),
     );
+    let mut right_x = inner.x + inner.width;
     if let Some(mut query) = query
         && show_gh
     {
@@ -1211,19 +1216,29 @@ fn draw_search_page(
             SearchSort::Updated => url.push_str("&s=updated&o=desc"),
             SearchSort::BestMatch => {}
         }
+        right_x -= gh_width;
         draw_button(
             frame,
             app,
             theme,
             hits,
-            Rect::new(
-                inner.x + inner.width.saturating_sub(gh_width),
-                depth_y,
-                gh_width,
-                1,
-            ),
+            Rect::new(right_x, depth_y, gh_width, 1),
             &gh_label,
             Action::OpenExternal(url),
+            false,
+        );
+        right_x = right_x.saturating_sub(1);
+    }
+    if show_reset {
+        right_x -= reset_width;
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(right_x, depth_y, reset_width, 1),
+            &reset_label,
+            Action::ResetSearch,
             false,
         );
     }
@@ -3434,14 +3449,39 @@ fn draw_search_history(
         );
         y += 2;
         if !app.config.search_history.is_empty() {
+            let clear_label = icons::label(icons::TRASH, "清空历史喵~");
+            let clear_width = format::text_width(&clear_label) as u16 + 4;
+            let show_clear = area.width > clear_width + 22;
+            let header_width = if show_clear {
+                area.width.saturating_sub(clear_width + 3)
+            } else {
+                area.width.saturating_sub(2)
+            };
             frame.render_widget(
                 Paragraph::new(icons::label(icons::CLOCK, "最近找过喵~")).style(
                     Style::default()
                         .fg(theme.color("subtext0"))
                         .add_modifier(Modifier::BOLD),
                 ),
-                Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1),
+                Rect::new(area.x + 1, y, header_width, 1),
             );
+            if show_clear {
+                draw_button(
+                    frame,
+                    app,
+                    theme,
+                    hits,
+                    Rect::new(
+                        area.x + area.width.saturating_sub(clear_width + 1),
+                        y,
+                        clear_width,
+                        1,
+                    ),
+                    &clear_label,
+                    Action::ClearSearchHistory,
+                    false,
+                );
+            }
             y += 1;
             let history = app.config.search_history.clone();
             for query in history {
@@ -3480,7 +3520,7 @@ fn draw_search_history(
         if tip_y > y + 1 {
             frame.render_widget(
                 Paragraph::new(format::truncate(
-                    "Enter 搜索 · / 结果内筛选 · l 换语言 · Ctrl+U 清空输入喵~",
+                    "Enter 搜索 · / 结果内筛选 · l 换语言 · Ctrl+U 清空输入 · x 清空历史喵~",
                     area.width.saturating_sub(2) as usize,
                 ))
                 .style(Style::default().fg(theme.color("overlay0"))),

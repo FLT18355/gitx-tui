@@ -371,6 +371,8 @@ pub enum Action {
     ReleaseAssetFilterFocus,
     SearchHistory(String),
     SubmitSearch,
+    ClearSearchHistory,
+    ResetSearch,
     OpenPage,
     Back,
     Refresh,
@@ -7795,6 +7797,32 @@ impl App {
         self.perform_search(false);
     }
 
+    pub fn clear_search_history(&mut self) {
+        if self.config.search_history.is_empty() {
+            self.set_status(StatusKind::Info, "搜索历史本来就空空的喵~");
+            return;
+        }
+        self.config.search_history.clear();
+        let _ = self.config.save(&self.paths);
+        self.set_status(StatusKind::Ok, "搜索历史清空啦喵~");
+    }
+
+    pub fn reset_search(&mut self) {
+        if self.search_submitted.is_none() {
+            return;
+        }
+        self.search_submitted = None;
+        self.search_results.clear();
+        self.search_total = None;
+        self.search_filter = TextInput::new("");
+        self.language_filter = None;
+        self.search_loading = false;
+        self.search_selected = 0;
+        self.list_offset = 0;
+        self.search_focus = true;
+        self.set_status(StatusKind::Info, "回到搜索起始页啦喵~");
+    }
+
     pub fn set_repo_sort(&mut self, sort: RepoSort) {
         self.blur_list_filter();
         self.repo_sort = sort;
@@ -11598,6 +11626,11 @@ impl App {
                 | Page::Compare
                 | Page::Files
                 | Page::Network => self.go_back(),
+                Page::Search => {
+                    if self.search_submitted.is_some() {
+                        self.reset_search();
+                    }
+                }
                 Page::Settings
                 | Page::Account
                 | Page::Notifications
@@ -11629,6 +11662,9 @@ impl App {
                 self.open_workflow_runner()
             }
             KeyCode::Char('c') => self.open_cache_manager(),
+            KeyCode::Char('x') if self.page == Page::Search && self.search_submitted.is_none() => {
+                self.clear_search_history()
+            }
             KeyCode::Char('y') => self.copy_clone(),
             KeyCode::Char('f') if self.page == Page::Profile => self.toggle_profile_follow(),
             KeyCode::Char('f') => self.toggle_current_star(),
@@ -12527,6 +12563,8 @@ impl App {
             Action::ReleaseAssetFilterFocus => self.focus_release_asset_filter(),
             Action::SearchHistory(query) => self.select_search_history(query),
             Action::SubmitSearch => self.submit_search(),
+            Action::ClearSearchHistory => self.clear_search_history(),
+            Action::ResetSearch => self.reset_search(),
             Action::OpenPage => self.open_repo_page(),
             Action::Back => self.go_back(),
             Action::Refresh => self.refresh_current(),
