@@ -18,46 +18,17 @@ pub enum ConfigAction {
 }
 
 pub enum Command {
-    Github {
-        theme: Option<String>,
-    },
-    Md {
-        path: PathBuf,
-        theme: Option<String>,
-    },
-    Settings {
-        theme: Option<String>,
-    },
-    Status {
-        path: PathBuf,
-    },
-    Log {
-        path: PathBuf,
-        limit: usize,
-    },
-    Tags {
-        path: PathBuf,
-    },
-    Push {
-        path: PathBuf,
-    },
-    Config {
-        action: ConfigAction,
-    },
-    Commits {
-        repo: String,
-        limit: usize,
-    },
-    Branches {
-        repo: String,
-    },
-    Switch {
-        branch: String,
-        path: PathBuf,
-    },
-    Cache {
-        action: CacheAction,
-    },
+    Github { theme: Option<String> },
+    Settings { theme: Option<String> },
+    Status { path: PathBuf },
+    Log { path: PathBuf, limit: usize },
+    Tags { path: PathBuf },
+    Push { path: PathBuf },
+    Config { action: ConfigAction },
+    Commits { repo: String, limit: usize },
+    Branches { repo: String },
+    Switch { branch: String, path: PathBuf },
+    Cache { action: CacheAction },
     Doctor,
     Help,
     Version,
@@ -105,15 +76,6 @@ where
     match positional.as_slice() {
         [] => Ok(Command::Github { theme }),
         [one] if one == "settings" => Ok(Command::Settings { theme }),
-        [one] if one == "md" => Ok(Command::Md {
-            path: path("."),
-            theme,
-        }),
-        [one, two] if one == "md" => Ok(Command::Md {
-            path: path(two),
-            theme,
-        }),
-        [one, ..] if one == "md" => Err("md 后面最多带一个目录或文件喵~".to_string()),
         [one, ..] if one == "settings" => Err("settings 后面不用带参数喵~".to_string()),
         [one] if one == "status" => Ok(Command::Status { path: path(".") }),
         [one, two] if one == "status" => Ok(Command::Status { path: path(two) }),
@@ -215,7 +177,6 @@ pub fn print_help() {
 用法：\n\
   gxt [--theme <主题>]             打开 GitHub 工作台喵~\n\
   gxt settings [--theme <主题>]    打开全局设置 TUI喵~\n\
-  gxt md [目录或文件]              打开 Markdown 预览器喵~\n\
   gxt status [路径]                打印本地仓库状态喵~\n\
   gxt log [路径] [-n <条数>]       打印最近提交喵~\n\
   gxt tags [路径]                  打印标签喵~\n\
@@ -264,15 +225,6 @@ mod tests {
         ));
         assert!(parse(args(&["/tmp/demo", "--theme=mocha"])).is_err());
         assert!(matches!(parse(args(&["--help"])).unwrap(), Command::Help));
-        assert!(matches!(
-            parse(args(&["md"])).unwrap(),
-            Command::Md { path, theme: None } if path == std::path::Path::new(".")
-        ));
-        assert!(matches!(
-            parse(args(&["md", "docs", "--theme", "latte"])).unwrap(),
-            Command::Md { path, theme: Some(theme) }
-                if path == std::path::Path::new("docs") && theme == "latte"
-        ));
     }
 
     #[test]

@@ -8658,7 +8658,7 @@ fn draw_file_tree_panel(
     frame.render_widget(block.clone(), area);
     let inner = block.inner(area);
     let fullscreen_label = icons::label(icons::EXPAND, "全屏");
-    let fullscreen_width = format::text_width(&fullscreen_label) as u16 + 2;
+    let fullscreen_width = format::text_width(&fullscreen_label) as u16 + 4;
     if inner.height > 0 && inner.width > fullscreen_width + 2 {
         let rect = Rect::new(
             inner.x + inner.width.saturating_sub(fullscreen_width + 1),
@@ -8666,7 +8666,7 @@ fn draw_file_tree_panel(
             fullscreen_width,
             1,
         );
-        draw_plain_button(
+        draw_button(
             frame,
             app,
             theme,
@@ -8674,6 +8674,7 @@ fn draw_file_tree_panel(
             rect,
             &fullscreen_label,
             Action::ToggleTreeFullscreen,
+            false,
         );
     }
     let body = Rect::new(
@@ -8931,7 +8932,7 @@ fn draw_tree_fullscreen(
     let hx = header.x + 2;
     let hw = header.width.saturating_sub(4);
     let exit_label = icons::label(icons::BACK, "退出全屏");
-    let exit_width = format::text_width(&exit_label) as u16 + 2;
+    let exit_width = format::text_width(&exit_label) as u16 + 4;
     let refresh_label = icons::label(icons::REFRESH, "刷新");
     let refresh_width = format::text_width(&refresh_label) as u16 + 2;
     let exit_x = header.x + header.width.saturating_sub(exit_width + 2);
@@ -8962,7 +8963,7 @@ fn draw_tree_fullscreen(
         );
     }
     if show_exit {
-        draw_plain_button(
+        draw_button(
             frame,
             app,
             theme,
@@ -8970,6 +8971,7 @@ fn draw_tree_fullscreen(
             Rect::new(exit_x, header.y + 1, exit_width, 1),
             &exit_label,
             Action::ToggleTreeFullscreen,
+            true,
         );
     }
     if show_refresh {

@@ -1,7 +1,6 @@
 mod api;
 mod app;
 mod cache;
-mod chrome;
 mod cli;
 mod commands;
 mod config;
@@ -10,8 +9,6 @@ mod icons;
 mod local;
 mod local_git;
 mod local_ops;
-mod md_app;
-mod md_ui;
 mod model;
 mod theme;
 mod ui;
@@ -60,9 +57,7 @@ fn main() -> Result<()> {
         }
         Command::Cache { action } => return finish(commands::cache(action)),
         Command::Doctor => return finish(commands::doctor()),
-        command @ (Command::Github { .. } | Command::Md { .. } | Command::Settings { .. }) => {
-            command
-        }
+        command @ (Command::Github { .. } | Command::Settings { .. }) => command,
     };
 
     let paths = Paths::discover();
@@ -70,20 +65,16 @@ fn main() -> Result<()> {
     let _ = execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste);
     install_panic_hook();
 
-    let mut exit_dir = None;
-    let result = match command {
+    let (result, exit_dir) = match command {
         Command::Github { theme } => {
             let mut app = App::new(paths, theme);
             let result = run(&mut terminal, &mut app);
-            exit_dir = app.exit_dir.take();
-            result
+            (result, app.exit_dir.take())
         }
-        Command::Md { path, theme } => md_app::run(&mut terminal, &path, theme),
         Command::Settings { theme } => {
             let mut app = App::settings(paths, theme);
             let result = run(&mut terminal, &mut app);
-            exit_dir = app.exit_dir.take();
-            result
+            (result, app.exit_dir.take())
         }
         _ => unreachable!(),
     };

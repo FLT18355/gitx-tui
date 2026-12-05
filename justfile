@@ -18,10 +18,6 @@ release:
 run *args:
     cargo run -- {{args}}
 
-# 打开 Markdown 预览器
-md *args:
-    cargo run -- md {{args}}
-
 # 打开设置 TUI
 settings:
     cargo run -- settings
