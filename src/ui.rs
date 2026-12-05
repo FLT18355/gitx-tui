@@ -8649,87 +8649,42 @@ fn draw_file_tree_panel(
     fill(frame, area, theme.color("mantle"));
     register(hits, area, Action::FocusRepoPane(RepoPane::Tree));
     let focused = app.repo_pane == RepoPane::Tree;
-    let current_dir = app.tree_dir.as_str();
-    let counts = app
-        .tree
-        .as_ref()
-        .map(|tree| {
-            let entries = tree_children(tree, current_dir);
-            let directories = entries.iter().filter(|entry| entry.kind == "tree").count();
-            let files = entries.iter().filter(|entry| entry.kind == "blob").count();
-            format!("{directories} 目录 · {files} 文件")
-        })
-        .unwrap_or_default();
-    let dir_label = if current_dir.is_empty() {
-        "根目录".to_string()
-    } else {
-        format::truncate(current_dir, 24)
-    };
-    let branch = app.branch_for(repo);
     let loading_dir = app
         .tree_loading
         .as_ref()
         .filter(|(name, dir)| name == &repo.display_full_name() && dir == &app.tree_dir)
         .map(|(_, dir)| dir.clone());
-    let mut note = format!(
-        "{} {}  ·  {dir_label}",
-        icons::BRANCH,
-        format::truncate(&branch, 18)
-    );
-    if loading_dir.is_some() {
-        note.push_str(&format!("  ·  {} 读取中", app.spinner()));
-    } else if !counts.is_empty() {
-        note.push_str(&format!("  ·  {counts}"));
-    }
-    let fullscreen_label = icons::label(icons::EXPAND, "全屏");
-    let fullscreen_width = format::text_width(&fullscreen_label) as u16 + 4;
-    let title_width =
-        format::text_width(&format!(" {} {} ", icons::FOLDER_OPEN, "文件树喵~")) as u16;
-    let show_fullscreen = area.width > title_width + fullscreen_width + 10;
-    let note_width = if show_fullscreen {
-        area.width
-            .saturating_sub(title_width + fullscreen_width + 5) as usize
-    } else {
-        area.width.saturating_sub(title_width + 3) as usize
-    };
-    let note = format::truncate(&note, note_width);
-    let block = repo_panel(
-        theme,
-        area,
-        focused,
-        icons::FOLDER_OPEN,
-        "文件树喵~",
-        if show_fullscreen { "" } else { &note },
-    );
+    let block = repo_panel(theme, area, focused, icons::FOLDER_OPEN, "文件树喵~", "");
     frame.render_widget(block.clone(), area);
-    if show_fullscreen {
-        let button_x = area.x + area.width.saturating_sub(fullscreen_width + 2);
-        let note_rect = Rect::new(
-            area.x + title_width + 1,
-            area.y,
-            button_x.saturating_sub(area.x + title_width + 2),
+    let inner = block.inner(area);
+    let fullscreen_label = icons::label(icons::EXPAND, "全屏");
+    let fullscreen_width = format::text_width(&fullscreen_label) as u16 + 2;
+    if inner.height > 0 && inner.width > fullscreen_width + 2 {
+        let rect = Rect::new(
+            inner.x + inner.width.saturating_sub(fullscreen_width + 1),
+            inner.y,
+            fullscreen_width,
             1,
         );
-        if note_rect.width > 2 && !note.is_empty() {
-            frame.render_widget(
-                Paragraph::new(note)
-                    .alignment(Alignment::Right)
-                    .style(Style::default().fg(theme.color("overlay0"))),
-                note_rect,
-            );
-        }
-        draw_button(
+        draw_plain_button(
             frame,
             app,
             theme,
             hits,
-            Rect::new(button_x, area.y, fullscreen_width, 1),
+            rect,
             &fullscreen_label,
             Action::ToggleTreeFullscreen,
-            false,
         );
     }
-    let body = block.inner(area);
+    let body = Rect::new(
+        inner.x,
+        inner.y + 1,
+        inner.width,
+        inner.height.saturating_sub(1),
+    );
+    if body.height == 0 {
+        return;
+    }
     if !app.config.show_file_tree {
         draw_center_message(
             frame,
@@ -8897,6 +8852,35 @@ fn draw_file_tree_panel(
     );
 }
 
+fn draw_plain_button(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    hits: &mut Vec<HitBox>,
+    rect: Rect,
+    label: &str,
+    action: Action,
+) {
+    let hovered = app.hover.as_ref() == Some(&action);
+    frame.render_widget(
+        Paragraph::new(format!(" {label} ")).style(
+            Style::default()
+                .fg(if hovered {
+                    theme.color("blue")
+                } else {
+                    theme.color("subtext1")
+                })
+                .add_modifier(if hovered {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ),
+        rect,
+    );
+    register(hits, rect, action);
+}
+
 fn draw_tree_fullscreen(
     frame: &mut Frame,
     app: &mut App,
@@ -8947,9 +8931,9 @@ fn draw_tree_fullscreen(
     let hx = header.x + 2;
     let hw = header.width.saturating_sub(4);
     let exit_label = icons::label(icons::BACK, "退出全屏");
-    let exit_width = format::text_width(&exit_label) as u16 + 4;
+    let exit_width = format::text_width(&exit_label) as u16 + 2;
     let refresh_label = icons::label(icons::REFRESH, "刷新");
-    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_width = format::text_width(&refresh_label) as u16 + 2;
     let exit_x = header.x + header.width.saturating_sub(exit_width + 2);
     let refresh_x = exit_x.saturating_sub(refresh_width + 1);
     let show_refresh = refresh_x > hx + 24;
@@ -8978,7 +8962,7 @@ fn draw_tree_fullscreen(
         );
     }
     if show_exit {
-        draw_button(
+        draw_plain_button(
             frame,
             app,
             theme,
@@ -8986,11 +8970,10 @@ fn draw_tree_fullscreen(
             Rect::new(exit_x, header.y + 1, exit_width, 1),
             &exit_label,
             Action::ToggleTreeFullscreen,
-            false,
         );
     }
     if show_refresh {
-        draw_button(
+        draw_plain_button(
             frame,
             app,
             theme,
@@ -8998,7 +8981,6 @@ fn draw_tree_fullscreen(
             Rect::new(refresh_x, header.y + 1, refresh_width, 1),
             &refresh_label,
             Action::Refresh,
-            false,
         );
     }
     let dir_label = if current_dir.is_empty() {
@@ -9030,7 +9012,7 @@ fn draw_tree_fullscreen(
         hits,
     );
 
-    // 目录列表卡片：每项两行，和发行版附件一样的底色和竖条喵~
+    // 目录列表卡片：每项两行，底色沿用面板背景，悬停才提亮喵~
     let list_rect = Rect::new(
         area.x,
         header.y + header.height + 1,
@@ -9146,9 +9128,9 @@ fn draw_tree_fullscreen(
             frame,
             rect,
             if hovered {
-                theme.color("surface1")
-            } else {
                 theme.color("surface0")
+            } else {
+                theme.color("mantle")
             },
         );
         if hovered {
