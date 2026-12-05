@@ -547,7 +547,9 @@ fn hints_for(app: &App) -> &'static str {
             "j/k 挑运行  Enter 浏览器  R 重跑  X 取消  x 运行工作流  PgUp/PgDn 滚任务  r 刷新喵~"
         }
         Page::Issues => "j/k 挑  / 筛选  Enter 打开  n 新建  v 类型  s 状态  r 刷新  Esc 返回喵~",
-        Page::Commits => "j/k 挑提交  / 筛选  Enter/o 浏览器  b 切分支  r 刷新  Esc 返回喵~",
+        Page::Commits => {
+            "j/k 挑提交  / 筛选  y 复制哈希  Enter/o 浏览器  b 切分支  r 刷新  Esc 返回喵~"
+        }
         Page::ReleaseDetail => {
             "j/k 挑文件  Enter 下载  y 复制链接  e 编辑  D 删附件  o GitHub  PgUp/PgDn 说明喵~"
         }
@@ -1434,17 +1436,6 @@ fn draw_account_page(
         Rect::new(inner.x, inner.y + 2, inner.width, 1),
     );
 
-    draw_filter_line(
-        frame,
-        theme,
-        Rect::new(inner.x, inner.y + 2, inner.width, 1),
-        hits,
-        &app.commit_filter,
-        app.commit_filter_focus,
-        app.hover.as_ref() == Some(&Action::FocusCommitFilter),
-        Action::FocusCommitFilter,
-        "按 / 搜提交信息、作者或哈希喵~",
-    );
     let content = Rect::new(
         inner.x,
         inner.y + 3,
@@ -6654,7 +6645,7 @@ fn draw_commits_page(
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.height < 8 {
+    if inner.height < 9 {
         draw_center_message(
             frame,
             theme,
@@ -6704,17 +6695,28 @@ fn draw_commits_page(
     );
     frame.render_widget(
         Paragraph::new(format!(
-            "{} 个提交 · b 换分支 · 点右侧文件看 diff · Enter 去 GitHub 看详情喵~",
+            "{} 个提交 · / 筛选 · b 换分支 · y 复制哈希 · Enter 开 GitHub 喵~",
             app.commits.len()
         ))
         .style(Style::default().fg(theme.color("subtext0"))),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
+    draw_filter_line(
+        frame,
+        theme,
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        hits,
+        &app.commit_filter,
+        app.commit_filter_focus,
+        app.hover.as_ref() == Some(&Action::FocusCommitFilter),
+        Action::FocusCommitFilter,
+        "按 / 搜提交信息、作者或哈希喵~",
+    );
     let content = Rect::new(
         inner.x,
-        inner.y + 3,
+        inner.y + 4,
         inner.width,
-        inner.height.saturating_sub(3),
+        inner.height.saturating_sub(4),
     );
     let detail_width = if content.width >= 94 {
         (content.width * 2 / 5).max(32)
@@ -6742,13 +6744,31 @@ fn draw_commit_list(
         return;
     }
     fill(frame, area, theme.color("mantle"));
+    let indices = app.commit_indices();
+    let count = if app.commit_filter.value.trim().is_empty() {
+        format!("{} 个提交喵~", indices.len())
+    } else {
+        format!("{}/{} 个喵~", indices.len(), app.commits.len())
+    };
+    let count_width = format::text_width(&count) as u16;
+    frame.render_widget(
+        Paragraph::new(count)
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(area.x, area.y, area.width.saturating_sub(2), 1),
+    );
     frame.render_widget(
         Paragraph::new(icons::label(icons::COMMIT, "提交列表喵~")).style(
             Style::default()
                 .fg(theme.color("text"))
                 .add_modifier(Modifier::BOLD),
         ),
-        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
+        Rect::new(
+            area.x + 1,
+            area.y,
+            area.width.saturating_sub(count_width + 4),
+            1,
+        ),
     );
     fill(
         frame,
@@ -6761,7 +6781,6 @@ fn draw_commit_list(
         area.width.saturating_sub(2),
         area.height.saturating_sub(2),
     );
-    let indices = app.commit_indices();
     if indices.is_empty() {
         let (title, detail) = if app.commits_loading.is_some() {
             ("人家正在翻提交记录喵~...", "网络慢一点就再等一会儿哦喵~")
@@ -6787,6 +6806,11 @@ fn draw_commit_list(
         let rect = Rect::new(body.x, y, body.width, 2);
         if position == selected {
             fill(frame, rect, theme.color("surface0"));
+            fill(
+                frame,
+                Rect::new(rect.x, rect.y, 1, rect.height),
+                theme.color("peach"),
+            );
         }
         frame.render_widget(
             Paragraph::new(Line::from(vec![
@@ -6813,7 +6837,7 @@ fn draw_commit_list(
             } else {
                 commit.author_name()
             },
-            format::relative_time(&commit.date())
+            format::relative_time(commit.date())
         );
         frame.render_widget(
             Paragraph::new(format::truncate(&meta, body.width as usize))
@@ -6866,17 +6890,34 @@ fn draw_commit_detail(
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     let mut y = inner.y + 1;
-    frame.render_widget(
-        Paragraph::new(format!(
-            "{} · {}",
+    let mut meta = vec![
+        Span::styled(
             if commit.author_name().is_empty() {
-                "未知"
+                "未知".to_string()
             } else {
-                commit.author_name()
+                commit.author_name().to_string()
             },
-            format::relative_time(&commit.date())
-        ))
-        .style(Style::default().fg(theme.color("subtext0"))),
+            Style::default().fg(theme.color("subtext0")),
+        ),
+        Span::styled(" · ", Style::default().fg(theme.color("surface2"))),
+        Span::styled(
+            format::relative_time(commit.date()),
+            Style::default().fg(theme.color("subtext0")),
+        ),
+    ];
+    if let Some(parent) = commit.parents.first() {
+        let parent_text = if commit.parents.len() > 1 {
+            format!("  ·  合并提交 · {} 个父提交", commit.parents.len())
+        } else {
+            format!("  ·  父提交 {}", parent.sha.get(..7).unwrap_or(&parent.sha))
+        };
+        meta.push(Span::styled(
+            parent_text,
+            Style::default().fg(theme.color("overlay0")),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(meta)),
         Rect::new(inner.x, y, inner.width, 1),
     );
     y += 2;
@@ -7186,7 +7227,7 @@ fn draw_branches_overlay(
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    let width = area.width.saturating_sub(12).min(58);
+    let width = area.width.saturating_sub(12).min(64);
     let height = area.height.saturating_sub(8).clamp(10, 24);
     let rect = Rect::new(
         area.x + (area.width.saturating_sub(width)) / 2,
@@ -7227,55 +7268,68 @@ fn draw_branches_overlay(
         Action::CloseOverlay,
         false,
     );
-    let current = app
-        .page_repo
-        .as_ref()
-        .map(|repo| app.branch_for(repo))
-        .unwrap_or_default();
-    frame.render_widget(
-        Paragraph::new(format!(
-            "{} 个分支 · 当前 {}喵~",
+    let current = app.context_branch();
+    let indices = app.branch_indices();
+    let filtering = !app.branch_filter.value.trim().is_empty();
+    let current_label = if current.trim().is_empty() {
+        "还没定位".to_string()
+    } else {
+        format::truncate(&current, 24)
+    };
+    let summary = if filtering {
+        format!(
+            "{}/{} 个匹配 · 当前 {}喵~",
+            indices.len(),
             app.branches.len(),
-            format::truncate(&current, 24)
-        ))
-        .style(Style::default().fg(theme.color("overlay0"))),
+            current_label
+        )
+    } else {
+        format!("{} 个分支 · 当前 {}喵~", app.branches.len(), current_label)
+    };
+    frame.render_widget(
+        Paragraph::new(summary).style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    draw_filter_line(
+        frame,
+        theme,
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        hits,
+        &app.branch_filter,
+        app.branch_filter_focus,
+        app.hover.as_ref() == Some(&Action::FocusBranchFilter),
+        Action::FocusBranchFilter,
+        "按 / 搜分支名，Enter 离开搜索框喵~",
     );
     let list = Rect::new(
         inner.x,
-        inner.y + 3,
+        inner.y + 4,
         inner.width,
-        inner.height.saturating_sub(4),
+        inner.height.saturating_sub(5),
     );
     app.branch_viewport = list.height as usize;
-    let max_offset = app
-        .branches
-        .len()
-        .saturating_sub(app.branch_viewport.max(1));
+    let max_offset = indices.len().saturating_sub(app.branch_viewport.max(1));
     app.branch_offset = app.branch_offset.min(max_offset);
-    if app.branches.is_empty() {
-        draw_center_message(
-            frame,
-            theme,
-            list,
-            "分支还没到喵~",
-            if app.branches_loading.is_some() {
-                "人家正在取分支列表喵~..."
-            } else {
-                "按 r 再刷新一下嘛喵~"
-            },
-        );
+    if indices.is_empty() {
+        let (title, detail) = if app.branches_loading.is_some() {
+            ("分支还没到喵~", "人家正在取分支列表喵~...")
+        } else if filtering {
+            ("没有匹配的分支喵~", "换个关键词，或者按 Esc 退出搜索喵~")
+        } else {
+            ("分支还没到喵~", "按 r 再刷新一下嘛喵~")
+        };
+        draw_center_message(frame, theme, list, title, detail);
     }
-    for (row, branch) in app
-        .branches
+    for (row, index) in indices
         .iter()
         .skip(app.branch_offset)
         .take(app.branch_viewport)
         .enumerate()
     {
-        let index = app.branch_offset + row;
+        let position = app.branch_offset + row;
+        let branch = &app.branches[*index];
         let item = Rect::new(list.x, list.y + row as u16, list.width, 1);
-        let selected = index == app.branch_selected;
+        let selected = position == app.branch_selected;
         let active = branch.name == current;
         if selected || active {
             fill(
@@ -7287,25 +7341,45 @@ fn draw_branches_overlay(
                     theme.color("surface0")
                 },
             );
+            fill(
+                frame,
+                Rect::new(item.x, item.y, 1, 1),
+                theme.color(if active { "green" } else { "blue" }),
+            );
         }
-        if active {
-            fill(frame, Rect::new(item.x, item.y, 1, 1), theme.color("green"));
+        let prefix_style = Style::default().fg(if active || selected {
+            theme.color("overlay1")
+        } else {
+            theme.color("overlay0")
+        });
+        let tail_style = if active {
+            Style::default()
+                .fg(theme.color("green"))
+                .add_modifier(Modifier::BOLD)
+        } else if selected {
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.color("subtext1"))
+        };
+        let shown = format::truncate(&branch.name, item.width.saturating_sub(12) as usize);
+        let mut line = vec![Span::styled(
+            format!("{} ", if active { icons::CHECK } else { icons::BRANCH }),
+            Style::default().fg(if active {
+                theme.color("green")
+            } else {
+                theme.color("blue")
+            }),
+        )];
+        if let Some((prefix, tail)) = shown.rsplit_once('/') {
+            line.push(Span::styled(format!("{prefix}/"), prefix_style));
+            line.push(Span::styled(tail.to_string(), tail_style));
+        } else {
+            line.push(Span::styled(shown, tail_style));
         }
         frame.render_widget(
-            Paragraph::new(format!(
-                "{} {}",
-                if active { icons::CHECK } else { icons::BRANCH },
-                format::truncate(&branch.name, item.width.saturating_sub(12) as usize)
-            ))
-            .style(if active {
-                Style::default()
-                    .fg(theme.color("green"))
-                    .add_modifier(Modifier::BOLD)
-            } else if selected {
-                Style::default().fg(theme.color("text"))
-            } else {
-                Style::default().fg(theme.color("subtext1"))
-            }),
+            Paragraph::new(Line::from(line)),
             Rect::new(item.x + 1, item.y, item.width.saturating_sub(10), 1),
         );
         frame.render_widget(
@@ -7317,7 +7391,7 @@ fn draw_branches_overlay(
         register(hits, item, Action::SelectBranch(branch.name.clone()));
     }
     frame.render_widget(
-        Paragraph::new("j/k 挑选   Enter 切换   r 刷新   Esc 关掉喵~")
+        Paragraph::new("j/k 挑选   Enter 切换   / 搜索   y 复制   r 刷新   Esc 关掉喵~")
             .alignment(Alignment::Center)
             .style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(
@@ -13128,11 +13202,11 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         ),
         (
             "提交喵~",
-            "仓库页按 C 看提交和改动文件，j/k 挑，Enter 去 GitHub，b 换分支喵~",
+            "仓库页按 C 看提交和改动文件，j/k 挑，/ 筛选，y 复制哈希，Enter 去 GitHub，b 换分支喵~",
         ),
         (
             "分支喵~",
-            "仓库页或提交页按 b 选分支，树和 README 会跟着换喵~",
+            "仓库页或提交页按 b 选分支，/ 搜分支名，y 复制分支名，树和 README 会跟着换喵~",
         ),
         ("账号喵~", "4 看账号信息，还能查 GitHub API 额度喵~"),
         (
@@ -16575,7 +16649,7 @@ fn draw_compare_detail(
                     .add_modifier(Modifier::BOLD),
             )));
             lines.push(Line::from(Span::styled(
-                format::relative_time(&commit.date()),
+                format::relative_time(commit.date()),
                 Style::default().fg(theme.color("overlay0")),
             )));
             lines.push(Line::from(""));

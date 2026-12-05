@@ -467,6 +467,7 @@ pub enum Action {
     OpenActions,
     OpenBranches,
     SelectBranch(String),
+    FocusBranchFilter,
     OpenCommits,
     SelectActionRun(usize),
     OpenCacheManager,
@@ -1626,6 +1627,8 @@ pub struct App {
     pub branch_selected: usize,
     pub branch_offset: usize,
     pub branch_viewport: usize,
+    pub branch_filter: TextInput,
+    pub branch_filter_focus: bool,
 
     pub commits: Vec<Commit>,
     pub commits_loading: Option<(String, String)>,
@@ -1984,6 +1987,8 @@ impl App {
             branch_selected: 0,
             branch_offset: 0,
             branch_viewport: 12,
+            branch_filter: TextInput::new(""),
+            branch_filter_focus: false,
             commits: Vec::new(),
             commits_loading: None,
             commits_fetched_at: None,
@@ -6985,6 +6990,19 @@ impl App {
         }
     }
 
+    /// 分支弹窗里的“当前分支”：比较页取正在挑的一边，其他页面取上下文仓库喵~
+    pub fn context_branch(&self) -> String {
+        if let Some(side) = self.branch_pick_side {
+            return match side {
+                CompareSide::Base => self.compare_base.clone(),
+                CompareSide::Head => self.compare_head.clone(),
+            };
+        }
+        self.context_repo()
+            .map(|repo| self.branch_for(&repo))
+            .unwrap_or_default()
+    }
+
     fn load_tree_cache(&mut self, repo: &Repo) {
         let name = repo.display_full_name();
         let branch = self.branch_for(repo);
@@ -7106,22 +7124,63 @@ impl App {
             return;
         };
         let current = self.branch_for(&repo);
+        self.branch_filter = TextInput::new("");
+        self.branch_filter_focus = false;
         if self.branches_fetched_at.is_none() {
             self.load_branches_cache(&repo);
         }
-        self.branch_selected = self
-            .branches
-            .iter()
-            .position(|branch| branch.name == current)
-            .unwrap_or(0);
-        let viewport = self.branch_viewport.max(1);
-        self.branch_offset = self.branch_selected.saturating_sub(viewport - 1);
+        self.locate_branch(&current);
         self.overlay = Some(Overlay::Branches);
         self.fetch_branches(false);
     }
 
+    /// 把选中项挪到 `name` 所在的位置，找不到就回到第一行喵~
+    fn locate_branch(&mut self, name: &str) {
+        let indices = self.branch_indices();
+        let position = indices
+            .iter()
+            .position(|index| self.branches[*index].name == name)
+            .unwrap_or(0);
+        self.branch_selected = position;
+        let viewport = self.branch_viewport.max(1);
+        self.branch_offset = position.saturating_sub(viewport - 1);
+    }
+
+    /// 分支弹窗里过滤后的真实下标喵~
+    pub fn branch_indices(&self) -> Vec<usize> {
+        let query = self.branch_filter.value.trim().to_lowercase();
+        self.branches
+            .iter()
+            .enumerate()
+            .filter(|(_, branch)| query.is_empty() || branch.name.to_lowercase().contains(&query))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    pub fn selected_branch(&self) -> Option<Branch> {
+        self.branch_indices()
+            .get(self.branch_selected)
+            .and_then(|index| self.branches.get(*index))
+            .cloned()
+    }
+
+    pub fn copy_branch_name(&mut self) {
+        let Some(branch) = self.selected_branch() else {
+            self.set_status(StatusKind::Info, "筛选后没有可复制的分支喵~");
+            return;
+        };
+        self.copy_text(&branch.name, "分支名喵~");
+    }
+
+    pub fn close_branches_overlay(&mut self) {
+        self.overlay = None;
+        self.branch_pick_side = None;
+        self.branch_filter = TextInput::new("");
+        self.branch_filter_focus = false;
+    }
+
     pub fn move_branch_selection(&mut self, delta: i32) {
-        let len = self.branches.len();
+        let len = self.branch_indices().len();
         if len == 0 {
             return;
         }
@@ -7142,7 +7201,7 @@ impl App {
         if branch.is_empty() {
             return;
         }
-        self.overlay = None;
+        self.close_branches_overlay();
         if branch == self.branch_for(&repo) {
             return;
         }
@@ -7174,6 +7233,14 @@ impl App {
         if matches!(self.page, Page::Commits) {
             self.fetch_commits(true);
         }
+    }
+
+    pub fn copy_commit_sha(&mut self) {
+        let Some(commit) = self.selected_commit() else {
+            self.set_status(StatusKind::Info, "先挑一个提交嘛喵~");
+            return;
+        };
+        self.copy_text(&commit.sha, "提交哈希喵~");
     }
 
     pub fn open_commits(&mut self) {
@@ -7250,11 +7317,14 @@ impl App {
     }
 
     fn clamp_branch_selection(&mut self) {
-        if self.branches.is_empty() {
+        let len = self.branch_indices().len();
+        if len == 0 {
             self.branch_selected = 0;
             self.branch_offset = 0;
         } else {
-            self.branch_selected = self.branch_selected.min(self.branches.len() - 1);
+            self.branch_selected = self.branch_selected.min(len - 1);
+            let viewport = self.branch_viewport.max(1);
+            self.branch_offset = self.branch_offset.min(len.saturating_sub(viewport));
         }
     }
 
@@ -9564,7 +9634,7 @@ impl App {
             return;
         }
         if self.overlay == Some(Overlay::Branches) {
-            let len = self.branches.len();
+            let len = self.branch_indices().len();
             let viewport = self.branch_viewport.max(1);
             let max = len.saturating_sub(viewport);
             let next = self.branch_offset as i32 + delta;
@@ -10076,6 +10146,8 @@ impl App {
             return;
         };
         self.compare_focus = side;
+        self.branch_filter = TextInput::new("");
+        self.branch_filter_focus = false;
         if self.branches.is_empty() {
             self.load_branches_cache(&repo);
         }
@@ -10083,14 +10155,7 @@ impl App {
             CompareSide::Base => self.compare_base.clone(),
             CompareSide::Head => self.compare_head.clone(),
         };
-        self.branch_selected = self
-            .branches
-            .iter()
-            .position(|branch| branch.name == current)
-            .unwrap_or(0);
-        self.branch_offset = self
-            .branch_selected
-            .saturating_sub(self.branch_viewport.max(1) - 1);
+        self.locate_branch(&current);
         self.branch_pick_side = Some(side);
         self.overlay = Some(Overlay::Branches);
         self.fetch_branches(false);
@@ -10100,8 +10165,7 @@ impl App {
         if branch.is_empty() {
             return;
         }
-        self.overlay = None;
-        self.branch_pick_side = None;
+        self.close_branches_overlay();
         match side {
             CompareSide::Base => self.compare_base = branch,
             CompareSide::Head => self.compare_head = branch,
@@ -11295,11 +11359,35 @@ impl App {
             return;
         }
         if self.overlay == Some(Overlay::Branches) {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    self.overlay = None;
-                    self.branch_pick_side = None;
+            if self.branch_filter_focus {
+                match key.code {
+                    KeyCode::Enter | KeyCode::Esc => self.branch_filter_focus = false,
+                    KeyCode::Backspace => {
+                        self.branch_filter.backspace();
+                        self.branch_selected = 0;
+                        self.branch_offset = 0;
+                    }
+                    KeyCode::Delete => {
+                        self.branch_filter.delete();
+                        self.branch_selected = 0;
+                        self.branch_offset = 0;
+                    }
+                    KeyCode::Left => self.branch_filter.left(),
+                    KeyCode::Right => self.branch_filter.right(),
+                    KeyCode::Home => self.branch_filter.home(),
+                    KeyCode::End => self.branch_filter.end(),
+                    KeyCode::Char(ch) if !ch.is_control() => {
+                        self.branch_filter.insert(ch);
+                        self.branch_selected = 0;
+                        self.branch_offset = 0;
+                    }
+                    _ => {}
                 }
+                self.clamp_branch_selection();
+                return;
+            }
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.close_branches_overlay(),
                 KeyCode::Up | KeyCode::Char('k') => self.move_branch_selection(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.move_branch_selection(1),
                 KeyCode::Char('g') | KeyCode::Home => {
@@ -11307,15 +11395,17 @@ impl App {
                     self.branch_offset = 0;
                 }
                 KeyCode::Char('G') | KeyCode::End => {
-                    let len = self.branches.len();
+                    let len = self.branch_indices().len();
                     if len > 0 {
                         self.branch_selected = len - 1;
                         let viewport = self.branch_viewport.max(1);
                         self.branch_offset = len.saturating_sub(viewport);
                     }
                 }
+                KeyCode::Char('/') => self.branch_filter_focus = true,
+                KeyCode::Char('y') => self.copy_branch_name(),
                 KeyCode::Enter => {
-                    if let Some(branch) = self.branches.get(self.branch_selected).cloned() {
+                    if let Some(branch) = self.selected_branch() {
                         if let Some(side) = self.branch_pick_side {
                             self.set_compare_branch(side, branch.name);
                         } else {
@@ -11945,6 +12035,10 @@ impl App {
                 }
                 KeyCode::Char('y') if self.page == Page::ReleaseDetail => {
                     self.copy_selected_asset_url();
+                    return;
+                }
+                KeyCode::Char('y') if self.page == Page::Commits => {
+                    self.copy_commit_sha();
                     return;
                 }
                 _ => {}
@@ -12962,7 +13056,7 @@ impl App {
                         .layout
                         .contains(self.layout.overlay, mouse.column, mouse.row)
                     {
-                        self.overlay = None;
+                        self.close_branches_overlay();
                     }
                     return;
                 }
@@ -13188,6 +13282,11 @@ impl App {
                 self.local_clone_delete = None;
                 self.local_clone_error = None;
                 self.cancel_run = None;
+                if self.overlay == Some(Overlay::Branches) {
+                    self.close_branches_overlay();
+                } else {
+                    self.overlay = None;
+                }
             }
             Action::PrevListPage => self.prev_list_page(),
             Action::NextListPage => self.next_list_page(),
@@ -13239,6 +13338,10 @@ impl App {
             Action::OpenActions => self.open_actions(),
             Action::OpenBranches => self.open_branches(),
             Action::SelectBranch(branch) => self.select_branch(branch),
+            Action::FocusBranchFilter => {
+                self.branch_filter_focus = true;
+                self.list_filter_focus = false;
+            }
             Action::OpenCommits => self.open_commits(),
             Action::SelectActionRun(index) => self.select_action_run(index),
             Action::OpenIssues => self.open_issues(IssueKind::Issues),

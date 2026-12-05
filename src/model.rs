@@ -632,6 +632,14 @@ pub struct CommitInfo {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CommitParent {
+    #[serde(default)]
+    pub sha: String,
+    #[serde(default)]
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Commit {
     #[serde(default)]
     pub sha: String,
@@ -641,6 +649,8 @@ pub struct Commit {
     pub commit: CommitInfo,
     #[serde(default)]
     pub author: Option<Owner>,
+    #[serde(default)]
+    pub parents: Vec<CommitParent>,
 }
 
 impl Commit {
