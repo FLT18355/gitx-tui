@@ -8642,6 +8642,10 @@ fn draw_file_tree_panel(
     if area.width < 8 || area.height < 3 {
         return;
     }
+    if app.tree_fullscreen {
+        draw_tree_fullscreen(frame, app, theme, repo, area, hits);
+        return;
+    }
     fill(frame, area, theme.color("mantle"));
     register(hits, area, Action::FocusRepoPane(RepoPane::Tree));
     let focused = app.repo_pane == RepoPane::Tree;
@@ -8677,11 +8681,54 @@ fn draw_file_tree_panel(
     } else if !counts.is_empty() {
         note.push_str(&format!("  ·  {counts}"));
     }
-    if app.tree_fullscreen {
-        note.push_str("  ·  全屏 · F 退出");
-    }
-    let block = repo_panel(theme, area, focused, icons::FOLDER_OPEN, "文件树喵~", &note);
+    let fullscreen_label = icons::label(icons::EXPAND, "全屏");
+    let fullscreen_width = format::text_width(&fullscreen_label) as u16 + 4;
+    let title_width =
+        format::text_width(&format!(" {} {} ", icons::FOLDER_OPEN, "文件树喵~")) as u16;
+    let show_fullscreen = area.width > title_width + fullscreen_width + 10;
+    let note_width = if show_fullscreen {
+        area.width
+            .saturating_sub(title_width + fullscreen_width + 5) as usize
+    } else {
+        area.width.saturating_sub(title_width + 3) as usize
+    };
+    let note = format::truncate(&note, note_width);
+    let block = repo_panel(
+        theme,
+        area,
+        focused,
+        icons::FOLDER_OPEN,
+        "文件树喵~",
+        if show_fullscreen { "" } else { &note },
+    );
     frame.render_widget(block.clone(), area);
+    if show_fullscreen {
+        let button_x = area.x + area.width.saturating_sub(fullscreen_width + 2);
+        let note_rect = Rect::new(
+            area.x + title_width + 1,
+            area.y,
+            button_x.saturating_sub(area.x + title_width + 2),
+            1,
+        );
+        if note_rect.width > 2 && !note.is_empty() {
+            frame.render_widget(
+                Paragraph::new(note)
+                    .alignment(Alignment::Right)
+                    .style(Style::default().fg(theme.color("overlay0"))),
+                note_rect,
+            );
+        }
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(button_x, area.y, fullscreen_width, 1),
+            &fullscreen_label,
+            Action::ToggleTreeFullscreen,
+            false,
+        );
+    }
     let body = block.inner(area);
     if !app.config.show_file_tree {
         draw_center_message(
@@ -8848,6 +8895,437 @@ fn draw_file_tree_panel(
         hits,
         app.hover.as_ref(),
     );
+}
+
+fn draw_tree_fullscreen(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    repo: &Repo,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    fill(frame, area, theme.color("base"));
+    register(hits, area, Action::FocusRepoPane(RepoPane::Tree));
+    if area.width < 30 || area.height < 12 {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            "这里有点挤喵~",
+            "把终端拉大一点，全屏文件树才摆得开喵~",
+        );
+        return;
+    }
+    let branch = app.branch_for(repo);
+    let current_dir = app.tree_dir.clone();
+    let loading = app
+        .tree_loading
+        .as_ref()
+        .is_some_and(|(name, dir)| name == &repo.display_full_name() && dir == &current_dir);
+    let counts = app
+        .tree
+        .as_ref()
+        .map(|tree| {
+            let entries = tree_children(tree, &current_dir);
+            let directories = entries.iter().filter(|entry| entry.kind == "tree").count();
+            let files = entries.iter().filter(|entry| entry.kind == "blob").count();
+            (directories, files)
+        })
+        .unwrap_or((0, 0));
+
+    // 顶部信息卡：仓库、分支、路径和操作按钮喵~
+    let header = Rect::new(area.x, area.y, area.width, 5);
+    fill(frame, header, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("surface1"))),
+        header,
+    );
+    let hx = header.x + 2;
+    let hw = header.width.saturating_sub(4);
+    let exit_label = icons::label(icons::BACK, "退出全屏");
+    let exit_width = format::text_width(&exit_label) as u16 + 4;
+    let refresh_label = icons::label(icons::REFRESH, "刷新");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let exit_x = header.x + header.width.saturating_sub(exit_width + 2);
+    let refresh_x = exit_x.saturating_sub(refresh_width + 1);
+    let show_refresh = refresh_x > hx + 24;
+    let show_exit = exit_x > hx + 12;
+    let title_right = if show_refresh {
+        refresh_x
+    } else if show_exit {
+        exit_x
+    } else {
+        hx + hw
+    };
+    let title_width = title_right.saturating_sub(hx + 1);
+    if title_width > 8 {
+        let title = format!(
+            "{} 文件树  ·  {}",
+            icons::FOLDER_OPEN,
+            repo.display_full_name()
+        );
+        frame.render_widget(
+            Paragraph::new(format::truncate(&title, title_width as usize)).style(
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Rect::new(hx, header.y + 1, title_width, 1),
+        );
+    }
+    if show_exit {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(exit_x, header.y + 1, exit_width, 1),
+            &exit_label,
+            Action::ToggleTreeFullscreen,
+            false,
+        );
+    }
+    if show_refresh {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(refresh_x, header.y + 1, refresh_width, 1),
+            &refresh_label,
+            Action::Refresh,
+            false,
+        );
+    }
+    let dir_label = if current_dir.is_empty() {
+        "根目录".to_string()
+    } else {
+        format::truncate(&current_dir, 40)
+    };
+    let mut meta = format!(
+        "{} {}  ·  {dir_label}",
+        icons::BRANCH,
+        format::truncate(&branch, 24)
+    );
+    if loading {
+        meta.push_str(&format!("  ·  {} 读取中", app.spinner()));
+    } else {
+        meta.push_str(&format!("  ·  {} 目录 · {} 文件", counts.0, counts.1));
+    }
+    frame.render_widget(
+        Paragraph::new(format::truncate(&meta, hw as usize))
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hx, header.y + 2, hw, 1),
+    );
+    draw_tree_breadcrumbs(
+        frame,
+        app,
+        theme,
+        repo,
+        Rect::new(hx, header.y + 3, hw, 1),
+        hits,
+    );
+
+    // 目录列表卡片：每项两行，和发行版附件一样的底色和竖条喵~
+    let list_rect = Rect::new(
+        area.x,
+        header.y + header.height + 1,
+        area.width,
+        area.height.saturating_sub(header.height + 1),
+    );
+    fill(frame, list_rect, theme.color("mantle"));
+    let list_note = if loading {
+        format!("{} 读取中", app.spinner())
+    } else {
+        format!("{} 项", counts.0 + counts.1)
+    };
+    let block = repo_panel(
+        theme,
+        list_rect,
+        true,
+        icons::FOLDER_OPEN,
+        "目录内容",
+        &list_note,
+    );
+    frame.render_widget(block.clone(), list_rect);
+    let body = block.inner(list_rect);
+    if body.height < 3 || body.width < 12 {
+        return;
+    }
+    if loading && app.tree.is_none() {
+        let label = if current_dir.is_empty() {
+            "根目录".to_string()
+        } else {
+            format!("{}/", format::truncate(&current_dir, 32))
+        };
+        draw_center_message(
+            frame,
+            theme,
+            body,
+            &format!("{} 正在翻 {label} 喵~", app.spinner()),
+            "只取当前目录，翻进子目录时再加载，不会一次拉全仓库喵~",
+        );
+        return;
+    }
+    let Some(tree) = app.tree.as_ref() else {
+        draw_center_message(
+            frame,
+            theme,
+            body,
+            "文件树还没到喵~",
+            "按 r 刷新一下，或者稍后再看看嘛喵~",
+        );
+        return;
+    };
+    let footer = Rect::new(body.x, body.y + body.height - 1, body.width, 1);
+    let rows_area = Rect::new(body.x, body.y, body.width, body.height - 1);
+    let entries = tree_children(tree, &current_dir);
+    let mut rows: Vec<TreeRow> = Vec::new();
+    if !current_dir.is_empty() {
+        let parent = current_dir
+            .rsplit_once('/')
+            .map(|(parent, _)| parent.to_string())
+            .unwrap_or_default();
+        rows.push(TreeRow {
+            name: ".. 返回上一级".to_string(),
+            path: parent,
+            directory: true,
+            size: None,
+            parent: true,
+        });
+    }
+    for entry in entries {
+        let name = entry
+            .path
+            .rsplit_once('/')
+            .map(|(_, name)| name)
+            .unwrap_or(&entry.path)
+            .to_string();
+        rows.push(TreeRow {
+            name,
+            path: entry.path.clone(),
+            directory: entry.kind == "tree",
+            size: entry.size,
+            parent: false,
+        });
+    }
+    if rows.is_empty() {
+        draw_center_message(
+            frame,
+            theme,
+            body,
+            "仓库里空空的喵~",
+            "这个分支下面还没有文件呢喵~",
+        );
+        return;
+    }
+    let visible = (rows_area.height as usize / 2).max(1);
+    app.tree_scroll_max = rows.len().saturating_sub(visible) as u16;
+    app.tree_scroll = app.tree_scroll.min(app.tree_scroll_max);
+    let start = app.tree_scroll as usize;
+    let mut row = 0usize;
+    for item in rows.iter().skip(start) {
+        if row >= visible {
+            break;
+        }
+        let y = rows_area.y + row as u16 * 2;
+        if y + 1 >= rows_area.y + rows_area.height {
+            break;
+        }
+        let action = Action::OpenTreePath {
+            path: item.path.clone(),
+            directory: item.directory,
+        };
+        let hovered = app.hover.as_ref() == Some(&action);
+        let rect = Rect::new(rows_area.x, y, rows_area.width, 2);
+        fill(
+            frame,
+            rect,
+            if hovered {
+                theme.color("surface1")
+            } else {
+                theme.color("surface0")
+            },
+        );
+        if hovered {
+            fill(frame, Rect::new(rect.x, rect.y, 1, 2), theme.color("blue"));
+        }
+        let (icon, icon_color) = if item.parent {
+            (icons::BACK, theme.color("blue"))
+        } else if item.directory {
+            (icons::FOLDER_OPEN, theme.color("blue"))
+        } else {
+            (file_icon(&item.name), theme.color("overlay1"))
+        };
+        let trailing = if item.directory {
+            icons::CHEVRON_RIGHT.to_string()
+        } else {
+            item.size.map(format::format_size).unwrap_or_default()
+        };
+        let trailing_width = format::text_width(&trailing) as u16;
+        let name_width = rect.width.saturating_sub(trailing_width + 10);
+        let name_style = if item.parent || item.directory {
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
+                Span::styled(
+                    format::truncate(&format::clean_text(&item.name), name_width.max(1) as usize),
+                    name_style,
+                ),
+            ])),
+            Rect::new(rect.x + 2, y, rect.width.saturating_sub(2), 1),
+        );
+        if !trailing.is_empty() {
+            frame.render_widget(
+                Paragraph::new(trailing)
+                    .alignment(Alignment::Right)
+                    .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(rect.x, y, rect.width.saturating_sub(2), 1),
+            );
+        }
+        let detail = if item.parent {
+            "上一级目录".to_string()
+        } else if item.directory {
+            "文件夹 · 下一层按需加载".to_string()
+        } else {
+            let kind = item
+                .name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_uppercase())
+                .unwrap_or_default();
+            if kind.is_empty() {
+                "文件 · 点击预览".to_string()
+            } else {
+                format!("{} · 点击预览", format::truncate(&kind, 14))
+            }
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &detail,
+                rect.width.saturating_sub(4) as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(rect.x + 2, y + 1, rect.width.saturating_sub(2), 1),
+        );
+        register(hits, rect, action);
+        row += 1;
+    }
+    let footer_text = if loading {
+        format!(
+            "{} 正在读取当前目录，旧内容先看着 · F/Esc 退出全屏喵~",
+            app.spinner()
+        )
+    } else {
+        "点击打开 · j/k 滚动 · g/G 首尾 · r 刷新 · F/Esc 退出全屏喵~".to_string()
+    };
+    frame.render_widget(
+        Paragraph::new(format::truncate(&footer_text, footer.width as usize))
+            .style(Style::default().fg(theme.color("overlay0"))),
+        footer,
+    );
+}
+
+struct TreeRow {
+    name: String,
+    path: String,
+    directory: bool,
+    size: Option<u64>,
+    parent: bool,
+}
+
+fn draw_tree_breadcrumbs(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    repo: &Repo,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    if area.width < 8 {
+        return;
+    }
+    let mut parts: Vec<(String, String)> = vec![(
+        if repo.name.is_empty() {
+            "根目录".to_string()
+        } else {
+            repo.name.clone()
+        },
+        String::new(),
+    )];
+    let mut path = String::new();
+    for segment in app
+        .tree_dir
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+    {
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(segment);
+        parts.push((segment.to_string(), path.clone()));
+    }
+    let mut x = area.x;
+    let end = area.x + area.width;
+    for (index, (label, path)) in parts.iter().enumerate() {
+        if index > 0 {
+            let separator = "  /  ";
+            let width = format::text_width(separator) as u16;
+            if x + width >= end {
+                return;
+            }
+            frame.render_widget(
+                Paragraph::new(separator).style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(x, area.y, width, 1),
+            );
+            x += width;
+        }
+        let action = Action::OpenTreePath {
+            path: path.clone(),
+            directory: true,
+        };
+        let hovered = app.hover.as_ref() == Some(&action);
+        let current = index + 1 == parts.len();
+        let label = format::truncate(label, 24);
+        let width = format::text_width(&label) as u16 + 2;
+        if x + width > end {
+            return;
+        }
+        let rect = Rect::new(x, area.y, width, 1);
+        if hovered || current {
+            fill(frame, rect, theme.color("surface0"));
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!(" {label} "),
+                Style::default()
+                    .fg(if current {
+                        theme.color("blue")
+                    } else if hovered {
+                        theme.color("text")
+                    } else {
+                        theme.color("subtext1")
+                    })
+                    .add_modifier(if current {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ))),
+            rect,
+        );
+        register(hits, rect, action);
+        x += width;
+    }
 }
 
 fn tree_children<'a>(tree: &'a TreeResponse, dir: &str) -> Vec<&'a TreeEntry> {

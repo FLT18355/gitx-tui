@@ -439,6 +439,7 @@ pub enum Action {
     OpenReleasePage(usize),
     OpenReleaseDetail(usize),
     OpenTreePath { path: String, directory: bool },
+    ToggleTreeFullscreen,
     FocusRepoPane(RepoPane),
     OpenExternal(String),
     OpenProfile(String),
@@ -11789,6 +11790,7 @@ impl App {
                 KeyCode::Char('G') | KeyCode::End => self.set_repo_pane_scroll(u16::MAX),
                 KeyCode::PageUp => self.scroll_repo_pane(-10),
                 KeyCode::PageDown => self.scroll_repo_pane(10),
+                KeyCode::Char('r') => self.refresh_current(),
                 _ => {}
             }
             return;
@@ -13363,6 +13365,7 @@ impl App {
             Action::OpenReleasePage(index) => self.open_release_page(index),
             Action::OpenReleaseDetail(index) => self.open_release_detail(index),
             Action::OpenTreePath { path, directory } => self.open_tree_path(&path, directory),
+            Action::ToggleTreeFullscreen => self.toggle_tree_fullscreen(),
             Action::FocusRepoPane(pane) => self.set_repo_pane(pane),
             Action::OpenExternal(url) => self.open_external_url(&url),
             Action::OpenProfile(login) => self.open_user_profile(login),
