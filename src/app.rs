@@ -8,13 +8,13 @@ use crate::model::{
     Branch, Commit, CommitDetail, CompareResult, FileContent, Gist, Issue, IssueComment,
     IssueState, IssueTimelineEvent, LanguageStat, Notification, Org, PullFile, PullRequestLink,
     RateLimit, ReadmeContent, Release, ReleaseAsset, Repo, RepoSort, SearchResponse, SearchSort,
-    StarSort, Tag, TreeResponse, TrendingPeriod, User, Workflow, WorkflowRun, key_part,
+    StarSort, Tag, TreeEntry, TreeResponse, TrendingPeriod, User, Workflow, WorkflowRun, key_part,
     sort_commits_by_date,
 };
 use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -1153,6 +1153,7 @@ enum Msg {
     Tree {
         name: String,
         branch: String,
+        dir: String,
         result: Result<TreeResponse, String>,
     },
     Readme {
@@ -1608,10 +1609,12 @@ pub struct App {
     pub tree_for: Option<String>,
     pub tree_branch: String,
     pub tree_fetched_at: Option<i64>,
-    pub tree_loading: Option<String>,
+    pub tree_loading: Option<(String, String)>,
+    pub tree_dirs: HashMap<String, Vec<TreeEntry>>,
     pub tree_dir: String,
     pub tree_scroll: u16,
     pub tree_scroll_max: u16,
+    pub tree_fullscreen: bool,
     pub readme: Option<ReadmeContent>,
     pub readme_for: Option<String>,
     pub readme_branch: String,
@@ -1970,9 +1973,11 @@ impl App {
             tree_branch: String::new(),
             tree_fetched_at: None,
             tree_loading: None,
+            tree_dirs: HashMap::new(),
             tree_dir: String::new(),
             tree_scroll: 0,
             tree_scroll_max: 0,
+            tree_fullscreen: false,
             readme: None,
             readme_for: None,
             readme_branch: String::new(),
@@ -2489,23 +2494,46 @@ impl App {
             Msg::Tree {
                 name,
                 branch,
+                dir,
                 result,
             } => {
-                if self.tree_loading.as_deref() == Some(name.as_str()) {
+                let was_loading = self.tree_loading.as_ref() == Some(&(name.clone(), dir.clone()));
+                if was_loading {
                     self.tree_loading = None;
                 }
                 match result {
                     Ok(tree) => {
-                        let _ = self.cache.save(&tree_cache_key(&name, &branch), &tree);
+                        let _ = self
+                            .cache
+                            .save(&tree_dir_cache_key(&name, &branch, &dir), &tree);
                         self.refresh_cache_stats();
                         if self.matches_current_repo(&name) && branch == self.tree_branch {
-                            self.tree = Some(tree);
-                            self.tree_for = Some(name);
-                            self.tree_fetched_at = Some(now_epoch());
+                            self.tree_dirs.insert(dir.clone(), tree.tree.clone());
+                            if self.tree_dir == dir {
+                                self.tree = Some(tree);
+                                self.tree_for = Some(name);
+                                self.tree_fetched_at = Some(now_epoch());
+                                if was_loading {
+                                    let label = if dir.is_empty() {
+                                        "根目录".to_string()
+                                    } else {
+                                        format!("{}/", format::clean_text(&dir))
+                                    };
+                                    self.set_status(
+                                        StatusKind::Ok,
+                                        &format!("{label}的文件到啦喵~"),
+                                    );
+                                }
+                            }
                         }
                     }
                     Err(error) => {
-                        if self.matches_current_repo(&name) {
+                        if self.matches_current_repo(&name)
+                            && branch == self.tree_branch
+                            && self.tree_dir == dir
+                        {
+                            self.tree = None;
+                            self.tree_fetched_at = None;
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -4002,6 +4030,7 @@ impl App {
         }
         if name != old_name {
             self.tree = None;
+            self.tree_dirs.clear();
             self.tree_dir.clear();
             self.readme = None;
             self.commits.clear();
@@ -6959,7 +6988,7 @@ impl App {
                 .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
                 .unwrap_or(false);
             if force || !fresh {
-                self.fetch_tree(repo);
+                self.fetch_tree(repo, self.tree_dir.clone());
             }
         }
         if self.config.show_readme {
@@ -7010,13 +7039,17 @@ impl App {
         self.tree_fetched_at = None;
         self.tree_for = Some(name.clone());
         self.tree_branch = branch.clone();
+        self.tree_loading = None;
+        self.tree_dirs.clear();
+        self.tree_dir.clear();
         self.tree_scroll = 0;
         self.tree_scroll_max = 0;
-        self.tree_dir.clear();
         if let Some(cached) = self
             .cache
-            .load::<TreeResponse>(&tree_cache_key(&name, &branch))
+            .load::<TreeResponse>(&tree_dir_cache_key(&name, &branch, ""))
         {
+            self.tree_dirs
+                .insert(String::new(), cached.data.tree.clone());
             self.tree = Some(cached.data);
             self.tree_fetched_at = Some(cached.fetched_at);
         }
@@ -7040,21 +7073,23 @@ impl App {
         }
     }
 
-    fn fetch_tree(&mut self, repo: &Repo) {
+    fn fetch_tree(&mut self, repo: &Repo, dir: String) {
         let name = repo.display_full_name();
-        if self.tree_loading.as_deref() == Some(name.as_str()) {
+        let key = (name.clone(), dir.clone());
+        if self.tree_loading.as_ref() == Some(&key) {
             return;
         }
-        self.tree_loading = Some(name.clone());
+        self.tree_loading = Some(key);
         let tx = self.tx.clone();
         let client = self.client.clone();
         let branch = self.branch_for(repo);
         let private = repo.private;
         std::thread::spawn(move || {
-            let result = client.file_tree(&name, &branch, private);
+            let result = client.directory(&name, &branch, &dir, private);
             let _ = tx.send(Msg::Tree {
                 name,
                 branch,
+                dir,
                 result,
             });
         });
@@ -7212,6 +7247,7 @@ impl App {
         self.tree_for = None;
         self.tree_fetched_at = None;
         self.tree_loading = None;
+        self.tree_dirs.clear();
         self.tree_dir.clear();
         self.readme = None;
         self.readme_for = None;
@@ -7530,6 +7566,7 @@ impl App {
         self.release_filter_focus = false;
         self.release_asset_filter_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         self.list_offset = 0;
         self.pending_detail = None;
         if page == Page::Settings {
@@ -7595,6 +7632,7 @@ impl App {
         self.repo_actions_offset = 0;
         self.search_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         self.detail_scroll_reset = true;
         self.detail_for = None;
         self.detail = None;
@@ -7610,6 +7648,7 @@ impl App {
         self.tree = None;
         self.readme = None;
         self.tree_for = None;
+        self.tree_dirs.clear();
         self.tree_dir.clear();
         self.readme_for = None;
         self.tree_fetched_at = None;
@@ -8165,6 +8204,7 @@ impl App {
         };
         self.search_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         if target == Page::Repo {
             self.page = Page::Repo;
             return;
@@ -8315,7 +8355,25 @@ impl App {
             return;
         }
         self.readme_fullscreen = !self.readme_fullscreen;
+        if self.readme_fullscreen {
+            self.tree_fullscreen = false;
+        }
         self.readme_scroll = 0;
+        self.list_filter_focus = false;
+        self.release_filter_focus = false;
+    }
+
+    pub fn toggle_tree_fullscreen(&mut self) {
+        if self.page != Page::Repo || !self.config.show_file_tree {
+            self.set_status(StatusKind::Info, "仓库页里打开文件树才能全屏看哦喵~");
+            return;
+        }
+        self.repo_pane = RepoPane::Tree;
+        self.tree_fullscreen = !self.tree_fullscreen;
+        if self.tree_fullscreen {
+            self.readme_fullscreen = false;
+        }
+        self.tree_scroll = 0;
         self.list_filter_focus = false;
         self.release_filter_focus = false;
     }
@@ -8372,6 +8430,7 @@ impl App {
         self.list_filter_focus = false;
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         self.overlay = None;
         self.pending_detail = None;
         self.list_offset = 0;
@@ -8422,6 +8481,7 @@ impl App {
         self.list_filter_focus = false;
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         self.list_offset = 0;
         if Self::is_list_page(target) {
             self.follow_selection();
@@ -8791,6 +8851,7 @@ impl App {
         self.list_filter_focus = false;
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         self.clamp_download_selection();
     }
 
@@ -8995,6 +9056,7 @@ impl App {
         self.list_filter_focus = false;
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         self.local_clone_error = None;
         self.refresh_local_clones(true);
     }
@@ -9596,21 +9658,59 @@ impl App {
             self.open_file(path);
             return;
         }
-        self.tree_dir = path.trim_matches('/').to_string();
+        let dir = path.trim_matches('/').to_string();
+        let repo = self.context_repo();
+        if self.tree_dir == dir {
+            self.repo_pane = RepoPane::Tree;
+            if self.tree.is_none()
+                && let Some(repo) = repo
+            {
+                self.fetch_tree(&repo, dir);
+            }
+            return;
+        }
+        self.tree_dir = dir.clone();
         self.tree_scroll = 0;
         self.tree_scroll_max = 0;
         self.repo_pane = RepoPane::Tree;
-        self.set_status(
-            StatusKind::Info,
-            &format!(
-                "进入 {} 啦喵~",
-                if self.tree_dir.is_empty() {
-                    "仓库根目录".to_string()
-                } else {
-                    format::clean_text(&self.tree_dir)
-                }
-            ),
-        );
+        let cached = self.tree_dirs.get(&dir).cloned();
+        let mut from_cache = cached.is_some();
+        if let Some(entries) = cached {
+            self.tree = Some(TreeResponse {
+                tree: entries,
+                ..Default::default()
+            });
+            self.tree_fetched_at = Some(now_epoch());
+        } else if let Some(repo) = repo.as_ref() {
+            let name = repo.display_full_name();
+            let branch = self.branch_for(repo);
+            if let Some(cached) = self
+                .cache
+                .load::<TreeResponse>(&tree_dir_cache_key(&name, &branch, &dir))
+            {
+                from_cache = true;
+                self.tree_dirs.insert(dir.clone(), cached.data.tree.clone());
+                self.tree = Some(cached.data);
+                self.tree_fetched_at = Some(cached.fetched_at);
+            } else {
+                self.tree = None;
+                self.tree_fetched_at = None;
+                self.fetch_tree(repo, dir.clone());
+            }
+        } else {
+            self.tree = None;
+            self.tree_fetched_at = None;
+        }
+        let label = if dir.is_empty() {
+            "仓库根目录".to_string()
+        } else {
+            format!("{}/", format::clean_text(&dir))
+        };
+        if from_cache {
+            self.set_status(StatusKind::Info, &format!("进入 {label} 啦喵~"));
+        } else {
+            self.set_status(StatusKind::Info, &format!("正在取 {label} 的文件喵~..."));
+        }
     }
 
     pub fn scroll(&mut self, x: u16, y: u16, delta: i32) {
@@ -9766,6 +9866,7 @@ impl App {
         self.list_filter_focus = false;
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         if let Some(cached) = self.cache.load::<Vec<Gist>>("gists") {
             self.gists = cached.data;
             self.gists_fetched_at = Some(cached.fetched_at);
@@ -10036,6 +10137,7 @@ impl App {
         self.list_filter_focus = false;
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         if changed {
             self.compare_base = repo.default_branch.clone();
             self.compare_head =
@@ -10347,6 +10449,7 @@ impl App {
         self.list_filter_focus = false;
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         self.fetch_file_content();
     }
 
@@ -10742,6 +10845,7 @@ impl App {
         self.list_filter_focus = false;
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
+        self.tree_fullscreen = false;
         self.issue_open_number = Some(issue.number);
         self.issue_open = Some(issue.clone());
         self.issue_comments.clear();
@@ -11674,10 +11778,26 @@ impl App {
             self.open_network(None);
             return;
         }
+        if self.tree_fullscreen {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('F') | KeyCode::Char('q') => {
+                    self.tree_fullscreen = false;
+                }
+                KeyCode::Up | KeyCode::Char('k') => self.scroll_repo_pane(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.scroll_repo_pane(1),
+                KeyCode::Char('g') | KeyCode::Home => self.set_repo_pane_scroll(0),
+                KeyCode::Char('G') | KeyCode::End => self.set_repo_pane_scroll(u16::MAX),
+                KeyCode::PageUp => self.scroll_repo_pane(-10),
+                KeyCode::PageDown => self.scroll_repo_pane(10),
+                _ => {}
+            }
+            return;
+        }
         if self.readme_fullscreen {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('F') | KeyCode::Char('q') => {
                     self.readme_fullscreen = false;
+                    self.tree_fullscreen = false;
                 }
                 KeyCode::Up | KeyCode::Char('k') => self.scroll_repo_pane(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.scroll_repo_pane(1),
@@ -12120,7 +12240,13 @@ impl App {
             KeyCode::Char('p') if self.page == Page::Trending => {
                 self.set_trending_period(self.trending_period.next())
             }
-            KeyCode::Char('F') if self.page == Page::Repo => self.toggle_readme_fullscreen(),
+            KeyCode::Char('F') if self.page == Page::Repo => {
+                if self.tree_fullscreen || self.repo_pane == RepoPane::Tree {
+                    self.toggle_tree_fullscreen();
+                } else {
+                    self.toggle_readme_fullscreen();
+                }
+            }
             KeyCode::Tab => self.navigate_next_page(),
             KeyCode::Esc => match self.page {
                 Page::Repo
@@ -12710,6 +12836,9 @@ impl App {
         self.config_dirty = true;
         if !self.config.show_file_tree && self.repo_pane == RepoPane::Tree {
             self.repo_pane = RepoPane::Releases;
+        }
+        if !self.config.show_file_tree {
+            self.tree_fullscreen = false;
         }
         if self.config.show_file_tree
             && self.page == Page::Repo
@@ -13542,8 +13671,13 @@ fn back_target(page: Page, return_page: Page, has_repo: bool) -> Option<Page> {
     }
 }
 
-fn tree_cache_key(name: &str, branch: &str) -> String {
-    format!("tree_{}_{}", key_part(name), key_part(branch))
+fn tree_dir_cache_key(name: &str, branch: &str, dir: &str) -> String {
+    format!(
+        "tree_{}_{}_{}",
+        key_part(name),
+        key_part(branch),
+        key_part(dir.trim_matches('/'))
+    )
 }
 
 fn readme_cache_key(name: &str, branch: &str) -> String {

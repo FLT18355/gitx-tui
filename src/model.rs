@@ -601,6 +601,19 @@ pub struct TreeResponse {
     pub tree: Vec<TreeEntry>,
 }
 
+/// GitHub contents 接口返回的一行；type 是 file / dir / symlink / submodule 喵~
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ContentEntry {
+    #[serde(default)]
+    pub path: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub sha: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReadmeContent {
     #[serde(default)]

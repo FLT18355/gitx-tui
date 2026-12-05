@@ -1,9 +1,9 @@
 use crate::format::base64_decode;
 use crate::model::{
-    Branch, Commit, CommitDetail, CompareResult, CreatedPull, FileContent, Gist, Issue,
-    IssueComment, IssueState, IssueTimelineEvent, LanguageStat, Notification, Org, PullFile,
+    Branch, Commit, CommitDetail, CompareResult, ContentEntry, CreatedPull, FileContent, Gist,
+    Issue, IssueComment, IssueState, IssueTimelineEvent, LanguageStat, Notification, Org, PullFile,
     RateLimit, ReadmeContent, Release, Repo, SearchOutcome, SearchResponse, SearchSort,
-    StarredRepo, Tag, TreeResponse, TrendingPeriod, User, Workflow, WorkflowJob,
+    StarredRepo, Tag, TreeEntry, TreeResponse, TrendingPeriod, User, Workflow, WorkflowJob,
     WorkflowJobsResponse, WorkflowListResponse, WorkflowRun, WorkflowRunsResponse,
 };
 use serde::de::DeserializeOwned;
@@ -892,26 +892,43 @@ impl ApiClient {
         }
     }
 
-    pub fn file_tree(
+    pub fn directory(
         &self,
         full_name: &str,
         branch: &str,
+        dir: &str,
         private: bool,
     ) -> Result<TreeResponse, String> {
-        let branch = if branch.trim().is_empty() {
-            "HEAD"
-        } else {
-            branch
-        };
-        let url = format!(
-            "{API}/repos/{full_name}/git/trees/{}?recursive=1",
-            percent_encode(branch)
-        );
-        if private {
-            self.get_json(&url, true)
-        } else {
-            self.get_public_with_fallback(&url)
+        let mut url = format!("{API}/repos/{full_name}/contents");
+        let dir = dir.trim_matches('/');
+        if !dir.is_empty() {
+            url.push('/');
+            url.push_str(&encode_path(dir));
         }
+        if !branch.trim().is_empty() {
+            url.push_str(&format!("?ref={}", percent_encode(branch)));
+        }
+        let entries: Vec<ContentEntry> = if private {
+            self.get_json(&url, true)?
+        } else {
+            self.get_public_with_fallback(&url)?
+        };
+        Ok(TreeResponse {
+            tree: entries
+                .into_iter()
+                .map(|entry| TreeEntry {
+                    path: entry.path,
+                    kind: if entry.kind == "dir" {
+                        "tree".to_string()
+                    } else {
+                        "blob".to_string()
+                    },
+                    size: entry.size,
+                    sha: entry.sha,
+                })
+                .collect(),
+            ..Default::default()
+        })
     }
 
     pub fn readme(
@@ -1427,6 +1444,15 @@ pub(crate) fn percent_encode(input: &str) -> String {
         }
     }
     out
+}
+
+/// contents 接口的路径要保留 `/` 当分隔符，只编码每一段喵~
+fn encode_path(path: &str) -> String {
+    path.split('/')
+        .filter(|part| !part.is_empty())
+        .map(percent_encode)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn status_message(status: u16, body: &str) -> String {

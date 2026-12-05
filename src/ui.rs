@@ -512,6 +512,9 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, _hits: &
 }
 
 fn hints_for(app: &App) -> &'static str {
+    if app.tree_fullscreen && app.page == Page::Repo {
+        return "j/k 滚动    g/G 首尾    PgUp/PgDn 翻页    F/Esc 退出全屏喵~";
+    }
     if app.readme_fullscreen && app.page == Page::Repo {
         return "j/k 滚动    g/G 首尾    PgUp/PgDn 翻页    F/Esc 退出全屏喵~";
     }
@@ -541,7 +544,11 @@ fn hints_for(app: &App) -> &'static str {
             "j/k 选    h/l 调    Tab 换分类    Enter 操作    Ctrl+S 保存    Esc 离开喵~"
         }
         Page::Repo => {
-            "Esc 返回  Tab 换面板  ←/→ 翻按钮  Ctrl+G 克隆  b 分支  C 提交  v 标签  L 语言  a 工作流  i 议题  u SSH  N 全名喵~"
+            if app.repo_pane == RepoPane::Tree {
+                "j/k 滚树  Tab 换面板  F 文件树全屏  b 分支  C 提交  v 标签  a 工作流  i 议题  u SSH 喵~"
+            } else {
+                "Esc 返回  Tab 换面板  F 当前面板全屏  b 分支  C 提交  v 标签  L 语言  a 工作流  i 议题  u SSH 喵~"
+            }
         }
         Page::Actions => {
             "j/k 挑运行  Enter 浏览器  R 重跑  X 取消  x 运行工作流  PgUp/PgDn 滚任务  r 刷新喵~"
@@ -4228,6 +4235,12 @@ fn draw_repo_page(
     app.layout.page_tree = Rect::default();
     app.layout.page_releases = Rect::default();
     app.layout.page_readme = Rect::default();
+
+    if app.tree_fullscreen {
+        app.layout.page_tree = inner;
+        draw_file_tree_panel(frame, app, theme, &repo, inner, hits);
+        return;
+    }
 
     if app.readme_fullscreen {
         app.layout.page_readme = inner;
@@ -8649,13 +8662,23 @@ fn draw_file_tree_panel(
         format::truncate(current_dir, 24)
     };
     let branch = app.branch_for(repo);
+    let loading_dir = app
+        .tree_loading
+        .as_ref()
+        .filter(|(name, dir)| name == &repo.display_full_name() && dir == &app.tree_dir)
+        .map(|(_, dir)| dir.clone());
     let mut note = format!(
         "{} {}  ·  {dir_label}",
         icons::BRANCH,
         format::truncate(&branch, 18)
     );
-    if !counts.is_empty() {
+    if loading_dir.is_some() {
+        note.push_str(&format!("  ·  {} 读取中", app.spinner()));
+    } else if !counts.is_empty() {
         note.push_str(&format!("  ·  {counts}"));
+    }
+    if app.tree_fullscreen {
+        note.push_str("  ·  全屏 · F 退出");
     }
     let block = repo_panel(theme, area, focused, icons::FOLDER_OPEN, "文件树喵~", &note);
     frame.render_widget(block.clone(), area);
@@ -8672,14 +8695,23 @@ fn draw_file_tree_panel(
         app.tree_scroll_max = 0;
         return;
     }
-    if let Some(loading) = app.tree_loading.as_ref()
-        && loading == &repo.display_full_name()
+    if let Some(dir) = loading_dir.as_ref()
+        && app.tree.is_none()
     {
-        frame.render_widget(
-            Paragraph::new(format!("{} 人家正在翻文件树喵~...", app.spinner()))
-                .style(Style::default().fg(theme.color("peach"))),
-            Rect::new(body.x, body.y, body.width, 1),
+        let label = if dir.is_empty() {
+            "根目录".to_string()
+        } else {
+            format!("{}/", format::truncate(dir, 28))
+        };
+        draw_center_message(
+            frame,
+            theme,
+            body,
+            &format!("{} 正在翻 {label} 喵~", app.spinner()),
+            "只取当前目录，翻进子目录时再加载，不会一次拉全仓库喵~",
         );
+        app.tree_scroll = 0;
+        app.tree_scroll_max = 0;
         return;
     }
     let Some(tree) = app.tree.as_ref() else {
@@ -8688,7 +8720,7 @@ fn draw_file_tree_panel(
             theme,
             body,
             "文件树还没到喵~",
-            "点一下刷新，或者稍后再看看嘛喵~",
+            "按 r 刷新一下，或者稍后再看看嘛喵~",
         );
         return;
     };
@@ -8798,9 +8830,9 @@ fn draw_file_tree_panel(
             Style::default().fg(theme.color("overlay0")),
         )));
     }
-    if tree.truncated || entries.len() > 1200 {
+    if tree.truncated || entries.len() >= 1000 {
         lines.push(Line::from(Span::styled(
-            "文件太多啦，只展示了一部分喵~",
+            "文件太多啦，只展示了一部分喵~ 按 F 全屏也看不全时，可以直接去 GitHub 翻喵~",
             Style::default().fg(theme.color("peach")),
         )));
     }
@@ -13198,7 +13230,7 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         ("热门喵~", "6 看热门仓库，p 换今日/本周/本月，/ 筛选喵~"),
         (
             "看说明喵~",
-            "仓库页按 F 全屏看 README，L 看语言统计，TAB 切面板，j/k 滚动喵~",
+            "仓库页文件树按目录懒加载，点文件夹才取下一层；F 全屏当前面板，Tab 切面板，j/k 滚动喵~",
         ),
         (
             "提交喵~",
@@ -18554,14 +18586,17 @@ mod tests {
                     kind: "tree".to_string(),
                     ..Default::default()
                 },
-                TreeEntry {
-                    path: "src/main.rs".to_string(),
-                    kind: "blob".to_string(),
-                    ..Default::default()
-                },
             ],
             ..Default::default()
         });
+        app.tree_dirs.insert(
+            "src".to_string(),
+            vec![TreeEntry {
+                path: "src/main.rs".to_string(),
+                kind: "blob".to_string(),
+                ..Default::default()
+            }],
+        );
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))
             .expect("test terminal");
         terminal
