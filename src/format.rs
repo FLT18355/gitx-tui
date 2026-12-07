@@ -283,6 +283,28 @@ pub fn wrap_text(text: &str, width: usize, max_lines: usize) -> Vec<String> {
     lines
 }
 
+/// 按提交说明原有的换行分段，空行保留，读起来更像人写的喵~
+pub fn wrap_message(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let raw = raw.trim_end();
+        if raw.trim().is_empty() {
+            if lines.last().is_some_and(|line: &String| !line.is_empty()) {
+                lines.push(String::new());
+            }
+            continue;
+        }
+        lines.extend(wrap_text(raw, width, usize::MAX));
+    }
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
 pub fn clean_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {

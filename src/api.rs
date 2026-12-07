@@ -735,6 +735,51 @@ impl ApiClient {
         }
     }
 
+    /// 一次 GraphQL 查完列表里所有提交的 CI 汇总状态喵~
+    /// shortcut: 依赖 GitHub GraphQL，没登录就静默返回空表喵~
+    pub fn commit_statuses(
+        &self,
+        full_name: &str,
+        shas: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, String> {
+        let mut statuses = std::collections::HashMap::new();
+        let Some((owner, name)) = full_name.split_once('/') else {
+            return Ok(statuses);
+        };
+        if self.token.is_none() || shas.is_empty() {
+            return Ok(statuses);
+        }
+        let owner =
+            serde_json::to_string(owner).map_err(|error| format!("仓库名读不出来：{error}喵~"))?;
+        let name =
+            serde_json::to_string(name).map_err(|error| format!("仓库名读不出来：{error}喵~"))?;
+        let mut query = format!("query {{ repository(owner: {owner}, name: {name}) {{");
+        for (index, sha) in shas.iter().take(100).enumerate() {
+            let sha = serde_json::to_string(sha)
+                .map_err(|error| format!("提交哈希读不出来：{error}喵~"))?;
+            query.push_str(&format!(
+                " c{index}: object(oid: {sha}) {{ ... on Commit {{ statusCheckRollup {{ state }} }} }}"
+            ));
+        }
+        query.push_str(" } }");
+        let payload = serde_json::json!({ "query": query });
+        let body =
+            self.send_json_auth("post", &format!("{API}/graphql"), &payload, "读取 CI 状态")?;
+        let value: serde_json::Value =
+            serde_json::from_str(&body).map_err(|error| format!("CI 状态格式不对：{error}喵~"))?;
+        for (index, sha) in shas.iter().take(100).enumerate() {
+            if let Some(state) = value
+                .pointer(&format!(
+                    "/data/repository/c{index}/statusCheckRollup/state"
+                ))
+                .and_then(serde_json::Value::as_str)
+            {
+                statuses.insert(sha.clone(), state.to_string());
+            }
+        }
+        Ok(statuses)
+    }
+
     pub fn notifications(&self, all: bool) -> Result<Vec<Notification>, String> {
         self.get_json(&format!("{API}/notifications?all={all}&per_page=100"), true)
     }

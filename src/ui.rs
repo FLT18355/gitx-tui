@@ -121,6 +121,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_delete_release_asset_overlay(frame, app, &theme, area, &mut hits)
         }
         Some(Overlay::CommitFile) => draw_commit_file_overlay(frame, app, &theme, area, &mut hits),
+        Some(Overlay::CommitDetail) => {
+            draw_commit_detail_overlay(frame, app, &theme, area, &mut hits)
+        }
         Some(Overlay::NotificationDetail) => {
             draw_notification_detail_overlay(frame, app, &theme, area, &mut hits)
         }
@@ -555,7 +558,7 @@ fn hints_for(app: &App) -> &'static str {
         }
         Page::Issues => "j/k 挑  / 筛选  Enter 打开  n 新建  v 类型  s 状态  r 刷新  Esc 返回喵~",
         Page::Commits => {
-            "j/k 挑提交  / 筛选  y 复制哈希  Enter/o 浏览器  b 切分支  r 刷新  Esc 返回喵~"
+            "j/k 挑提交  PgUp/PgDn 滚说明  / 筛选  y 复制哈希  Enter 详情  o 浏览器  b 切分支  r 刷新  Esc 返回喵~"
         }
         Page::ReleaseDetail => {
             "j/k 挑文件  Enter 下载  y 复制链接  e 编辑  D 删附件  o GitHub  PgUp/PgDn 说明喵~"
@@ -6708,7 +6711,7 @@ fn draw_commits_page(
     );
     frame.render_widget(
         Paragraph::new(format!(
-            "{} 个提交 · / 筛选 · b 换分支 · y 复制哈希 · Enter 开 GitHub 喵~",
+            "{} 个提交 · / 筛选 · b 换分支 · y 复制哈希 · Enter 看详情喵~",
             app.commits.len()
         ))
         .style(Style::default().fg(theme.color("subtext0"))),
@@ -6743,7 +6746,21 @@ fn draw_commits_page(
     if detail_width > 0 {
         app.layout.detail = columns[1];
         draw_commit_detail(frame, app, theme, columns[1], hits);
+    } else {
+        app.commit_scroll_max = 0;
+        app.commit_scroll = 0;
     }
+}
+
+/// CI 小圆球：绿=通过，红=失败，黄=进行中，灰=没有检查喵~
+fn ci_ball(status: Option<&String>, theme: &Theme) -> Span<'static> {
+    let color = match status.map(String::as_str) {
+        Some("SUCCESS") => "green",
+        Some("FAILURE" | "ERROR") => "red",
+        Some("PENDING" | "EXPECTED") => "yellow",
+        _ => "overlay0",
+    };
+    Span::styled(" \u{25cf} ", Style::default().fg(theme.color(color)))
 }
 
 fn draw_commit_list(
@@ -6827,6 +6844,7 @@ fn draw_commit_list(
         }
         frame.render_widget(
             Paragraph::new(Line::from(vec![
+                ci_ball(app.commit_statuses.get(&commit.sha), theme),
                 Span::styled(
                     format!("{} ", commit.short_sha()),
                     Style::default()
@@ -6836,7 +6854,7 @@ fn draw_commit_list(
                 Span::styled(
                     format::truncate(
                         &format::clean_text(commit.summary()),
-                        body.width.saturating_sub(12) as usize,
+                        body.width.saturating_sub(15) as usize,
                     ),
                     Style::default().fg(theme.color("text")),
                 ),
@@ -6895,11 +6913,15 @@ fn draw_commit_detail(
         return;
     };
     frame.render_widget(
-        Paragraph::new(format!("{} {}", icons::COMMIT, commit.short_sha())).style(
-            Style::default()
-                .fg(theme.color("peach"))
-                .add_modifier(Modifier::BOLD),
-        ),
+        Paragraph::new(Line::from(vec![
+            ci_ball(app.commit_statuses.get(&commit.sha), theme),
+            Span::styled(
+                format!("{} {}", icons::COMMIT, commit.short_sha()),
+                Style::default()
+                    .fg(theme.color("peach"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     let mut y = inner.y + 1;
@@ -6946,14 +6968,21 @@ fn draw_commit_detail(
         .is_some_and(|sha| sha == commit.sha);
     let reserve = usize::from(room > 1 && (detail.is_some() || loading));
     let message_budget = if detail.is_some() || loading {
-        room.saturating_sub(reserve).min(4)
+        room.saturating_sub(reserve).min(8)
     } else {
         room
     };
     let message = format::clean_text(&commit.commit.message);
-    for line in format::wrap_text(&message, inner.width as usize, message_budget) {
+    let lines = format::wrap_message(&message, inner.width as usize);
+    app.commit_scroll_max = lines.len().saturating_sub(message_budget) as u16;
+    app.commit_scroll = app.commit_scroll.min(app.commit_scroll_max);
+    for line in lines
+        .iter()
+        .skip(app.commit_scroll as usize)
+        .take(message_budget)
+    {
         frame.render_widget(
-            Paragraph::new(line).style(Style::default().fg(theme.color("text"))),
+            Paragraph::new(line.as_str()).style(Style::default().fg(theme.color("text"))),
             Rect::new(inner.x, y, inner.width, 1),
         );
         y += 1;
@@ -7076,6 +7105,338 @@ fn draw_commit_detail(
         Action::OpenExternal(commit.html_url.clone()),
         true,
     );
+}
+
+fn draw_commit_detail_overlay(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    let width = area.width.saturating_sub(8).min(120);
+    let height = area.height.saturating_sub(6).min(42);
+    if width < 40 || height < 12 {
+        return;
+    }
+    let rect = Rect::new(
+        area.x + (area.width.saturating_sub(width)) / 2,
+        area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    app.layout.overlay = rect;
+    frame.render_widget(Clear, rect);
+    fill(frame, rect, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(theme.color("blue")))
+            .title(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    format!(
+                        "{} · {}",
+                        icons::label(icons::COMMIT, "提交详情喵~"),
+                        app.commit_repo_label()
+                    ),
+                    Style::default()
+                        .fg(theme.color("text"))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+            ])),
+        rect,
+    );
+    let inner = Rect::new(
+        rect.x + 2,
+        rect.y + 1,
+        rect.width.saturating_sub(4),
+        rect.height.saturating_sub(2),
+    );
+    let Some(commit) = app.selected_commit() else {
+        return;
+    };
+    let footer_y = inner.y + inner.height.saturating_sub(1);
+    let (ci_label, ci_color) = match app.commit_statuses.get(&commit.sha).map(String::as_str) {
+        Some("SUCCESS") => ("CI 通过喵~", "green"),
+        Some("FAILURE" | "ERROR") => ("CI 失败喵~", "red"),
+        Some("PENDING" | "EXPECTED") => ("CI 进行中喵~", "yellow"),
+        _ => ("没有 CI 检查喵~", "overlay0"),
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            ci_ball(app.commit_statuses.get(&commit.sha), theme),
+            Span::styled(
+                format!("{} {}", icons::COMMIT, commit.short_sha()),
+                Style::default()
+                    .fg(theme.color("peach"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("   {ci_label}"),
+                Style::default().fg(theme.color(ci_color)),
+            ),
+        ])),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    let mut meta = vec![
+        Span::styled(
+            if commit.author_name().is_empty() {
+                "未知".to_string()
+            } else {
+                commit.author_name().to_string()
+            },
+            Style::default().fg(theme.color("subtext0")),
+        ),
+        Span::styled(" · ", Style::default().fg(theme.color("surface2"))),
+        Span::styled(
+            format::relative_time(commit.date()),
+            Style::default().fg(theme.color("subtext0")),
+        ),
+    ];
+    if let Some(parent) = commit.parents.first() {
+        let parent_text = if commit.parents.len() > 1 {
+            format!("  ·  合并提交 · {} 个父提交", commit.parents.len())
+        } else {
+            format!("  ·  父提交 {}", parent.sha.get(..7).unwrap_or(&parent.sha))
+        };
+        meta.push(Span::styled(
+            parent_text,
+            Style::default().fg(theme.color("overlay0")),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(meta)),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+
+    let file_count = app
+        .commit_detail
+        .as_ref()
+        .filter(|detail| detail.sha == commit.sha || detail.sha.is_empty())
+        .map(|detail| detail.files.len())
+        .unwrap_or(0);
+    if file_count == 0 {
+        app.commit_file = None;
+    } else {
+        app.commit_file = Some(app.commit_file.unwrap_or(0).min(file_count - 1));
+    }
+
+    let message_top = inner.y + 3;
+    let available = footer_y.saturating_sub(message_top) as usize;
+    let message_budget = available.saturating_sub(2).min(10);
+    app.layout.detail = Rect::new(inner.x, message_top, inner.width, message_budget as u16);
+    let message = format::clean_text(&commit.commit.message);
+    let lines = format::wrap_message(&message, inner.width as usize);
+    app.commit_scroll_max = lines.len().saturating_sub(message_budget) as u16;
+    app.commit_scroll = app.commit_scroll.min(app.commit_scroll_max);
+    let mut y = message_top;
+    for line in lines
+        .iter()
+        .skip(app.commit_scroll as usize)
+        .take(message_budget)
+    {
+        frame.render_widget(
+            Paragraph::new(line.as_str()).style(Style::default().fg(theme.color("text"))),
+            Rect::new(inner.x, y, inner.width, 1),
+        );
+        y += 1;
+    }
+
+    app.layout.list = Rect::default();
+    if y < footer_y {
+        let detail_stats = app
+            .commit_detail
+            .as_ref()
+            .filter(|detail| detail.sha == commit.sha || detail.sha.is_empty())
+            .map(|detail| {
+                let additions = detail
+                    .stats
+                    .as_ref()
+                    .map(|stats| stats.additions)
+                    .unwrap_or_else(|| detail.files.iter().map(|file| file.additions).sum());
+                let deletions = detail
+                    .stats
+                    .as_ref()
+                    .map(|stats| stats.deletions)
+                    .unwrap_or_else(|| detail.files.iter().map(|file| file.deletions).sum());
+                (detail.files.len(), additions, deletions)
+            });
+        if let Some((file_total, additions, deletions)) = detail_stats {
+            let selected = app
+                .commit_file
+                .unwrap_or(0)
+                .min(file_total.saturating_sub(1));
+            let mut stats = vec![
+                Span::styled(
+                    format!("{file_total} 个文件 "),
+                    Style::default().fg(theme.color("subtext0")),
+                ),
+                Span::styled(
+                    format!("+{additions}"),
+                    Style::default().fg(theme.color("green")),
+                ),
+                Span::raw(" "),
+                Span::styled(
+                    format!("-{deletions}"),
+                    Style::default().fg(theme.color("red")),
+                ),
+            ];
+            if file_total > 0 {
+                stats.push(Span::styled(
+                    format!("  ·  {}/{}", selected + 1, file_total),
+                    Style::default().fg(theme.color(if app.commit_detail_focus_files {
+                        "peach"
+                    } else {
+                        "overlay0"
+                    })),
+                ));
+            }
+            if lines.len() > message_budget {
+                let start = app.commit_scroll as usize + 1;
+                let end = (app.commit_scroll as usize + message_budget).min(lines.len());
+                stats.push(Span::styled(
+                    format!("  ·  说明 {start}-{end}/{}", lines.len()),
+                    Style::default().fg(theme.color(if app.commit_detail_focus_files {
+                        "overlay0"
+                    } else {
+                        "peach"
+                    })),
+                ));
+            }
+            frame.render_widget(
+                Paragraph::new(Line::from(stats)),
+                Rect::new(inner.x, y, inner.width, 1),
+            );
+            y += 1;
+            let rows = footer_y.saturating_sub(y) as usize;
+            app.layout.list = Rect::new(inner.x, y, inner.width, rows as u16);
+            if let Some(detail) = app
+                .commit_detail
+                .as_ref()
+                .filter(|detail| detail.sha == commit.sha || detail.sha.is_empty())
+            {
+                if detail.files.is_empty() {
+                    frame.render_widget(
+                        Paragraph::new("没有文件改动喵~")
+                            .style(Style::default().fg(theme.color("overlay0"))),
+                        Rect::new(inner.x, y, inner.width, 1),
+                    );
+                } else {
+                    let selected = app
+                        .commit_file
+                        .unwrap_or(0)
+                        .min(detail.files.len().saturating_sub(1));
+                    let offset = selected.saturating_sub(rows.saturating_sub(1));
+                    for (index, file) in detail.files.iter().enumerate().skip(offset).take(rows) {
+                        let row = Rect::new(inner.x, y, inner.width, 1);
+                        if app.commit_file == Some(index) {
+                            fill(frame, row, theme.color("surface0"));
+                        } else if app.hover.as_ref() == Some(&Action::OpenCommitFile(index)) {
+                            fill(frame, row, theme.color("surface1"));
+                        }
+                        let (marker, color) = match file.status.as_str() {
+                            "added" => ("A", "green"),
+                            "removed" => ("D", "red"),
+                            "renamed" => ("R", "blue"),
+                            _ => ("M", "peach"),
+                        };
+                        let diff = format!("+{} -{}", file.additions, file.deletions);
+                        let diff_width = format::text_width(&diff) as u16;
+                        let name_width = inner.width.saturating_sub(diff_width + 3);
+                        frame.render_widget(
+                            Paragraph::new(Line::from(vec![
+                                Span::styled(
+                                    format!("{marker} "),
+                                    Style::default()
+                                        .fg(theme.color(color))
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(
+                                    format::truncate(
+                                        &format::clean_text(&file.filename),
+                                        name_width as usize,
+                                    ),
+                                    Style::default().fg(theme.color("subtext1")),
+                                ),
+                            ])),
+                            Rect::new(inner.x, y, name_width, 1),
+                        );
+                        frame.render_widget(
+                            Paragraph::new(diff)
+                                .alignment(Alignment::Right)
+                                .style(Style::default().fg(theme.color("overlay0"))),
+                            Rect::new(inner.x, y, inner.width, 1),
+                        );
+                        register(hits, row, Action::OpenCommitFile(index));
+                        y += 1;
+                    }
+                }
+            }
+        } else if app.commit_detail_loading.as_deref() == Some(commit.sha.as_str()) {
+            frame.render_widget(
+                Paragraph::new(format!("{} 正在读改动文件喵~...", app.spinner()))
+                    .style(Style::default().fg(theme.color("peach"))),
+                Rect::new(inner.x, y, inner.width, 1),
+            );
+        }
+    }
+
+    let hint = if app.commit_detail_focus_files {
+        "j/k 选文件 · Enter 看 diff · Tab 回说明 · Esc 返回喵~"
+    } else {
+        "j/k/PgUp/PgDn 滚说明 · Tab 选文件 · Enter 看 diff · Esc 返回喵~"
+    };
+    let copy_label = icons::label(icons::COPY, "复制哈希");
+    let copy_width = format::text_width(&copy_label) as u16 + 4;
+    let open_label = icons::label(icons::EXTERNAL, "GitHub");
+    let open_width = format::text_width(&open_label) as u16 + 4;
+    let has_open = !commit.html_url.is_empty();
+    let buttons_width = copy_width + if has_open { open_width + 2 } else { 0 };
+    if inner.width > buttons_width + 24 {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(inner.x, footer_y, copy_width, 1),
+            &copy_label,
+            Action::CopyCommitHash,
+            false,
+        );
+        if has_open {
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(inner.x + copy_width + 2, footer_y, open_width, 1),
+                &open_label,
+                Action::OpenExternal(commit.html_url.clone()),
+                true,
+            );
+        }
+        let hint_x = inner.x + buttons_width + 2;
+        frame.render_widget(
+            Paragraph::new(hint)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(
+                hint_x,
+                footer_y,
+                inner.width.saturating_sub(buttons_width + 2),
+                1,
+            ),
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(hint)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(inner.x, footer_y, inner.width, 1),
+        );
+    }
 }
 
 fn draw_commit_file_overlay(
@@ -13696,7 +14057,7 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         ),
         (
             "提交喵~",
-            "仓库页按 C 看提交和改动文件，j/k 挑，/ 筛选，y 复制哈希，Enter 去 GitHub，b 换分支喵~",
+            "仓库页按 C 看提交和改动文件，j/k 挑，/ 筛选，y 复制哈希，Enter 看详情，o 去 GitHub，b 换分支喵~",
         ),
         (
             "分支喵~",

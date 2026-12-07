@@ -222,6 +222,7 @@ pub enum Overlay {
     PublishRelease,
     DeleteReleaseAsset,
     CommitFile,
+    CommitDetail,
     NotificationDetail,
     Topics,
 }
@@ -442,6 +443,7 @@ pub enum Action {
     ToggleTreeFullscreen,
     FocusRepoPane(RepoPane),
     OpenExternal(String),
+    CopyCommitHash,
     OpenProfile(String),
     ForkRepo,
     ConfirmFork,
@@ -1280,6 +1282,11 @@ enum Msg {
         sha: String,
         result: Result<CommitDetail, String>,
     },
+    CommitStatuses {
+        name: String,
+        branch: String,
+        result: Result<HashMap<String, String>, String>,
+    },
     Notifications {
         all: bool,
         result: Result<Vec<Notification>, String>,
@@ -1641,10 +1648,14 @@ pub struct App {
     pub commit_branch: String,
     pub commit_selected: usize,
     pub commit_scroll: u16,
+    pub commit_scroll_max: u16,
+    pub commit_statuses: HashMap<String, String>,
+    pub commit_detail_focus_files: bool,
     pub commit_detail: Option<CommitDetail>,
     pub commit_detail_for: Option<String>,
     pub commit_detail_loading: Option<String>,
     pub commit_file: Option<usize>,
+    pub commit_file_from_detail: bool,
     pub commit_file_scroll: u16,
     pub commit_file_scroll_max: u16,
     pending_commit_detail: Option<PendingCommitDetail>,
@@ -2002,10 +2013,14 @@ impl App {
             commit_branch: String::new(),
             commit_selected: 0,
             commit_scroll: 0,
+            commit_scroll_max: 0,
+            commit_statuses: HashMap::new(),
+            commit_detail_focus_files: false,
             commit_detail: None,
             commit_detail_for: None,
             commit_detail_loading: None,
             commit_file: None,
+            commit_file_from_detail: false,
             commit_file_scroll: 0,
             commit_file_scroll_max: 0,
             pending_commit_detail: None,
@@ -2367,7 +2382,9 @@ impl App {
                         self.commits_fetched_at = Some(now_epoch());
                         self.clamp_commit_selection();
                         self.commit_scroll = 0;
+                        self.commit_scroll_max = 0;
                         self.refresh_cache_stats();
+                        self.fetch_commit_statuses();
                         if self.page == Page::Commits {
                             self.schedule_commit_detail(false);
                             self.set_status(
@@ -3105,6 +3122,20 @@ impl App {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
+                }
+            }
+            Msg::CommitStatuses {
+                name,
+                branch,
+                result,
+            } => {
+                let current = self.commit_repo.as_ref().map(Repo::display_full_name);
+                if current.as_deref() != Some(name.as_str()) || self.commit_branch != branch {
+                    return;
+                }
+                // CI 状态只是装饰，失败就保持灰球，不打断主人看提交喵~
+                if let Ok(statuses) = result {
+                    self.commit_statuses = statuses;
                 }
             }
             Msg::Notifications { all, result } => {
@@ -7299,6 +7330,8 @@ impl App {
             self.commits_fetched_at = None;
             self.commit_selected = 0;
             self.commit_scroll = 0;
+            self.commit_scroll_max = 0;
+            self.commit_statuses.clear();
             self.commit_detail = None;
             self.commit_detail_for = None;
             self.commit_detail_loading = None;
@@ -7336,6 +7369,7 @@ impl App {
             .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
             .unwrap_or(false);
         if !force && fresh {
+            self.fetch_commit_statuses();
             return;
         }
         self.commits_loading = Some(key);
@@ -7346,6 +7380,36 @@ impl App {
         std::thread::spawn(move || {
             let result = client.commits(&name, &branch, limit, private);
             let _ = tx.send(Msg::Commits {
+                name,
+                branch,
+                result,
+            });
+        });
+    }
+
+    fn fetch_commit_statuses(&mut self) {
+        if !self.client.token_present() {
+            return;
+        }
+        let Some(repo) = self.commit_repo.clone() else {
+            return;
+        };
+        let shas: Vec<String> = self
+            .commits
+            .iter()
+            .map(|commit| commit.sha.clone())
+            .filter(|sha| !sha.is_empty())
+            .collect();
+        if shas.is_empty() {
+            return;
+        }
+        let name = repo.display_full_name();
+        let branch = self.commit_branch.clone();
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        std::thread::spawn(move || {
+            let result = client.commit_statuses(&name, &shas);
+            let _ = tx.send(Msg::CommitStatuses {
                 name,
                 branch,
                 result,
@@ -7404,6 +7468,7 @@ impl App {
         self.commit_selected =
             (self.commit_selected as i32 + delta).clamp(0, len as i32 - 1) as usize;
         self.commit_scroll = 0;
+        self.commit_scroll_max = 0;
         self.schedule_commit_detail(false);
     }
 
@@ -7414,7 +7479,13 @@ impl App {
         }
         self.commit_selected = index.min(len - 1);
         self.commit_scroll = 0;
+        self.commit_scroll_max = 0;
         self.schedule_commit_detail(false);
+    }
+
+    pub fn scroll_commit_message(&mut self, delta: i32) {
+        let max = self.commit_scroll_max as i32;
+        self.commit_scroll = (self.commit_scroll as i32 + delta).clamp(0, max) as u16;
     }
 
     pub fn open_commit_file(&mut self, index: usize) {
@@ -7425,10 +7496,54 @@ impl App {
         if !available {
             return;
         }
+        self.commit_file_from_detail = self.overlay == Some(Overlay::CommitDetail);
         self.commit_file = Some(index);
         self.commit_file_scroll = 0;
         self.commit_file_scroll_max = 0;
         self.overlay = Some(Overlay::CommitFile);
+    }
+
+    fn selected_commit_detail(&self) -> Option<&CommitDetail> {
+        let commit = self.selected_commit()?;
+        self.commit_detail
+            .as_ref()
+            .filter(|detail| detail.sha == commit.sha || detail.sha.is_empty())
+    }
+
+    pub fn open_commit_detail_view(&mut self) {
+        if self.selected_commit().is_none() {
+            self.set_status(StatusKind::Info, "先挑一个提交嘛喵~");
+            return;
+        }
+        self.schedule_commit_detail(false);
+        self.overlay = Some(Overlay::CommitDetail);
+        self.commit_scroll = 0;
+        self.commit_scroll_max = 0;
+        self.commit_detail_focus_files = false;
+        self.commit_file_from_detail = false;
+        let has_files = self
+            .selected_commit_detail()
+            .is_some_and(|detail| !detail.files.is_empty());
+        self.commit_file = has_files.then_some(0);
+    }
+
+    pub fn move_commit_view_file(&mut self, delta: i32) {
+        let Some(detail) = self.selected_commit_detail() else {
+            return;
+        };
+        let len = detail.files.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.commit_file.unwrap_or(0) as i32;
+        self.commit_file = Some((current + delta).clamp(0, len as i32 - 1) as usize);
+    }
+
+    pub fn open_commit_view_file(&mut self) {
+        let Some(index) = self.commit_file else {
+            return;
+        };
+        self.open_commit_file(index);
     }
 
     pub fn commit_file_scroll_by(&mut self, delta: i32) {
@@ -7665,6 +7780,8 @@ impl App {
         self.commit_repo = None;
         self.commit_selected = 0;
         self.commit_scroll = 0;
+        self.commit_scroll_max = 0;
+        self.commit_statuses.clear();
         self.commit_detail = None;
         self.commit_detail_for = None;
         self.commit_detail_loading = None;
@@ -9719,6 +9836,21 @@ impl App {
             self.commit_file_scroll_by(3 * delta);
             return;
         }
+        if self.overlay == Some(Overlay::CommitDetail) {
+            if delta != 0
+                && self.layout.contains(self.layout.list, x, y)
+                && self
+                    .selected_commit_detail()
+                    .is_some_and(|detail| !detail.files.is_empty())
+            {
+                self.commit_detail_focus_files = true;
+                self.move_commit_view_file(delta.signum());
+            } else {
+                self.commit_detail_focus_files = false;
+                self.scroll_commit_message(3 * delta);
+            }
+            return;
+        }
         if self.overlay == Some(Overlay::RepoLanguages) {
             let viewport = self.repo_language_viewport.max(1);
             let max = self.repo_languages.len().saturating_sub(viewport);
@@ -9788,6 +9920,14 @@ impl App {
         if self.page == Page::Notifications {
             if layout.contains(layout.list, x, y) && delta != 0 {
                 self.move_notification_selection(delta.signum());
+            }
+            return;
+        }
+        if self.page == Page::Commits {
+            if layout.contains(layout.detail, x, y) && delta != 0 {
+                self.scroll_commit_message(3 * delta.signum());
+            } else if layout.contains(layout.list, x, y) && delta != 0 {
+                self.move_commit_selection(delta.signum());
             }
             return;
         }
@@ -11307,8 +11447,13 @@ impl App {
         if self.overlay == Some(Overlay::CommitFile) {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
-                    self.overlay = None;
-                    self.commit_file = None;
+                    if self.commit_file_from_detail {
+                        self.overlay = Some(Overlay::CommitDetail);
+                        self.commit_file_from_detail = false;
+                    } else {
+                        self.overlay = None;
+                        self.commit_file = None;
+                    }
                 }
                 KeyCode::Up | KeyCode::Char('k') => self.commit_file_scroll_by(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.commit_file_scroll_by(1),
@@ -11319,6 +11464,69 @@ impl App {
                     self.commit_file_scroll = self.commit_file_scroll_max;
                 }
                 KeyCode::Char('o') => self.open_selected_commit(),
+                _ => {}
+            }
+            return;
+        }
+        if self.overlay == Some(Overlay::CommitDetail) {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.overlay = None;
+                    self.commit_file = None;
+                    self.commit_scroll = 0;
+                    self.commit_detail_focus_files = false;
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    let has_files = self
+                        .selected_commit_detail()
+                        .is_some_and(|detail| !detail.files.is_empty());
+                    self.commit_detail_focus_files = has_files && !self.commit_detail_focus_files;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if self.commit_detail_focus_files {
+                        self.move_commit_view_file(-1);
+                    } else {
+                        self.scroll_commit_message(-1);
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if self.commit_detail_focus_files {
+                        self.move_commit_view_file(1);
+                    } else {
+                        self.scroll_commit_message(1);
+                    }
+                }
+                KeyCode::PageUp => {
+                    if self.commit_detail_focus_files {
+                        self.move_commit_view_file(-5);
+                    } else {
+                        self.scroll_commit_message(-10);
+                    }
+                }
+                KeyCode::PageDown => {
+                    if self.commit_detail_focus_files {
+                        self.move_commit_view_file(5);
+                    } else {
+                        self.scroll_commit_message(10);
+                    }
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    if self.commit_detail_focus_files {
+                        self.move_commit_view_file(-9999);
+                    } else {
+                        self.commit_scroll = 0;
+                    }
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    if self.commit_detail_focus_files {
+                        self.move_commit_view_file(9999);
+                    } else {
+                        self.commit_scroll = self.commit_scroll_max;
+                    }
+                }
+                KeyCode::Enter => self.open_commit_view_file(),
+                KeyCode::Char('o') => self.open_selected_commit(),
+                KeyCode::Char('y') => self.copy_commit_sha(),
                 _ => {}
             }
             return;
@@ -12321,7 +12529,7 @@ impl App {
                 Page::Account => self.open_profile(),
                 Page::Actions => self.open_action_run(None),
                 Page::Issues => self.open_selected_issue(),
-                Page::Commits => self.open_selected_commit(),
+                Page::Commits => self.open_commit_detail_view(),
                 Page::ReleaseDetail => self.download_selected_release_asset(),
                 Page::Notifications => self.open_selected_notification_detail(),
                 Page::IssueDetail => self.start_issue_comment(),
@@ -12485,7 +12693,7 @@ impl App {
                 self.action_jobs_scroll = self.action_jobs_scroll.saturating_sub(10);
             }
             Page::Issues => self.move_issue_selection(-5),
-            Page::Commits => self.move_commit_selection(-5),
+            Page::Commits => self.scroll_commit_message(-10),
             Page::ReleaseDetail => {
                 self.release_scroll = self.release_scroll.saturating_sub(10);
             }
@@ -12511,7 +12719,7 @@ impl App {
                     (self.action_jobs_scroll + 10).min(self.action_jobs_scroll_max);
             }
             Page::Issues => self.move_issue_selection(5),
-            Page::Commits => self.move_commit_selection(5),
+            Page::Commits => self.scroll_commit_message(10),
             Page::ReleaseDetail => {
                 self.release_scroll = (self.release_scroll + 10).min(self.release_scroll_max);
             }
@@ -13368,6 +13576,7 @@ impl App {
             Action::ToggleTreeFullscreen => self.toggle_tree_fullscreen(),
             Action::FocusRepoPane(pane) => self.set_repo_pane(pane),
             Action::OpenExternal(url) => self.open_external_url(&url),
+            Action::CopyCommitHash => self.copy_commit_sha(),
             Action::OpenProfile(login) => self.open_user_profile(login),
             Action::ForkRepo => self.open_fork_repo(),
             Action::ConfirmFork => self.confirm_fork_repo(),
@@ -13492,7 +13701,20 @@ impl App {
                     self.open_selected_issue();
                 }
             }
-            Action::SelectCommit(index) => self.select_commit(index),
+            Action::SelectCommit(index) => {
+                let key = format!("commit:{index}");
+                let now = Instant::now();
+                let double = self
+                    .last_click
+                    .as_ref()
+                    .map(|(at, last)| at.elapsed() < Duration::from_millis(420) && last == &key)
+                    .unwrap_or(false);
+                self.last_click = Some((now, key));
+                self.select_commit(index);
+                if double {
+                    self.open_commit_detail_view();
+                }
+            }
             Action::OpenCommitFile(index) => self.open_commit_file(index),
             Action::SetIssueKind(kind) => self.set_issue_kind(kind),
             Action::SetIssueState(state) => self.set_issue_state(state),
