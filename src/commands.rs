@@ -13,21 +13,45 @@ use std::process::Command;
 
 pub fn status(path: &Path) -> Result<(), String> {
     let repo = LocalRepo::open(path)?;
-    println!("{}  [{}]", repo.display_root(), repo.branch);
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {}  {}  {}",
+        p.fg(paint::MAUVE, icons::REPO),
+        p.bold(&repo.display_root()),
+        p.fg(
+            paint::LAVENDER,
+            &format!(
+                "[{}]",
+                if repo.branch.is_empty() {
+                    "HEAD"
+                } else {
+                    &repo.branch
+                }
+            )
+        )
+    );
     if !repo.upstream.is_empty() {
-        let mut tracking = format!("upstream {}", repo.upstream);
+        let mut tracking = vec![p.fg(paint::SUBTEXT, &repo.upstream)];
         if repo.ahead > 0 {
-            tracking.push_str(&format!("  ahead {}", repo.ahead));
+            tracking.push(p.fg(paint::GREEN, &format!("↑{}", repo.ahead)));
         }
         if repo.behind > 0 {
-            tracking.push_str(&format!("  behind {}", repo.behind));
+            tracking.push(p.fg(paint::YELLOW, &format!("↓{}", repo.behind)));
         }
-        println!("{tracking}");
+        if repo.ahead == 0 && repo.behind == 0 {
+            tracking.push(p.fg(paint::GREEN, "同步"));
+        }
+        println!("  {}", tracking.join(" · "));
     }
     if repo.files.is_empty() {
-        println!("工作区干干净净喵~");
+        println!(
+            "  {}",
+            p.fg(paint::GREEN, &format!("{} 工作区干干净净喵~", icons::CHECK))
+        );
         return Ok(());
     }
+    println!();
     for file in &repo.files {
         let mark = if file.untracked() {
             "??".to_string()
@@ -36,21 +60,40 @@ pub fn status(path: &Path) -> Result<(), String> {
                 .trim()
                 .to_string()
         };
-        println!("{:<2}  {:<6} {}", mark, file.status_label(), file.path);
+        let label = file.status_label();
+        let color = status_color(&label);
+        let pad = " ".repeat(6usize.saturating_sub(format::text_width(&label)));
+        println!(
+            "  {}  {}{}  {}",
+            p.fg(color, &format!("{mark:<2}")),
+            p.fg(color, &label),
+            pad,
+            p.fg(paint::TEXT, &file.path)
+        );
     }
     Ok(())
 }
 
 pub fn log(path: &Path, limit: usize) -> Result<(), String> {
     let repo = LocalRepo::open(path)?;
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::MAUVE, icons::COMMIT),
+        p.bold(&repo.display_root())
+    );
+    println!();
     if repo.commits.is_empty() {
-        println!("还没有提交喵~");
+        println!("  {}", p.dim("还没有提交喵~"));
         return Ok(());
     }
     for commit in repo.commits.iter().take(limit) {
         println!(
-            "{}  {}  ({}, {})",
-            commit.short, commit.summary, commit.author, commit.when
+            "  {}  {}{}",
+            p.fg(paint::YELLOW, &commit.short),
+            p.fg(paint::TEXT, &commit.summary),
+            p.dim(&format!("  {} · {}", commit.author, commit.when))
         );
     }
     Ok(())
@@ -58,16 +101,30 @@ pub fn log(path: &Path, limit: usize) -> Result<(), String> {
 
 pub fn tags(path: &Path) -> Result<(), String> {
     let repo = LocalRepo::open(path)?;
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::MAUVE, icons::TAG),
+        p.bold(&repo.display_root())
+    );
+    println!();
     if repo.tags.is_empty() {
-        println!("还没有标签喵~");
+        println!("  {}", p.dim("还没有标签喵~"));
         return Ok(());
     }
     for tag in &repo.tags {
-        if tag.subject.is_empty() {
-            println!("{}  {}", tag.name, tag.when);
+        let subject = if tag.subject.is_empty() || tag.subject == tag.name {
+            String::new()
         } else {
-            println!("{}  {}  {}", tag.name, tag.when, tag.subject);
-        }
+            format!("  {}", p.fg(paint::TEXT, &tag.subject))
+        };
+        println!(
+            "  {}  {}{}",
+            p.fg(paint::LAVENDER, &tag.name),
+            p.fg(paint::SUBTEXT, &tag.when),
+            subject
+        );
     }
     Ok(())
 }
@@ -75,7 +132,8 @@ pub fn tags(path: &Path) -> Result<(), String> {
 pub fn push(path: &Path) -> Result<(), String> {
     let repo = LocalRepo::open(path)?;
     let message = local_ops::push(&repo.root, &repo.branch)?;
-    println!("{message}");
+    let p = Paint::auto();
+    println!("  {} {}", p.fg(paint::GREEN, icons::CHECK), message);
     Ok(())
 }
 
@@ -435,16 +493,34 @@ pub fn config(action: ConfigAction) -> Result<(), String> {
             config
                 .save(&paths)
                 .map_err(|err| format!("配置没存上喵~：{err}"))?;
-            println!("{key} = {}", config_value(&config, &key)?);
+            let p = Paint::auto();
+            println!(
+                "  {} {} = {}",
+                p.fg(paint::GREEN, icons::CHECK),
+                p.fg(paint::LAVENDER, &key),
+                p.fg(paint::TEXT, &config_value(&config, &key)?)
+            );
             return Ok(());
         }
         ConfigAction::Summary => {}
     }
-    println!("配置文件：{}", format::display_path(&paths.config_file()));
-    println!("主题：{}", config.theme);
-    println!("代理：{}", config.proxy);
-    println!("下载目录：{}", config.download_dir);
-    println!("提交条数：{}", config.commit_limit);
+    let p = Paint::auto();
+    println!();
+    println!("  {}  {}", p.fg(paint::MAUVE, icons::COGS), p.bold("配置"));
+    println!();
+    row(
+        p,
+        "文件",
+        &p.fg(paint::TEXT, &format::display_path(&paths.config_file())),
+    );
+    row(p, "主题", &p.fg(paint::TEXT, &config.theme));
+    row(p, "代理", &p.fg(paint::TEXT, &config.proxy));
+    row(p, "下载", &p.fg(paint::TEXT, &config.download_dir));
+    row(
+        p,
+        "提交",
+        &p.fg(paint::TEXT, &config.commit_limit.to_string()),
+    );
     Ok(())
 }
 
@@ -533,24 +609,33 @@ pub fn remote_commits(repo: &str, limit: usize) -> Result<(), String> {
     let paths = Paths::discover();
     let config = Config::load(&paths);
     let client = ApiClient::new(config.proxy.clone());
-    let detail = client
-        .repository(repo, true)
-        .or_else(|_| client.repository(repo, false))?;
+    let detail = client.repository(repo, false)?;
     let branch = detail.default_branch.clone();
     let mut commits = client.commits(repo, &branch, limit, detail.private)?;
     crate::model::sort_commits_by_date(&mut commits);
-    println!("{repo} · {branch}");
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {}  {}  {}",
+        p.fg(paint::MAUVE, icons::COMMIT),
+        p.bold(repo),
+        p.fg(paint::LAVENDER, &branch)
+    );
+    println!();
     if commits.is_empty() {
-        println!("这个分支还没有提交喵~");
+        println!("  {}", p.dim("这个分支还没有提交喵~"));
         return Ok(());
     }
     for commit in commits {
         println!(
-            "{}  {}  ({}, {})",
-            commit.short_sha(),
-            commit.summary(),
-            commit.author_name(),
-            format::relative_time(&commit.date())
+            "  {}  {}{}",
+            p.fg(paint::YELLOW, commit.short_sha()),
+            p.fg(paint::TEXT, commit.summary()),
+            p.dim(&format!(
+                "  {} · {}",
+                commit.author_name(),
+                format::relative_time(commit.date())
+            ))
         );
     }
     Ok(())
@@ -560,57 +645,101 @@ pub fn remote_branches(repo: &str) -> Result<(), String> {
     let paths = Paths::discover();
     let config = Config::load(&paths);
     let client = ApiClient::new(config.proxy.clone());
-    let branches = client
-        .branches(repo, true)
-        .or_else(|_| client.branches(repo, false))?;
+    let branches = client.branches(repo, false)?;
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::MAUVE, icons::BRANCH),
+        p.bold(&format!("{repo} 的分支"))
+    );
+    println!();
     if branches.is_empty() {
-        println!("这个仓库还没有分支喵~");
+        println!("  {}", p.dim("这个仓库还没有分支喵~"));
         return Ok(());
     }
+    let count = branches.len();
     for branch in branches {
         let sha = branch.commit.sha.get(..7).unwrap_or(&branch.commit.sha);
-        println!("{}  {}", branch.name, sha);
+        println!("  {}  {}", p.fg(paint::LAVENDER, &branch.name), p.dim(sha));
     }
+    println!();
+    println!("  {}", p.dim(&format!("这次取到 {count} 个分支喵~")));
     Ok(())
 }
 
 pub fn switch_branch(path: &Path, branch: &str) -> Result<(), String> {
     let repo = LocalRepo::open(path)?;
     local_ops::checkout(&repo.root, branch)?;
-    println!("切到 {branch} 分支啦喵~");
+    let p = Paint::auto();
+    println!(
+        "  {} 切到 {} 分支啦喵~",
+        p.fg(paint::GREEN, icons::CHECK),
+        p.fg(paint::LAVENDER, branch)
+    );
     Ok(())
 }
 
 pub fn cache(action: CacheAction) -> Result<(), String> {
     let paths = Paths::discover();
     let cache = Cache::new(paths.cache_dir().to_path_buf());
+    let p = Paint::auto();
     match action {
         CacheAction::Path => {
             println!("{}", format::display_path(paths.cache_dir()));
         }
         CacheAction::Stats => {
             let stats = cache.stats();
-            println!("缓存目录：{}", format::display_path(paths.cache_dir()));
+            println!();
             println!(
-                "{} 个文件 · {}",
-                stats.files,
-                format::format_size(stats.bytes)
+                "  {}  {}",
+                p.fg(paint::MAUVE, icons::DATABASE),
+                p.bold("缓存")
+            );
+            println!();
+            row(
+                p,
+                "目录",
+                &p.fg(paint::TEXT, &format::display_path(paths.cache_dir())),
+            );
+            row(
+                p,
+                "内容",
+                &p.fg(
+                    paint::TEXT,
+                    &format!(
+                        "{} 个文件 · {}",
+                        stats.files,
+                        format::format_size(stats.bytes)
+                    ),
+                ),
             );
         }
         CacheAction::Clear => {
             cache
                 .clear()
                 .map_err(|err| format!("缓存没清掉喵~：{err}"))?;
-            println!("缓存清掉啦喵~");
+            println!(
+                "  {} {}",
+                p.fg(paint::GREEN, icons::CHECK),
+                p.fg(paint::GREEN, "缓存清掉啦喵~")
+            );
         }
         CacheAction::Prune => {
             let removed = cache
                 .prune_prefixes(&[""], STALE_CACHE_SECS)
                 .map_err(|err| format!("旧缓存没清掉喵~：{err}"))?;
             println!(
-                "7 天前的旧缓存清掉啦：{} 个文件 · {}喵~",
-                removed.files,
-                format::format_size(removed.bytes)
+                "  {} {}",
+                p.fg(paint::GREEN, icons::CHECK),
+                p.fg(
+                    paint::GREEN,
+                    &format!(
+                        "7 天前的旧缓存清掉啦：{} 个文件 · {}喵~",
+                        removed.files,
+                        format::format_size(removed.bytes)
+                    )
+                )
             );
         }
     }
@@ -640,24 +769,45 @@ pub fn doctor() -> Result<(), String> {
                 .filter(|token| !token.is_empty())
         })
         .is_some();
-    println!("gxt {}", env!("CARGO_PKG_VERSION"));
-    println!("git：{git}");
+    let p = Paint::auto();
+    let login = if token {
+        p.fg(paint::GREEN, "已登录喵~")
+    } else {
+        p.fg(paint::RED, "未登录喵~")
+    };
+    let git_value = if git.starts_with("没有找到") {
+        p.fg(paint::RED, &git)
+    } else {
+        p.fg(paint::TEXT, &git)
+    };
+    println!();
     println!(
-        "GitHub 登录：{}",
-        if token {
-            "已登录喵~"
-        } else {
-            "未登录喵~"
-        }
+        "  {}  {}",
+        p.fg(paint::MAUVE, icons::COGS),
+        p.bold(&format!("gxt {} 环境自检", env!("CARGO_PKG_VERSION")))
     );
-    println!("主题：{}", config.theme);
-    println!("代理：{}", config.proxy);
-    println!("配置文件：{}", format::display_path(&paths.config_file()));
-    println!(
-        "缓存目录：{}（{} 个文件 · {}）",
-        format::display_path(paths.cache_dir()),
-        stats.files,
-        format::format_size(stats.bytes)
+    println!();
+    row(p, "git", &git_value);
+    row(p, "登录", &login);
+    row(p, "主题", &p.fg(paint::TEXT, &config.theme));
+    row(p, "代理", &p.fg(paint::TEXT, &config.proxy));
+    row(
+        p,
+        "配置",
+        &p.fg(paint::TEXT, &format::display_path(&paths.config_file())),
+    );
+    row(
+        p,
+        "缓存",
+        &p.fg(
+            paint::TEXT,
+            &format!(
+                "{}（{} 个文件 · {}）",
+                format::display_path(paths.cache_dir()),
+                stats.files,
+                format::format_size(stats.bytes)
+            ),
+        ),
     );
     Ok(())
 }
@@ -667,6 +817,22 @@ fn env_token() -> Option<String> {
         .iter()
         .find_map(|key| std::env::var(key).ok())
         .filter(|value| !value.trim().is_empty())
+}
+
+fn row(p: Paint, label: &str, value: &str) {
+    let pad = " ".repeat(6usize.saturating_sub(format::text_width(label)));
+    println!("  {}  {}{}", p.fg(paint::OVERLAY, label), pad, value);
+}
+
+fn status_color(label: &str) -> &'static str {
+    match label {
+        "新增" => paint::GREEN,
+        "修改" => paint::YELLOW,
+        "删除" => paint::RED,
+        "重命名" | "复制" => paint::BLUE,
+        "未跟踪" => paint::MAUVE,
+        _ => paint::OVERLAY,
+    }
 }
 
 #[cfg(test)]

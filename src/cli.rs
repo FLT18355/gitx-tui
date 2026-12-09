@@ -86,9 +86,193 @@ pub enum Command {
         action: CacheAction,
     },
     Doctor,
-    Help,
+    Help {
+        topic: Option<String>,
+    },
     Version,
 }
+
+struct HelpTopic {
+    name: &'static str,
+    summary: &'static str,
+    usage: &'static [&'static str],
+    notes: &'static [&'static str],
+    examples: &'static [&'static str],
+}
+
+const HELP_TOPICS: &[HelpTopic] = &[
+    HelpTopic {
+        name: "open",
+        summary: "直接打开一个 GitHub 仓库喵~",
+        usage: &["gxt <owner/repo>", "gxt open <owner/repo>"],
+        notes: &[
+            "支持 owner/repo、GitHub HTTPS 链接和 .git 后缀喵~",
+            "打开后继续用 TUI 键位操作喵~",
+        ],
+        examples: &[
+            "gxt ratatui/ratatui",
+            "gxt open https://github.com/ratatui/ratatui",
+        ],
+    },
+    HelpTopic {
+        name: "search",
+        summary: "打开 GitHub 搜索页喵~",
+        usage: &["gxt search [关键词]", "gxt search --theme <主题> [关键词]"],
+        notes: &[
+            "不写关键词就打开空搜索页，输入后回车搜索喵~",
+            "搜索请求走配置里的 proxy 加速喵~",
+        ],
+        examples: &["gxt search", "gxt search ratatui"],
+    },
+    HelpTopic {
+        name: "clone",
+        summary: "走加速镜像克隆仓库喵~",
+        usage: &["gxt clone <owner/repo> [目录]"],
+        notes: &[
+            "默认克隆到当前目录下的仓库名目录喵~",
+            "初始克隆走 proxy 镜像，完成后 origin 指回 GitHub 喵~",
+        ],
+        examples: &[
+            "gxt clone ratatui/ratatui",
+            "gxt clone ratatui/ratatui ~/code/ratatui",
+        ],
+    },
+    HelpTopic {
+        name: "info",
+        summary: "看仓库概览喵~",
+        usage: &["gxt info <owner/repo>"],
+        notes: &["显示简介、星标、Fork、议题数、语言、分支、许可、更新时间和地址喵~"],
+        examples: &["gxt info ratatui/ratatui"],
+    },
+    HelpTopic {
+        name: "releases",
+        summary: "列出发行版喵~",
+        usage: &["gxt releases <owner/repo> [-n <条数>]"],
+        notes: &["默认 20 条，最多 100 条喵~", "草稿和预发布会带彩色徽章喵~"],
+        examples: &[
+            "gxt releases ratatui/ratatui",
+            "gxt releases ratatui/ratatui -n 5",
+        ],
+    },
+    HelpTopic {
+        name: "issues",
+        summary: "列出打开的议题喵~",
+        usage: &["gxt issues <owner/repo> [-n <条数>]"],
+        notes: &["只列打开的议题，不含合并请求喵~"],
+        examples: &["gxt issues ratatui/ratatui -n 5"],
+    },
+    HelpTopic {
+        name: "pulls",
+        summary: "列出打开的合并请求喵~",
+        usage: &["gxt pulls <owner/repo> [-n <条数>]"],
+        notes: &["只列打开的 PR，不含普通议题喵~"],
+        examples: &["gxt pulls ratatui/ratatui -n 5"],
+    },
+    HelpTopic {
+        name: "readme",
+        summary: "直接打印 README 喵~",
+        usage: &["gxt readme <owner/repo>"],
+        notes: &["读取默认分支的 README 并直接打印内容喵~"],
+        examples: &["gxt readme ratatui/ratatui"],
+    },
+    HelpTopic {
+        name: "status",
+        summary: "查看本地仓库状态喵~",
+        usage: &["gxt status [路径]"],
+        notes: &[
+            "路径省略时使用当前目录喵~",
+            "显示分支、上游、领先落后和改动文件喵~",
+        ],
+        examples: &["gxt status", "gxt status ~/code/ratatui"],
+    },
+    HelpTopic {
+        name: "log",
+        summary: "看本地最近提交喵~",
+        usage: &["gxt log [路径] [-n <条数>]"],
+        notes: &["默认显示 20 条提交喵~"],
+        examples: &["gxt log", "gxt log . -n 50"],
+    },
+    HelpTopic {
+        name: "tags",
+        summary: "看本地标签喵~",
+        usage: &["gxt tags [路径]"],
+        notes: &["按 git 返回顺序显示标签和指向说明喵~"],
+        examples: &["gxt tags", "gxt tags ~/code/ratatui"],
+    },
+    HelpTopic {
+        name: "push",
+        summary: "推送当前分支喵~",
+        usage: &["gxt push [路径]"],
+        notes: &["有上游就直接 push，没有就 push -u origin <当前分支> 喵~"],
+        examples: &["gxt push"],
+    },
+    HelpTopic {
+        name: "switch",
+        summary: "切换本地分支喵~",
+        usage: &["gxt switch <分支> [路径]"],
+        notes: &["等价于 git switch <分支> 喵~"],
+        examples: &["gxt switch main", "gxt switch dev ~/code/ratatui"],
+    },
+    HelpTopic {
+        name: "commits",
+        summary: "看远端仓库提交喵~",
+        usage: &["gxt commits <owner/repo> [-n <条数>]"],
+        notes: &["读取默认分支的远端提交，接口走加速喵~"],
+        examples: &["gxt commits ratatui/ratatui -n 10"],
+    },
+    HelpTopic {
+        name: "branches",
+        summary: "看远端仓库分支喵~",
+        usage: &["gxt branches <owner/repo>"],
+        notes: &["列出远端分支和最新提交短哈希，接口走加速喵~"],
+        examples: &["gxt branches ratatui/ratatui"],
+    },
+    HelpTopic {
+        name: "config",
+        summary: "查看或修改配置喵~",
+        usage: &[
+            "gxt config",
+            "gxt config show",
+            "gxt config path",
+            "gxt config get <键>",
+            "gxt config set <键> <值>",
+        ],
+        notes: &[
+            "show 直接打印配置文件原文喵~",
+            "get/set 支持 theme、proxy、transparent、各 TTL、路径和发行版默认值喵~",
+        ],
+        examples: &[
+            "gxt config show",
+            "gxt config get theme",
+            "gxt config set theme violet",
+        ],
+    },
+    HelpTopic {
+        name: "cache",
+        summary: "查看或清理缓存喵~",
+        usage: &["gxt cache [stats|path|clear|prune]"],
+        notes: &[
+            "stats 看文件数和占用喵~",
+            "path 打印缓存目录喵~",
+            "clear 全清，prune 只清 7 天前的旧缓存喵~",
+        ],
+        examples: &["gxt cache stats", "gxt cache prune"],
+    },
+    HelpTopic {
+        name: "doctor",
+        summary: "环境自检喵~",
+        usage: &["gxt doctor"],
+        notes: &["检查 git、GitHub 登录、主题、代理、配置文件与缓存喵~"],
+        examples: &["gxt doctor"],
+    },
+    HelpTopic {
+        name: "settings",
+        summary: "打开全局设置 TUI 喵~",
+        usage: &["gxt settings [--theme <主题>]"],
+        notes: &["设置保存到 ~/.config/gitx-tui/config.toml 喵~"],
+        examples: &["gxt settings", "gxt settings --theme violet"],
+    },
+];
 
 pub fn parse<I>(args: I) -> Result<Command, String>
 where
@@ -98,9 +282,11 @@ where
     let mut theme = None;
     let mut limit = 20;
     let mut positional: Vec<String> = Vec::new();
+    let mut help = false;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "-h" | "--help" | "help" => return Ok(Command::Help),
+            "-h" | "--help" => help = true,
+            "help" if positional.is_empty() => help = true,
             "-V" | "--version" | "version" => return Ok(Command::Version),
             "--theme" => {
                 let value = iter
@@ -127,6 +313,25 @@ where
             }
             _ => positional.push(arg),
         }
+    }
+    if help {
+        let topic = match positional.as_slice() {
+            [] => None,
+            [topic] => {
+                let topic = topic.trim().to_ascii_lowercase();
+                if !HELP_TOPICS.iter().any(|item| item.name == topic) {
+                    let names = HELP_TOPICS
+                        .iter()
+                        .map(|item| item.name)
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    return Err(format!("没有这个帮助主题喵~可用：{names}"));
+                }
+                Some(topic)
+            }
+            _ => return Err("help 后面只能带一个命令名喵~".to_string()),
+        };
+        return Ok(Command::Help { topic });
     }
     let path = |value: &str| PathBuf::from(value);
     let repo_arg = |command: &str, rest: &[String]| match rest {
@@ -281,8 +486,46 @@ fn validate_theme(value: String) -> Result<String, String> {
     }
 }
 
-pub fn print_help() {
+pub fn print_help(topic: Option<&str>) {
     let p = Paint::auto();
+    if let Some(topic) = topic
+        && let Some(topic) = HELP_TOPICS.iter().find(|item| item.name == topic)
+    {
+        print_topic_help(p, topic);
+        return;
+    }
+    print_global_help(p);
+}
+
+fn print_topic_help(p: Paint, topic: &HelpTopic) {
+    println!(
+        "{}  {}",
+        p.bold(&p.fg(paint::LAVENDER, &format!("gxt {}", topic.name))),
+        p.dim(topic.summary)
+    );
+    println!();
+    println!("{}", p.fg(paint::MAUVE, "用法"));
+    for usage in topic.usage {
+        println!("  {}", p.fg(paint::BLUE, usage));
+    }
+    println!();
+    println!("{}", p.fg(paint::MAUVE, "说明"));
+    for note in topic.notes {
+        println!("  {}", p.fg(paint::TEXT, note));
+    }
+    println!();
+    println!("{}", p.fg(paint::MAUVE, "示例"));
+    for example in topic.examples {
+        println!("  {}", p.fg(paint::SUBTEXT, example));
+    }
+    println!();
+    println!(
+        "{}",
+        p.dim("gxt help <命令> 看别的命令 · gxt --help 看全部喵~")
+    );
+}
+
+fn print_global_help(p: Paint) {
     println!(
         "{}  {}",
         p.bold(&p.fg(
@@ -330,6 +573,7 @@ pub fn print_help() {
 
     println!();
     section("小工具");
+    row("gxt help <命令>", "查看某个子命令的详细用法喵~");
     row("gxt config show", "查看配置文件喵~");
     row("gxt config path", "配置文件在哪喵~");
     row("gxt config get <键>", "读取一项配置喵~");
@@ -344,7 +588,7 @@ pub fn print_help() {
         "--theme <主题>",
         "latte / frappe / macchiato / mocha / violet 或自定义名喵~",
     );
-    row("-h, --help", "显示本帮助喵~");
+    row("-h, --help", "显示帮助；gxt <命令> -h 看子命令喵~");
     row("-V, --version", "显示版本喵~");
 
     println!();
@@ -383,7 +627,32 @@ mod tests {
             } if theme == "latte"
         ));
         assert!(parse(args(&["/tmp/demo", "--theme=mocha"])).is_err());
-        assert!(matches!(parse(args(&["--help"])).unwrap(), Command::Help));
+        assert!(matches!(
+            parse(args(&["--help"])).unwrap(),
+            Command::Help { topic: None }
+        ));
+    }
+
+    #[test]
+    fn parses_help_topics() {
+        assert!(matches!(
+            parse(args(&["help", "clone"])).unwrap(),
+            Command::Help { topic: Some(topic) } if topic == "clone"
+        ));
+        assert!(matches!(
+            parse(args(&["clone", "-h"])).unwrap(),
+            Command::Help { topic: Some(topic) } if topic == "clone"
+        ));
+        assert!(matches!(
+            parse(args(&["releases", "--help"])).unwrap(),
+            Command::Help { topic: Some(topic) } if topic == "releases"
+        ));
+        assert!(matches!(
+            parse(args(&["help"])).unwrap(),
+            Command::Help { topic: None }
+        ));
+        assert!(parse(args(&["help", "nope"])).is_err());
+        assert!(parse(args(&["help", "clone", "extra"])).is_err());
     }
 
     #[test]

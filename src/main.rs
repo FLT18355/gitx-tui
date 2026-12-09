@@ -36,8 +36,8 @@ fn main() -> Result<()> {
         }
     };
     let command = match command {
-        Command::Help => {
-            cli::print_help();
+        Command::Help { topic } => {
+            cli::print_help(topic.as_deref());
             return Ok(());
         }
         Command::Version => {

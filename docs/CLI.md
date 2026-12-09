@@ -36,8 +36,19 @@
 | --- | --- |
 | `--theme <latte\|frappe\|macchiato\|mocha\|violet>` | 指定主题 |
 | `-n`, `--limit <条数>` | `log` 显示条数，默认 20 |
-| `-h`, `--help` | 显示 CLI 帮助 |
+| `-h`, `--help` | 显示帮助；`gxt <命令> -h` 看子命令详情 |
 | `-V`, `--version` | 显示版本 |
+
+## 子命令帮助
+
+```bash
+gxt help             # 全部命令
+gxt help clone       # 某个命令的用法、说明和示例
+gxt clone -h         # 等价写法
+gxt --help releases
+```
+
+帮助主题：`open` / `search` / `clone` / `info` / `releases` / `issues` / `pulls` / `readme` / `status` / `log` / `tags` / `push` / `switch` / `commits` / `branches` / `config` / `cache` / `doctor` / `settings`。
 
 ## 示例
 
