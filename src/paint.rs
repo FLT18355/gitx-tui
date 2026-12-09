@@ -1,0 +1,51 @@
+//! 终端 CLI 的彩色小刷子喵~只用 ANSI，不拉新依赖。
+use std::env;
+use std::io::IsTerminal;
+
+// Catppuccin Mocha 的常用色，跟 TUI 保持一致喵~
+pub const TEXT: &str = "\x1b[38;2;205;214;244m";
+pub const SUBTEXT: &str = "\x1b[38;2;166;173;200m";
+pub const OVERLAY: &str = "\x1b[38;2;108;112;134m";
+pub const LAVENDER: &str = "\x1b[38;2;180;190;254m";
+pub const MAUVE: &str = "\x1b[38;2;203;166;247m";
+pub const GREEN: &str = "\x1b[38;2;166;227;161m";
+pub const BLUE: &str = "\x1b[38;2;137;180;250m";
+
+const BOLD: &str = "\x1b[1m";
+const DIM: &str = "\x1b[2m";
+const RESET: &str = "\x1b[0m";
+
+#[derive(Clone, Copy)]
+pub struct Paint {
+    on: bool,
+}
+
+impl Paint {
+    pub fn auto() -> Self {
+        let no_color = env::var_os("NO_COLOR").is_some();
+        let dumb = env::var("TERM").is_ok_and(|term| term == "dumb");
+        Self {
+            on: std::io::stdout().is_terminal() && !no_color && !dumb,
+        }
+    }
+
+    fn wrap(self, prefix: &str, text: &str) -> String {
+        if self.on {
+            format!("{prefix}{text}{RESET}")
+        } else {
+            text.to_string()
+        }
+    }
+
+    pub fn fg(self, color: &str, text: &str) -> String {
+        self.wrap(color, text)
+    }
+
+    pub fn bold(self, text: &str) -> String {
+        self.wrap(BOLD, text)
+    }
+
+    pub fn dim(self, text: &str) -> String {
+        self.wrap(DIM, text)
+    }
+}

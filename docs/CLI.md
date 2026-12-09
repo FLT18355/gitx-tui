@@ -7,6 +7,10 @@
 | 命令 | 作用 |
 | --- | --- |
 | `gxt` | 打开 GitHub 工作台 |
+| `gxt <owner/repo>` | 直接打开这个仓库（也接受 GitHub 链接） |
+| `gxt open <owner/repo>` | 同上，显式写法 |
+| `gxt search [关键词]` | 打开搜索页；带关键词就直接搜索 |
+| `gxt clone <owner/repo> [目录]` | 走加速镜像克隆仓库，默认克隆到当前目录 |
 | `gxt settings` | 打开全局设置 TUI |
 | `gxt status [路径]` | 打印本地仓库状态 |
 | `gxt log [路径] [-n <条数>]` | 打印最近提交 |
@@ -34,6 +38,11 @@
 
 ```bash
 gxt
+gxt ratatui/ratatui
+gxt open https://github.com/ratatui/ratatui
+gxt search ratatui
+gxt clone ratatui/ratatui
+gxt clone ratatui/ratatui ~/code/ratatui
 gxt settings
 gxt status .
 gxt log . -n 50
@@ -49,6 +58,8 @@ gxt cache clear
 gxt cache prune
 gxt doctor
 ```
+
+`gxt clone` 默认把仓库克隆到当前目录，也可以给第二个参数指定目录。初始克隆地址来自配置里的 `proxy`，走加速镜像；完成后 `origin` 会指回干净的 GitHub 地址，后续拉取和推送按本机的 git 配置来喵~
 
 ## 退出码
 

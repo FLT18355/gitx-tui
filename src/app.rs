@@ -7718,6 +7718,37 @@ impl App {
         }
     }
 
+    /// CLI 直接按 owner/repo 打开仓库；细节等后台 `Detail` 回来后补全喵~
+    pub fn open_repo_by_name(&mut self, full_name: &str) {
+        let (owner, name) = full_name.split_once('/').unwrap_or(("", full_name));
+        let repo = Repo {
+            name: name.to_string(),
+            full_name: full_name.to_string(),
+            owner: crate::model::Owner {
+                login: owner.to_string(),
+                html_url: format!("https://github.com/{owner}"),
+            },
+            html_url: format!("https://github.com/{full_name}"),
+            clone_url: format!("https://github.com/{full_name}.git"),
+            ssh_url: format!("git@github.com:{full_name}.git"),
+            ..Repo::default()
+        };
+        self.open_repo(repo);
+    }
+
+    pub fn open_search(&mut self, query: Option<String>) {
+        self.navigate(Page::Search);
+        let Some(query) = query
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        else {
+            self.search_focus = true;
+            return;
+        };
+        self.search_input = TextInput::new(query);
+        self.perform_search(false);
+    }
+
     pub fn open_repo_page(&mut self) {
         let Some(repo) = self
             .page_repo
@@ -7789,7 +7820,10 @@ impl App {
         self.branches.clear();
         self.branches_fetched_at = None;
         self.branches_loading = None;
-        self.schedule_repo_extras(&repo, false);
+        // 只有 owner/repo 时先不拉树和 README，等详情带回默认分支再拉喵~
+        if !repo.default_branch.trim().is_empty() {
+            self.schedule_repo_extras(&repo, false);
+        }
         self.pending_detail = Some(PendingDetail {
             repo,
             at: Instant::now(),

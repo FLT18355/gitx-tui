@@ -3,8 +3,10 @@ use crate::cache::{Cache, STALE_CACHE_SECS};
 use crate::cli::{CacheAction, ConfigAction};
 use crate::config::{Config, Paths};
 use crate::format;
-use crate::local::LocalRepo;
+use crate::icons;
+use crate::local::{self, LocalRepo};
 use crate::local_ops;
+use crate::paint::{self, Paint};
 use crate::theme::Theme;
 use std::path::Path;
 use std::process::Command;
@@ -74,6 +76,80 @@ pub fn push(path: &Path) -> Result<(), String> {
     let repo = LocalRepo::open(path)?;
     let message = local_ops::push(&repo.root, &repo.branch)?;
     println!("{message}");
+    Ok(())
+}
+
+pub fn clone(repo: &str, dir: Option<&Path>) -> Result<(), String> {
+    let (full_name, name) = local::parse_repo_ref(repo)?;
+    let paths = Paths::discover();
+    let config = Config::load(&paths);
+    let target = match dir {
+        Some(path) => crate::config::expand_tilde(&path.to_string_lossy()),
+        None => std::env::current_dir()
+            .map_err(|err| format!("找不到当前目录喵~：{err}"))?
+            .join(&name),
+    };
+    let direct = format!("https://github.com/{full_name}.git");
+    let client = ApiClient::without_auth(config.proxy.clone());
+    let url = client.proxy_url(&direct);
+    let paint = Paint::auto();
+
+    println!();
+    println!(
+        "  {}",
+        paint.fg(paint::MAUVE, &format!("{} gxt clone", icons::DOWNLOAD))
+    );
+    println!(
+        "  {}  {}",
+        paint.fg(paint::OVERLAY, "仓库"),
+        paint.fg(paint::TEXT, &full_name)
+    );
+    println!(
+        "  {}  {}",
+        paint.fg(paint::OVERLAY, "来源"),
+        paint.fg(
+            paint::GREEN,
+            if url == direct {
+                "直连 GitHub"
+            } else {
+                "加速镜像"
+            }
+        )
+    );
+    println!(
+        "  {}  {}",
+        paint.fg(paint::OVERLAY, "位置"),
+        paint.fg(paint::SUBTEXT, &format::display_path(&target))
+    );
+    println!();
+
+    let status = Command::new("git")
+        .args(["clone", "--progress", "--"])
+        .arg(&url)
+        .arg(&target)
+        .status()
+        .map_err(|err| format!("跑不了 git 喵~：{err}"))?;
+    if !status.success() {
+        return Err(match status.code() {
+            Some(code) => format!("git clone 没成功喵~（退出码 {code}）"),
+            None => "git clone 被信号中断了喵~".to_string(),
+        });
+    }
+    if url != direct {
+        // 克隆时走镜像，origin 留干净的 GitHub 地址喵~
+        let _ = Command::new("git")
+            .arg("-C")
+            .arg(&target)
+            .args(["remote", "set-url", "origin", &direct])
+            .status();
+    }
+    println!();
+    println!("  {} 克隆完成喵~", paint.fg(paint::GREEN, icons::CHECK));
+    println!(
+        "  {}  {}",
+        paint.fg(paint::OVERLAY, "位置"),
+        paint.fg(paint::TEXT, &format::display_path(&target))
+    );
     Ok(())
 }
 

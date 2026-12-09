@@ -10,6 +10,7 @@ mod local;
 mod local_git;
 mod local_ops;
 mod model;
+mod paint;
 mod theme;
 mod ui;
 
@@ -52,12 +53,18 @@ fn main() -> Result<()> {
         }
         Command::Commits { repo, limit } => return finish(commands::remote_commits(&repo, limit)),
         Command::Branches { repo } => return finish(commands::remote_branches(&repo)),
+        Command::Clone { repo, dir } => {
+            return finish(commands::clone(&repo, dir.as_deref()));
+        }
         Command::Switch { branch, path } => {
             return finish(commands::switch_branch(&path, &branch));
         }
         Command::Cache { action } => return finish(commands::cache(action)),
         Command::Doctor => return finish(commands::doctor()),
-        command @ (Command::Github { .. } | Command::Settings { .. }) => command,
+        command @ (Command::Github { .. }
+        | Command::Settings { .. }
+        | Command::Open { .. }
+        | Command::Search { .. }) => command,
     };
 
     let paths = Paths::discover();
@@ -73,6 +80,18 @@ fn main() -> Result<()> {
         }
         Command::Settings { theme } => {
             let mut app = App::settings(paths, theme);
+            let result = run(&mut terminal, &mut app);
+            (result, app.exit_dir.take())
+        }
+        Command::Open { repo, theme } => {
+            let mut app = App::new(paths, theme);
+            app.open_repo_by_name(&repo);
+            let result = run(&mut terminal, &mut app);
+            (result, app.exit_dir.take())
+        }
+        Command::Search { query, theme } => {
+            let mut app = App::new(paths, theme);
+            app.open_search(query);
             let result = run(&mut terminal, &mut app);
             (result, app.exit_dir.take())
         }

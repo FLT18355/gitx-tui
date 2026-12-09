@@ -1,3 +1,4 @@
+use crate::paint::{self, Paint};
 use crate::theme::{FLAVORS, is_valid_name};
 use std::path::PathBuf;
 
@@ -18,17 +19,54 @@ pub enum ConfigAction {
 }
 
 pub enum Command {
-    Github { theme: Option<String> },
-    Settings { theme: Option<String> },
-    Status { path: PathBuf },
-    Log { path: PathBuf, limit: usize },
-    Tags { path: PathBuf },
-    Push { path: PathBuf },
-    Config { action: ConfigAction },
-    Commits { repo: String, limit: usize },
-    Branches { repo: String },
-    Switch { branch: String, path: PathBuf },
-    Cache { action: CacheAction },
+    Github {
+        theme: Option<String>,
+    },
+    Settings {
+        theme: Option<String>,
+    },
+    Open {
+        repo: String,
+        theme: Option<String>,
+    },
+    Search {
+        query: Option<String>,
+        theme: Option<String>,
+    },
+    Clone {
+        repo: String,
+        dir: Option<PathBuf>,
+    },
+    Status {
+        path: PathBuf,
+    },
+    Log {
+        path: PathBuf,
+        limit: usize,
+    },
+    Tags {
+        path: PathBuf,
+    },
+    Push {
+        path: PathBuf,
+    },
+    Config {
+        action: ConfigAction,
+    },
+    Commits {
+        repo: String,
+        limit: usize,
+    },
+    Branches {
+        repo: String,
+    },
+    Switch {
+        branch: String,
+        path: PathBuf,
+    },
+    Cache {
+        action: CacheAction,
+    },
     Doctor,
     Help,
     Version,
@@ -77,6 +115,30 @@ where
         [] => Ok(Command::Github { theme }),
         [one] if one == "settings" => Ok(Command::Settings { theme }),
         [one, ..] if one == "settings" => Err("settings 后面不用带参数喵~".to_string()),
+        [one, rest @ ..] if one == "open" => match rest {
+            [repo] => Ok(Command::Open {
+                repo: repo_name(repo)?,
+                theme,
+            }),
+            [] => Err("open 后面要写 owner/repo 喵~".to_string()),
+            _ => Err("open 只要一个 owner/repo 喵~".to_string()),
+        },
+        [one, rest @ ..] if one == "search" => Ok(Command::Search {
+            query: (!rest.is_empty()).then(|| rest.join(" ")),
+            theme,
+        }),
+        [one, rest @ ..] if one == "clone" => match rest {
+            [] => Err("clone 后面要写 owner/repo 喵~".to_string()),
+            [repo] => Ok(Command::Clone {
+                repo: repo_name(repo)?,
+                dir: None,
+            }),
+            [repo, dir] => Ok(Command::Clone {
+                repo: repo_name(repo)?,
+                dir: Some(path(dir)),
+            }),
+            _ => Err("clone 最多带仓库和目录两个参数喵~".to_string()),
+        },
         [one] if one == "status" => Ok(Command::Status { path: path(".") }),
         [one, two] if one == "status" => Ok(Command::Status { path: path(two) }),
         [one] if one == "log" => Ok(Command::Log {
@@ -154,8 +216,16 @@ where
         [one] if matches!(one.as_str(), "commits" | "branches" | "switch") => Err(format!(
             "{one} 后面还要带仓库或分支参数喵~敲 gxt --help 看看用法吧喵~"
         )),
+        [one] => Ok(Command::Open {
+            repo: repo_name(one)?,
+            theme,
+        }),
         _ => Err("不认识这个参数喵~敲 gxt --help 看看用法吧喵~".to_string()),
     }
+}
+
+fn repo_name(value: &str) -> Result<String, String> {
+    crate::local::parse_repo_ref(value).map(|(full_name, _)| full_name)
 }
 
 fn validate_theme(value: String) -> Result<String, String> {
@@ -171,31 +241,74 @@ fn validate_theme(value: String) -> Result<String, String> {
 }
 
 pub fn print_help() {
+    let p = Paint::auto();
     println!(
-        "gxt {}\n\
-终端 GitHub 工作台喵~\n\n\
-用法：\n\
-  gxt [--theme <主题>]             打开 GitHub 工作台喵~\n\
-  gxt settings [--theme <主题>]    打开全局设置 TUI喵~\n\
-  gxt status [路径]                打印本地仓库状态喵~\n\
-  gxt log [路径] [-n <条数>]       打印最近提交喵~\n\
-  gxt tags [路径]                  打印标签喵~\n\
-  gxt push [路径]                  推送当前分支喵~\n\
-  gxt config [show|path|get <键>|set <键> <值>]  查看或修改配置喵~\n\
-  gxt commits <仓库> [-n <条数>]    打印远端仓库提交喵~\n\
-  gxt branches <仓库>              打印远端仓库分支喵~\n\
-  gxt switch <分支> [路径]         切换本地分支喵~\n\
-  gxt cache [stats|path|clear|prune]  查看、清理或清旧缓存喵~\n\
-  gxt doctor                       环境自检喵~\n\n\
-选项：\n\
-  -n, --limit <条数>                log 显示条数，默认 20 喵~\n\
-  --theme <主题>                   latte / frappe / macchiato / mocha / violet 或自定义主题名喵~\n\
-  -h, --help                       显示本帮助喵~\n\
-  -V, --version                    显示版本喵~\n\n\
-配置文件：~/.config/gitx-tui/config.toml\n\
-缓存目录：~/.cache/gitx-tui\n\
-键位说明：https://github.com/FLT18355/gitx-tui/blob/main/docs/KEYBINDINGS.md",
-        env!("CARGO_PKG_VERSION")
+        "{}  {}",
+        p.bold(&p.fg(
+            paint::LAVENDER,
+            &format!("gxt {}", env!("CARGO_PKG_VERSION")),
+        )),
+        p.dim("终端 GitHub 工作台喵~")
+    );
+    println!();
+    let section = |title: &str| println!("{}", p.fg(paint::MAUVE, title));
+    let row = |command: &str, description: &str| {
+        let pad = " ".repeat(36usize.saturating_sub(crate::format::text_width(command)));
+        println!(
+            "  {}  {}",
+            p.fg(paint::BLUE, &format!("{command}{pad}")),
+            p.dim(description)
+        );
+    };
+
+    section("打开");
+    row("gxt [--theme <主题>]", "打开 GitHub 工作台喵~");
+    row("gxt <owner/repo>", "直接打开这个仓库喵~");
+    row("gxt open <owner/repo>", "同上，写全一点更清楚喵~");
+    row("gxt search [关键词]", "打开搜索页，带关键词就直接搜喵~");
+    row("gxt settings [--theme <主题>]", "打开全局设置 TUI 喵~");
+    row("gxt clone <owner/repo> [目录]", "走加速镜像克隆仓库喵~");
+
+    println!();
+    section("本地仓库");
+    row("gxt status [路径]", "查看本地仓库状态喵~");
+    row("gxt log [路径] [-n <条数>]", "看最近提交喵~");
+    row("gxt tags [路径]", "看标签喵~");
+    row("gxt push [路径]", "推送当前分支喵~");
+    row("gxt switch <分支> [路径]", "切换本地分支喵~");
+
+    println!();
+    section("远端概览");
+    row("gxt commits <仓库> [-n <条数>]", "看远端仓库提交喵~");
+    row("gxt branches <仓库>", "看远端仓库分支喵~");
+
+    println!();
+    section("小工具");
+    row("gxt config show", "查看配置文件喵~");
+    row("gxt config path", "配置文件在哪喵~");
+    row("gxt config get <键>", "读取一项配置喵~");
+    row("gxt config set <键> <值>", "修改一项配置喵~");
+    row("gxt cache [stats|path|clear|prune]", "查看或清理缓存喵~");
+    row("gxt doctor", "环境自检喵~");
+
+    println!();
+    section("选项");
+    row("-n, --limit <条数>", "log 显示条数，默认 20 喵~");
+    row(
+        "--theme <主题>",
+        "latte / frappe / macchiato / mocha / violet 或自定义名喵~",
+    );
+    row("-h, --help", "显示本帮助喵~");
+    row("-V, --version", "显示版本喵~");
+
+    println!();
+    println!(
+        "{}",
+        p.dim("配置 ~/.config/gitx-tui/config.toml · 缓存 ~/.cache/gitx-tui")
+    );
+    println!(
+        "{}",
+        p.dim("键位 https://github.com/FLT18355/gitx-tui/blob/main/docs/KEYBINDINGS.md")
     );
 }
 
@@ -286,6 +399,44 @@ mod tests {
             Command::Switch { branch, path }
                 if branch == "main" && path == std::path::Path::new("/tmp/demo")
         ));
+    }
+
+    #[test]
+    fn parses_open_search_and_clone() {
+        assert!(matches!(
+            parse(args(&["ratatui/ratatui"])).unwrap(),
+            Command::Open { repo, .. } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["https://github.com/ratatui/ratatui.git"])).unwrap(),
+            Command::Open { repo, .. } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["open", "ratatui/ratatui"])).unwrap(),
+            Command::Open { repo, theme: None } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["search", "ratatui", "tui"])).unwrap(),
+            Command::Search {
+                query: Some(query),
+                theme: None
+            } if query == "ratatui tui"
+        ));
+        assert!(matches!(
+            parse(args(&["search"])).unwrap(),
+            Command::Search { query: None, .. }
+        ));
+        assert!(matches!(
+            parse(args(&["clone", "ratatui/ratatui"])).unwrap(),
+            Command::Clone { repo, dir: None } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["clone", "ratatui/ratatui", "/tmp/demo"])).unwrap(),
+            Command::Clone { repo, dir: Some(dir) }
+                if repo == "ratatui/ratatui" && dir == std::path::Path::new("/tmp/demo")
+        ));
+        assert!(parse(args(&["clone"])).is_err());
+        assert!(parse(args(&["open"])).is_err());
     }
 
     #[test]
