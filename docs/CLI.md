@@ -20,6 +20,13 @@
 | `gxt status [路径]` | 打印本地仓库状态 |
 | `gxt log [路径] [-n <条数>]` | 打印最近提交 |
 | `gxt tags [路径]` | 打印标签 |
+| `gxt add <路径...>` | 暂存本地改动 |
+| `gxt commit -m <信息> [-a] [--amend]` | 提交本地改动 |
+| `gxt pull [路径] [--rebase]` | 拉取远端改动 |
+| `gxt fetch [路径] [--prune]` | 更新远端引用 |
+| `gxt tag new <标签> [-m <说明>]` | 创建本地标签 |
+| `gxt tag delete <标签>` | 删除本地标签 |
+| `gxt tag push [标签]` | 推送标签到 origin |
 | `gxt push [路径]` | 推送当前分支 |
 | `gxt config [show\|path\|get <键>\|set <键> <值>]` | 查看或修改配置 |
 | `gxt commits <owner/repo> [-n <条数>]` | 打印远端仓库提交 |
@@ -48,7 +55,7 @@ gxt clone -h         # 等价写法
 gxt --help releases
 ```
 
-帮助主题：`open` / `search` / `clone` / `info` / `releases` / `issues` / `pulls` / `readme` / `status` / `log` / `tags` / `push` / `switch` / `commits` / `branches` / `config` / `cache` / `doctor` / `settings`。
+帮助主题：`open` / `search` / `clone` / `info` / `releases` / `issues` / `pulls` / `readme` / `status` / `log` / `add` / `commit` / `pull` / `fetch` / `tags` / `tag` / `push` / `switch` / `commits` / `branches` / `config` / `cache` / `doctor` / `settings`。
 
 ## 示例
 
@@ -67,7 +74,13 @@ gxt readme ratatui/ratatui
 gxt settings
 gxt status .
 gxt log . -n 50
+gxt add .
+gxt commit -m "feat: 新功能" -a
+gxt pull --rebase
+gxt fetch --prune
 gxt tags .
+gxt tag new v1.2.0 -m "发布 1.2.0"
+gxt tag push v1.2.0
 gxt push .
 gxt config show
 gxt config get commit_limit

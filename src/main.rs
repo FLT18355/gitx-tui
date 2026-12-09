@@ -48,6 +48,29 @@ fn main() -> Result<()> {
         Command::Log { path, limit } => return finish(commands::log(&path, limit)),
         Command::Tags { path } => return finish(commands::tags(&path)),
         Command::Push { path } => return finish(commands::push(&path)),
+        Command::Add { paths } => return finish(commands::add(&paths)),
+        Command::Commit {
+            message,
+            all,
+            amend,
+            allow_empty,
+            paths,
+        } => {
+            return finish(commands::commit(
+                message.as_deref(),
+                all,
+                amend,
+                allow_empty,
+                &paths,
+            ));
+        }
+        Command::Pull { path, rebase } => return finish(commands::pull(&path, rebase)),
+        Command::Fetch { path, prune } => return finish(commands::fetch(&path, prune)),
+        Command::TagNew { name, message } => {
+            return finish(commands::tag_new(&name, message.as_deref()));
+        }
+        Command::TagDelete { name } => return finish(commands::tag_delete(&name)),
+        Command::TagPush { name } => return finish(commands::tag_push(name.as_deref())),
         Command::Config { action } => {
             return finish(commands::config(action));
         }

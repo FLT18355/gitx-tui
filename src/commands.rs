@@ -8,7 +8,7 @@ use crate::local::{self, LocalRepo};
 use crate::local_ops;
 use crate::paint::{self, Paint};
 use crate::theme::Theme;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub fn status(path: &Path) -> Result<(), String> {
@@ -468,6 +468,66 @@ fn remote_client(repo: &str) -> Result<(String, ApiClient), String> {
     let paths = Paths::discover();
     let config = Config::load(&paths);
     Ok((full_name, ApiClient::new(config.proxy.clone())))
+}
+
+pub fn add(paths: &[PathBuf]) -> Result<(), String> {
+    let repo = LocalRepo::open(Path::new("."))?;
+    let message = local_ops::add(&repo.root, paths)?;
+    print_ok(&message);
+    Ok(())
+}
+
+pub fn commit(
+    message: Option<&str>,
+    all: bool,
+    amend: bool,
+    allow_empty: bool,
+    paths: &[String],
+) -> Result<(), String> {
+    let repo = LocalRepo::open(Path::new("."))?;
+    let message = local_ops::commit(&repo.root, message, all, amend, allow_empty, paths)?;
+    print_ok(&message);
+    Ok(())
+}
+
+pub fn pull(path: &Path, rebase: bool) -> Result<(), String> {
+    let repo = LocalRepo::open(path)?;
+    let message = local_ops::pull(&repo.root, rebase)?;
+    print_ok(&message);
+    Ok(())
+}
+
+pub fn fetch(path: &Path, prune: bool) -> Result<(), String> {
+    let repo = LocalRepo::open(path)?;
+    let message = local_ops::fetch(&repo.root, prune)?;
+    print_ok(&message);
+    Ok(())
+}
+
+pub fn tag_new(name: &str, message: Option<&str>) -> Result<(), String> {
+    let repo = LocalRepo::open(Path::new("."))?;
+    let message = local_ops::tag_new(&repo.root, name, message)?;
+    print_ok(&message);
+    Ok(())
+}
+
+pub fn tag_delete(name: &str) -> Result<(), String> {
+    let repo = LocalRepo::open(Path::new("."))?;
+    let message = local_ops::tag_delete(&repo.root, name)?;
+    print_ok(&message);
+    Ok(())
+}
+
+pub fn tag_push(name: Option<&str>) -> Result<(), String> {
+    let repo = LocalRepo::open(Path::new("."))?;
+    let message = local_ops::tag_push(&repo.root, name)?;
+    print_ok(&message);
+    Ok(())
+}
+
+fn print_ok(message: &str) {
+    let p = Paint::auto();
+    println!("  {} {}", p.fg(paint::GREEN, icons::CHECK), message);
 }
 
 pub fn config(action: ConfigAction) -> Result<(), String> {

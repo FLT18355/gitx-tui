@@ -68,6 +68,34 @@ pub enum Command {
     Push {
         path: PathBuf,
     },
+    Add {
+        paths: Vec<PathBuf>,
+    },
+    Commit {
+        message: Option<String>,
+        all: bool,
+        amend: bool,
+        allow_empty: bool,
+        paths: Vec<String>,
+    },
+    Pull {
+        path: PathBuf,
+        rebase: bool,
+    },
+    Fetch {
+        path: PathBuf,
+        prune: bool,
+    },
+    TagNew {
+        name: String,
+        message: Option<String>,
+    },
+    TagDelete {
+        name: String,
+    },
+    TagPush {
+        name: Option<String>,
+    },
     Config {
         action: ConfigAction,
     },
@@ -200,11 +228,68 @@ const HELP_TOPICS: &[HelpTopic] = &[
         examples: &["gxt tags", "gxt tags ~/code/ratatui"],
     },
     HelpTopic {
+        name: "add",
+        summary: "暂存本地改动喵~",
+        usage: &["gxt add <路径...>"],
+        notes: &["等价于 git add -- <路径...>，支持文件和目录喵~"],
+        examples: &["gxt add .", "gxt add src/main.rs src/cli.rs"],
+    },
+    HelpTopic {
+        name: "commit",
+        summary: "提交本地改动喵~",
+        usage: &[
+            "gxt commit -m <信息>",
+            "gxt commit -m <信息> [-a] [--amend] [--allow-empty]",
+            "gxt commit -m <信息> -- <路径...>",
+        ],
+        notes: &[
+            "-a 提交已跟踪文件的改动喵~",
+            "--amend 改写上一次提交，不带 -m 时保留原信息喵~",
+            "用 -- 分隔路径，只提交指定路径喵~",
+        ],
+        examples: &[
+            "gxt commit -m \"fix: 修一下帮助对齐\" -a",
+            "gxt commit -m \"docs: 补一句说明\" -- docs/CLI.md",
+        ],
+    },
+    HelpTopic {
+        name: "pull",
+        summary: "拉取远端改动喵~",
+        usage: &["gxt pull [路径] [--rebase]"],
+        notes: &["路径省略时使用当前目录，--rebase 用变基拉取喵~"],
+        examples: &["gxt pull", "gxt pull --rebase"],
+    },
+    HelpTopic {
+        name: "fetch",
+        summary: "更新远端引用喵~",
+        usage: &["gxt fetch [路径] [--prune]"],
+        notes: &["--prune 顺手清掉远端已删除的分支引用喵~"],
+        examples: &["gxt fetch", "gxt fetch --prune"],
+    },
+    HelpTopic {
         name: "push",
         summary: "推送当前分支喵~",
         usage: &["gxt push [路径]"],
         notes: &["有上游就直接 push，没有就 push -u origin <当前分支> 喵~"],
         examples: &["gxt push"],
+    },
+    HelpTopic {
+        name: "tag",
+        summary: "创建、删除或推送本地标签喵~",
+        usage: &[
+            "gxt tag new <标签> [-m <说明>]",
+            "gxt tag delete <标签>",
+            "gxt tag push [标签]",
+        ],
+        notes: &[
+            "new 带 -m 建附注标签，不带说明建轻量标签喵~",
+            "delete 只删本地标签喵~",
+            "push 不带标签名时推送全部标签到 origin 喵~",
+        ],
+        examples: &[
+            "gxt tag new v1.2.0 -m \"发布 1.2.0\"",
+            "gxt tag push v1.2.0",
+        ],
     },
     HelpTopic {
         name: "switch",
@@ -309,7 +394,12 @@ where
                     .ok_or_else(|| format!("条数要写正整数喵~：{value}"))?;
             }
             _ if arg.starts_with('-') && arg != "-" => {
-                return Err(format!("不认识的参数：{arg}喵~敲 gxt --help 看看用法吧喵~"));
+                match positional.first().map(String::as_str) {
+                    Some("commit" | "add" | "tag" | "pull" | "fetch") => positional.push(arg),
+                    _ => {
+                        return Err(format!("不认识的参数：{arg}喵~敲 gxt --help 看看用法吧喵~"));
+                    }
+                }
             }
             _ => positional.push(arg),
         }
@@ -399,6 +489,11 @@ where
         [one, two] if one == "tags" => Ok(Command::Tags { path: path(two) }),
         [one] if one == "push" => Ok(Command::Push { path: path(".") }),
         [one, two] if one == "push" => Ok(Command::Push { path: path(two) }),
+        [one, rest @ ..] if one == "add" => parse_add(rest),
+        [one, rest @ ..] if one == "commit" => parse_commit(rest),
+        [one, rest @ ..] if one == "pull" => parse_pull(rest),
+        [one, rest @ ..] if one == "fetch" => parse_fetch(rest),
+        [one, rest @ ..] if one == "tag" => parse_tag(rest),
         [one] if one == "config" => Ok(Command::Config {
             action: ConfigAction::Summary,
         }),
@@ -472,6 +567,168 @@ where
 
 fn repo_name(value: &str) -> Result<String, String> {
     crate::local::parse_repo_ref(value).map(|(full_name, _)| full_name)
+}
+
+fn parse_add(rest: &[String]) -> Result<Command, String> {
+    let mut paths = Vec::new();
+    let mut literal = false;
+    for arg in rest {
+        if arg == "--" {
+            literal = true;
+        } else if arg.starts_with('-') && !literal {
+            return Err(format!("add 不认识的参数：{arg}喵~"));
+        } else {
+            paths.push(PathBuf::from(arg));
+        }
+    }
+    if paths.is_empty() {
+        return Err("add 后面要写要暂存的路径喵~".to_string());
+    }
+    Ok(Command::Add { paths })
+}
+
+fn parse_commit(rest: &[String]) -> Result<Command, String> {
+    let mut message = None;
+    let mut all = false;
+    let mut amend = false;
+    let mut allow_empty = false;
+    let mut paths = Vec::new();
+    let mut literal = false;
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-m" | "--message" => {
+                message = Some(
+                    iter.next()
+                        .ok_or_else(|| "-m 后面要写提交信息喵~".to_string())?
+                        .clone(),
+                );
+            }
+            "-a" | "--all" => all = true,
+            "--amend" => amend = true,
+            "--allow-empty" => allow_empty = true,
+            "--" => literal = true,
+            other if other.starts_with('-') && !literal => {
+                return Err(format!("commit 不认识的参数：{other}喵~"));
+            }
+            other => paths.push(other.to_string()),
+        }
+    }
+    if message.is_none() && !amend {
+        return Err("commit 要带 -m <信息> 喵~（--amend 可以不带喵~）".to_string());
+    }
+    Ok(Command::Commit {
+        message,
+        all,
+        amend,
+        allow_empty,
+        paths,
+    })
+}
+
+fn parse_pull(rest: &[String]) -> Result<Command, String> {
+    let mut path = None;
+    let mut rebase = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--rebase" => rebase = true,
+            other if other.starts_with('-') => {
+                return Err(format!("pull 不认识的参数：{other}喵~"));
+            }
+            other => {
+                if path.replace(PathBuf::from(other)).is_some() {
+                    return Err("pull 最多带一个路径喵~".to_string());
+                }
+            }
+        }
+    }
+    Ok(Command::Pull {
+        path: path.unwrap_or_else(|| PathBuf::from(".")),
+        rebase,
+    })
+}
+
+fn parse_fetch(rest: &[String]) -> Result<Command, String> {
+    let mut path = None;
+    let mut prune = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--prune" => prune = true,
+            other if other.starts_with('-') => {
+                return Err(format!("fetch 不认识的参数：{other}喵~"));
+            }
+            other => {
+                if path.replace(PathBuf::from(other)).is_some() {
+                    return Err("fetch 最多带一个路径喵~".to_string());
+                }
+            }
+        }
+    }
+    Ok(Command::Fetch {
+        path: path.unwrap_or_else(|| PathBuf::from(".")),
+        prune,
+    })
+}
+
+fn parse_tag(rest: &[String]) -> Result<Command, String> {
+    let Some((action, rest)) = rest.split_first() else {
+        return Err("tag 支持 new / delete / push 喵~".to_string());
+    };
+    match action.as_str() {
+        "new" => {
+            let mut message = None;
+            let mut extra = Vec::new();
+            let mut literal = false;
+            let mut iter = rest.iter();
+            while let Some(arg) = iter.next() {
+                match arg.as_str() {
+                    "-m" | "--message" => {
+                        message = Some(
+                            iter.next()
+                                .ok_or_else(|| "-m 后面要写标签说明喵~".to_string())?
+                                .clone(),
+                        );
+                    }
+                    "--" => literal = true,
+                    other if other.starts_with('-') && !literal => {
+                        return Err(format!("tag new 不认识的参数：{other}喵~"));
+                    }
+                    other => extra.push(other.to_string()),
+                }
+            }
+            let Some(name) = extra.first().cloned() else {
+                return Err("tag new 后面要写标签名喵~".to_string());
+            };
+            if message.is_none() && extra.len() > 1 {
+                message = Some(extra[1..].join(" "));
+            } else if message.is_some() && extra.len() > 1 {
+                return Err("tag new 用 -m 写说明时后面只要标签名喵~".to_string());
+            }
+            Ok(Command::TagNew { name, message })
+        }
+        "delete" | "del" | "remove" => match rest {
+            [name] => {
+                if name.starts_with('-') {
+                    return Err("tag delete 的标签名不能以 - 开头喵~".to_string());
+                }
+                Ok(Command::TagDelete { name: name.clone() })
+            }
+            _ => Err("tag delete 后面要写一个标签名喵~".to_string()),
+        },
+        "push" => match rest {
+            [] => Ok(Command::TagPush { name: None }),
+            [name] => {
+                if name.starts_with('-') {
+                    return Err("tag push 的标签名不能以 - 开头喵~".to_string());
+                }
+                Ok(Command::TagPush {
+                    name: Some(name.clone()),
+                })
+            }
+            _ => Err("tag push 最多带一个标签名喵~".to_string()),
+        },
+        _ => Err(format!("tag 支持 new / delete / push 喵~：{action}")),
+    }
 }
 
 fn validate_theme(value: String) -> Result<String, String> {
@@ -557,7 +814,12 @@ fn print_global_help(p: Paint) {
     section("本地仓库");
     row("gxt status [路径]", "查看本地仓库状态喵~");
     row("gxt log [路径] [-n <条数>]", "看最近提交喵~");
+    row("gxt add <路径...>", "暂存本地改动喵~");
+    row("gxt commit -m <信息> [-a]", "提交本地改动喵~");
+    row("gxt pull [路径] [--rebase]", "拉取远端改动喵~");
+    row("gxt fetch [路径] [--prune]", "更新远端引用喵~");
     row("gxt tags [路径]", "看标签喵~");
+    row("gxt tag new|delete|push ...", "管理本地标签喵~");
     row("gxt push [路径]", "推送当前分支喵~");
     row("gxt switch <分支> [路径]", "切换本地分支喵~");
 
@@ -653,6 +915,65 @@ mod tests {
         ));
         assert!(parse(args(&["help", "nope"])).is_err());
         assert!(parse(args(&["help", "clone", "extra"])).is_err());
+    }
+
+    #[test]
+    fn parses_local_mutation_commands() {
+        assert!(matches!(
+            parse(args(&["add", ".", "src"])).unwrap(),
+            Command::Add { paths } if paths.len() == 2
+        ));
+        assert!(matches!(
+            parse(args(&["commit", "-m", "fix", "-a"])).unwrap(),
+            Command::Commit {
+                message: Some(message),
+                all: true,
+                amend: false,
+                ..
+            } if message == "fix"
+        ));
+        assert!(matches!(
+            parse(args(&["commit", "--amend"])).unwrap(),
+            Command::Commit {
+                message: None,
+                amend: true,
+                ..
+            }
+        ));
+        assert!(parse(args(&["commit"])).is_err());
+        assert!(matches!(
+            parse(args(&["pull", "--rebase"])).unwrap(),
+            Command::Pull { path, rebase: true }
+                if path == std::path::Path::new(".")
+        ));
+        assert!(matches!(
+            parse(args(&["fetch", "--prune"])).unwrap(),
+            Command::Fetch { path, prune: true }
+                if path == std::path::Path::new(".")
+        ));
+        assert!(matches!(
+            parse(args(&["tag", "new", "v1.2.0", "-m", "note"])).unwrap(),
+            Command::TagNew { name, message: Some(message) }
+                if name == "v1.2.0" && message == "note"
+        ));
+        assert!(matches!(
+            parse(args(&["tag", "new", "v1.2.0", "note"])).unwrap(),
+            Command::TagNew { name, message: Some(message) }
+                if name == "v1.2.0" && message == "note"
+        ));
+        assert!(matches!(
+            parse(args(&["tag", "delete", "v1.2.0"])).unwrap(),
+            Command::TagDelete { name } if name == "v1.2.0"
+        ));
+        assert!(matches!(
+            parse(args(&["tag", "push"])).unwrap(),
+            Command::TagPush { name: None }
+        ));
+        assert!(matches!(
+            parse(args(&["tag", "push", "v1.2.0"])).unwrap(),
+            Command::TagPush { name: Some(name) } if name == "v1.2.0"
+        ));
+        assert!(parse(args(&["tag"])).is_err());
     }
 
     #[test]
