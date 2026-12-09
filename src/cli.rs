@@ -37,6 +37,24 @@ pub enum Command {
         repo: String,
         dir: Option<PathBuf>,
     },
+    Info {
+        repo: String,
+    },
+    Releases {
+        repo: String,
+        limit: usize,
+    },
+    Issues {
+        repo: String,
+        limit: usize,
+    },
+    Pulls {
+        repo: String,
+        limit: usize,
+    },
+    Readme {
+        repo: String,
+    },
     Status {
         path: PathBuf,
     },
@@ -111,6 +129,11 @@ where
         }
     }
     let path = |value: &str| PathBuf::from(value);
+    let repo_arg = |command: &str, rest: &[String]| match rest {
+        [repo] => repo_name(repo),
+        [] => Err(format!("{command} 后面要写 owner/repo 喵~")),
+        _ => Err(format!("{command} 只要一个 owner/repo 喵~")),
+    };
     match positional.as_slice() {
         [] => Ok(Command::Github { theme }),
         [one] if one == "settings" => Ok(Command::Settings { theme }),
@@ -139,6 +162,24 @@ where
             }),
             _ => Err("clone 最多带仓库和目录两个参数喵~".to_string()),
         },
+        [one, rest @ ..] if one == "info" => Ok(Command::Info {
+            repo: repo_arg(one, rest)?,
+        }),
+        [one, rest @ ..] if one == "releases" => Ok(Command::Releases {
+            repo: repo_arg(one, rest)?,
+            limit,
+        }),
+        [one, rest @ ..] if one == "issues" => Ok(Command::Issues {
+            repo: repo_arg(one, rest)?,
+            limit,
+        }),
+        [one, rest @ ..] if one == "pulls" => Ok(Command::Pulls {
+            repo: repo_arg(one, rest)?,
+            limit,
+        }),
+        [one, rest @ ..] if one == "readme" => Ok(Command::Readme {
+            repo: repo_arg(one, rest)?,
+        }),
         [one] if one == "status" => Ok(Command::Status { path: path(".") }),
         [one, two] if one == "status" => Ok(Command::Status { path: path(two) }),
         [one] if one == "log" => Ok(Command::Log {
@@ -279,6 +320,11 @@ pub fn print_help() {
 
     println!();
     section("远端概览");
+    row("gxt info <仓库>", "仓库简介、星标和语言喵~");
+    row("gxt releases <仓库> [-n <条数>]", "看发行版喵~");
+    row("gxt issues <仓库> [-n <条数>]", "看打开的议题喵~");
+    row("gxt pulls <仓库> [-n <条数>]", "看打开的合并请求喵~");
+    row("gxt readme <仓库>", "直接打印 README 喵~");
     row("gxt commits <仓库> [-n <条数>]", "看远端仓库提交喵~");
     row("gxt branches <仓库>", "看远端仓库分支喵~");
 
@@ -437,6 +483,33 @@ mod tests {
         ));
         assert!(parse(args(&["clone"])).is_err());
         assert!(parse(args(&["open"])).is_err());
+    }
+
+    #[test]
+    fn parses_remote_overview_commands() {
+        assert!(matches!(
+            parse(args(&["info", "ratatui/ratatui"])).unwrap(),
+            Command::Info { repo } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["releases", "ratatui/ratatui", "-n", "5"])).unwrap(),
+            Command::Releases { repo, limit: 5 } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["issues", "ratatui/ratatui"])).unwrap(),
+            Command::Issues { repo, limit: 20 } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["pulls", "ratatui/ratatui"])).unwrap(),
+            Command::Pulls { repo, limit: 20 } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["readme", "ratatui/ratatui"])).unwrap(),
+            Command::Readme { repo } if repo == "ratatui/ratatui"
+        ));
+        assert!(parse(args(&["info"])).is_err());
+        assert!(parse(args(&["releases"])).is_err());
+        assert!(parse(args(&["readme", "a/b", "extra"])).is_err());
     }
 
     #[test]

@@ -11,6 +11,11 @@
 | `gxt open <owner/repo>` | 同上，显式写法 |
 | `gxt search [关键词]` | 打开搜索页；带关键词就直接搜索 |
 | `gxt clone <owner/repo> [目录]` | 走加速镜像克隆仓库，默认克隆到当前目录 |
+| `gxt info <owner/repo>` | 仓库概览：简介、星标、语言、分支、许可 |
+| `gxt releases <owner/repo> [-n <条数>]` | 列出发行版 |
+| `gxt issues <owner/repo> [-n <条数>]` | 列出打开的议题 |
+| `gxt pulls <owner/repo> [-n <条数>]` | 列出打开的合并请求 |
+| `gxt readme <owner/repo>` | 直接打印 README |
 | `gxt settings` | 打开全局设置 TUI |
 | `gxt status [路径]` | 打印本地仓库状态 |
 | `gxt log [路径] [-n <条数>]` | 打印最近提交 |
@@ -43,6 +48,11 @@ gxt open https://github.com/ratatui/ratatui
 gxt search ratatui
 gxt clone ratatui/ratatui
 gxt clone ratatui/ratatui ~/code/ratatui
+gxt info ratatui/ratatui
+gxt releases ratatui/ratatui -n 5
+gxt issues ratatui/ratatui
+gxt pulls ratatui/ratatui
+gxt readme ratatui/ratatui
 gxt settings
 gxt status .
 gxt log . -n 50
@@ -60,6 +70,8 @@ gxt doctor
 ```
 
 `gxt clone` 默认把仓库克隆到当前目录，也可以给第二个参数指定目录。初始克隆地址来自配置里的 `proxy`，走加速镜像；完成后 `origin` 会指回干净的 GitHub 地址，后续拉取和推送按本机的 git 配置来喵~
+
+`gxt info`、`gxt releases`、`gxt issues`、`gxt pulls`、`gxt readme` 都是只读接口，复用同一套 `proxy` 加速配置喵~
 
 ## 退出码
 

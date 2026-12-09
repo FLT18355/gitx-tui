@@ -53,6 +53,13 @@ fn main() -> Result<()> {
         }
         Command::Commits { repo, limit } => return finish(commands::remote_commits(&repo, limit)),
         Command::Branches { repo } => return finish(commands::remote_branches(&repo)),
+        Command::Info { repo } => return finish(commands::repo_info(&repo)),
+        Command::Releases { repo, limit } => {
+            return finish(commands::repo_releases(&repo, limit));
+        }
+        Command::Issues { repo, limit } => return finish(commands::repo_issues(&repo, limit)),
+        Command::Pulls { repo, limit } => return finish(commands::repo_pulls(&repo, limit)),
+        Command::Readme { repo } => return finish(commands::repo_readme(&repo)),
         Command::Clone { repo, dir } => {
             return finish(commands::clone(&repo, dir.as_deref()));
         }

@@ -153,6 +153,265 @@ pub fn clone(repo: &str, dir: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
+pub fn repo_info(repo: &str) -> Result<(), String> {
+    let (full_name, client) = remote_client(repo)?;
+    let detail = client.repository(&full_name, false)?;
+    let p = Paint::auto();
+    let language = detail
+        .language
+        .as_deref()
+        .and_then(icons::language)
+        .unwrap_or(icons::CODE);
+
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::MAUVE, icons::REPO),
+        p.bold(&detail.display_full_name())
+    );
+    if let Some(description) = detail
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        println!("  {}", p.fg(paint::SUBTEXT, description));
+    }
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "星标"),
+        p.fg(
+            paint::TEXT,
+            &format!(
+                "{} {}",
+                icons::STAR,
+                format::human_count(detail.stargazers_count)
+            )
+        )
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "Fork"),
+        p.fg(
+            paint::TEXT,
+            &format!(
+                "{} {}",
+                icons::FORK,
+                format::human_count(detail.forks_count)
+            )
+        )
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "议题"),
+        p.fg(
+            paint::TEXT,
+            &format!(
+                "{} {}",
+                icons::ISSUE,
+                format::human_count(detail.open_issues_count)
+            )
+        )
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "语言"),
+        p.fg(
+            paint::TEXT,
+            &format!("{language} {}", detail.language_label())
+        )
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "分支"),
+        p.fg(
+            paint::TEXT,
+            &format!(
+                "{} {}",
+                icons::BRANCH,
+                if detail.default_branch.is_empty() {
+                    "未知"
+                } else {
+                    &detail.default_branch
+                }
+            )
+        )
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "许可"),
+        p.fg(
+            paint::TEXT,
+            &format!("{} {}", icons::LICENSE, detail.license_label())
+        )
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "可见"),
+        p.fg(paint::TEXT, detail.visibility())
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "更新"),
+        p.fg(paint::TEXT, &format::relative_time(detail.updated_at()))
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "大小"),
+        p.fg(
+            paint::TEXT,
+            &format::format_size(detail.size.saturating_mul(1024))
+        )
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "地址"),
+        p.fg(paint::BLUE, &detail.html_url)
+    );
+    Ok(())
+}
+
+pub fn repo_releases(repo: &str, limit: usize) -> Result<(), String> {
+    let (full_name, client) = remote_client(repo)?;
+    let releases = client.releases_limit(&full_name, false, limit)?;
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::MAUVE, icons::TAG),
+        p.bold(&format!("{full_name} 的发行版"))
+    );
+    println!();
+    if releases.is_empty() {
+        println!("  {}", p.dim("还没有发行版喵~"));
+        return Ok(());
+    }
+    for release in releases.iter().take(limit) {
+        let mut meta = Vec::new();
+        let badge = if release.draft {
+            format!("{} ", p.fg(paint::RED, "草稿"))
+        } else if release.prerelease {
+            format!("{} ", p.fg(paint::YELLOW, "预发布"))
+        } else {
+            String::new()
+        };
+        meta.push(format!("{} 个文件", release.assets.len()));
+        meta.push(format::relative_time(release.date()));
+        println!(
+            "  {}{}",
+            p.fg(paint::LAVENDER, &release.tag_name),
+            if release.title() == release.tag_name {
+                String::new()
+            } else {
+                format!("  {}", p.fg(paint::TEXT, release.title()))
+            }
+        );
+        println!("      {badge}{}", p.dim(&meta.join(" · ")));
+        println!("      {}", p.fg(paint::OVERLAY, &release.html_url));
+    }
+    Ok(())
+}
+
+pub fn repo_issues(repo: &str, limit: usize) -> Result<(), String> {
+    repo_issue_list(repo, limit, false)
+}
+
+pub fn repo_pulls(repo: &str, limit: usize) -> Result<(), String> {
+    repo_issue_list(repo, limit, true)
+}
+
+fn repo_issue_list(repo: &str, limit: usize, pulls: bool) -> Result<(), String> {
+    let (full_name, client) = remote_client(repo)?;
+    let issues = client.issues(&full_name, crate::model::IssueState::Open, false)?;
+    let items: Vec<_> = issues
+        .into_iter()
+        .filter(|issue| issue.is_pull_request() == pulls)
+        .collect();
+    let (kind, icon) = if pulls {
+        ("合并请求", icons::PULL)
+    } else {
+        ("议题", icons::ISSUE)
+    };
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::MAUVE, icon),
+        p.bold(&format!("{full_name} 打开的{kind}"))
+    );
+    println!();
+    if items.is_empty() {
+        println!("  {}", p.dim(&format!("没有打开的{kind}喵~")));
+        return Ok(());
+    }
+    for issue in items.iter().take(limit) {
+        let mut meta = Vec::new();
+        if !issue.author().is_empty() {
+            meta.push(format!("@{}", issue.author()));
+        }
+        if !issue.updated_at.is_empty() {
+            meta.push(format::relative_time(&issue.updated_at));
+        }
+        let labels = issue.labels_label();
+        if !labels.is_empty() {
+            meta.push(labels);
+        }
+        println!(
+            "  {}  {}",
+            p.fg(paint::LAVENDER, &format!("#{}", issue.number)),
+            p.fg(paint::TEXT, &issue.title)
+        );
+        if !meta.is_empty() {
+            println!("      {}", p.dim(&meta.join(" · ")));
+        }
+    }
+    println!();
+    println!(
+        "  {}",
+        p.dim(&format!(
+            "这次取到 {} 个，显示 {} 个喵~",
+            items.len(),
+            items.len().min(limit)
+        ))
+    );
+    Ok(())
+}
+
+pub fn repo_readme(repo: &str) -> Result<(), String> {
+    let (full_name, client) = remote_client(repo)?;
+    let readme = client.readme(&full_name, "", false)?;
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::MAUVE, icons::BOOK),
+        p.bold(if readme.name.is_empty() {
+            "README"
+        } else {
+            &readme.name
+        })
+    );
+    if !readme.path.is_empty() {
+        println!("  {}", p.dim(&readme.path));
+    }
+    println!();
+    let content = readme.content.trim_end();
+    if content.is_empty() {
+        println!("  {}", p.dim("README 空空的喵~"));
+    } else {
+        println!("{content}");
+    }
+    Ok(())
+}
+
+fn remote_client(repo: &str) -> Result<(String, ApiClient), String> {
+    let (full_name, _) = local::parse_repo_ref(repo)?;
+    let paths = Paths::discover();
+    let config = Config::load(&paths);
+    Ok((full_name, ApiClient::new(config.proxy.clone())))
+}
+
 pub fn config(action: ConfigAction) -> Result<(), String> {
     let paths = Paths::discover();
     let mut config = Config::load(&paths);

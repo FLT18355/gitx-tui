@@ -10,6 +10,8 @@ pub const LAVENDER: &str = "\x1b[38;2;180;190;254m";
 pub const MAUVE: &str = "\x1b[38;2;203;166;247m";
 pub const GREEN: &str = "\x1b[38;2;166;227;161m";
 pub const BLUE: &str = "\x1b[38;2;137;180;250m";
+pub const YELLOW: &str = "\x1b[38;2;249;226;175m";
+pub const RED: &str = "\x1b[38;2;243;139;168m";
 
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";

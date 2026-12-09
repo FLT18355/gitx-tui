@@ -170,7 +170,17 @@ impl ApiClient {
     }
 
     pub fn releases(&self, full_name: &str, private: bool) -> Result<Vec<Release>, String> {
-        let url = format!("{API}/repos/{full_name}/releases?per_page=10");
+        self.releases_limit(full_name, private, 10)
+    }
+
+    pub fn releases_limit(
+        &self,
+        full_name: &str,
+        private: bool,
+        limit: usize,
+    ) -> Result<Vec<Release>, String> {
+        let limit = limit.clamp(1, 100);
+        let url = format!("{API}/repos/{full_name}/releases?per_page={limit}");
         if private {
             self.get_json(&url, true)
         } else {
