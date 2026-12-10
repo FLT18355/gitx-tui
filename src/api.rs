@@ -3,8 +3,9 @@ use crate::model::{
     Branch, Commit, CommitDetail, CompareResult, ContentEntry, CreatedPull, FileContent, Gist,
     Issue, IssueComment, IssueState, IssueTimelineEvent, LanguageStat, Notification, Org, PullFile,
     RateLimit, ReadmeContent, Release, Repo, SearchOutcome, SearchResponse, SearchSort,
-    StarredRepo, Tag, TreeEntry, TreeResponse, TrendingPeriod, User, Workflow, WorkflowJob,
-    WorkflowJobsResponse, WorkflowListResponse, WorkflowRun, WorkflowRunsResponse,
+    StarredRepo, Tag, TreeEntry, TreeResponse, TrendingPeriod, User, UserSearchOutcome,
+    UserSearchResponse, UserSort, Workflow, WorkflowJob, WorkflowJobsResponse,
+    WorkflowListResponse, WorkflowRun, WorkflowRunsResponse,
 };
 use serde::de::DeserializeOwned;
 use std::fs;
@@ -907,6 +908,19 @@ impl ApiClient {
         );
         let response: SearchResponse = self.get_public_with_fallback(&url)?;
         Ok(SearchOutcome {
+            total: response.total_count,
+            items: response.items,
+        })
+    }
+
+    pub fn search_users(&self, query: &str, sort: UserSort) -> Result<UserSearchOutcome, String> {
+        let encoded = percent_encode(query.trim());
+        let url = format!(
+            "{API}/search/users?q={encoded}&per_page=100{}",
+            sort.api_params()
+        );
+        let response: UserSearchResponse = self.get_public_with_fallback(&url)?;
+        Ok(UserSearchOutcome {
             total: response.total_count,
             items: response.items,
         })

@@ -1,14 +1,14 @@
 use crate::app::{
     Action, App, CompareSide, CompareView, DownloadJob, GistField, HitBox, IssueKind, LayoutRects,
     NetworkTab, Overlay, Page, PullField, ReleaseDraft, ReleaseField, RepoPane,
-    SETTINGS_CATEGORIES, StatusKind, TextInput, TtlKind, cache_groups,
+    SETTINGS_CATEGORIES, SearchScope, StatusKind, TextInput, TtlKind, cache_groups,
 };
 use crate::format;
 use crate::icons;
 use crate::local;
 use crate::model::{
     Issue, IssueState, IssueTimelineEvent, ReleaseAsset, Repo, RepoSort, SearchSort, StarSort,
-    TreeEntry, TreeResponse, TrendingPeriod,
+    TreeEntry, TreeResponse, TrendingPeriod, UserSort,
 };
 use crate::theme::Theme;
 use ratatui::Frame;
@@ -533,12 +533,12 @@ fn hints_for(app: &App) -> &'static str {
             "j/k 挑    [ ] 翻页    Enter 打开    / 筛选    f 收藏    o 主页    r 刷新喵~"
         }
         Page::Search => {
-            "回车搜索  / 结果筛选  l 语言  j/k 挑  [ ] 翻页  Enter 打开  x 清历史  Esc 回起始页喵~"
+            "Enter 搜索  u 仓库/用户  / 筛选  j/k 挑  [ ] 翻页  Enter 打开  x 清历史  Esc 回起始页喵~"
         }
         Page::Trending => "j/k 挑  [ ] 翻页  p 换时段  / 筛选  l 语言  Enter 打开  r 刷新喵~",
-        Page::Account => "r 刷新账号和额度    Enter 打开主页    Esc 回仓库喵~",
+        Page::Account => "r 刷新  Enter 主页  n 社交圈  点关注/粉丝进列表  Esc 回仓库喵~",
         Page::Profile => {
-            "j/k 挑仓库  [ ] 翻页  Enter 打开  f 关注/取关  o 去 GitHub  r 刷新  Esc 返回喵~"
+            "j/k 挑  / 筛选  [ ] 翻页  Enter 打开  f 关注  n 社交圈  点关注/粉丝进列表喵~"
         }
         Page::Notifications => {
             "j/k 挑通知  Enter 打开  m 已读  M 全部已读  u 未读/全部  r 刷新  Esc 返回喵~"
@@ -1117,13 +1117,24 @@ fn draw_search_page(
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
+    let scope = app.search_scope;
+    let (title, subtitle) = match scope {
+        SearchScope::Repositories => (
+            icons::label(icons::SEARCH, "找仓库喵~"),
+            "想找什么仓库喵~？按 u 切到用户搜索也行喵~",
+        ),
+        SearchScope::Users => (
+            icons::label(icons::USER, "找用户喵~"),
+            "搜 GitHub 用户名、昵称或简介，回车进主页喵~",
+        ),
+    };
     draw_page_title(
         frame,
         app,
         theme,
         inner,
-        &icons::label(icons::SEARCH, "找仓库喵~"),
-        "想找什么仓库喵~？告诉人家就好啦喵~",
+        &title,
+        subtitle,
         "刷新一下喵~",
         Action::Refresh,
         hits,
@@ -1133,57 +1144,112 @@ fn draw_search_page(
     draw_search_field(frame, app, theme, search_rect, hits);
     app.layout.search = search_rect;
 
-    let sort_y = search_rect.y + 4;
-    let language = app.language_filter.as_deref().unwrap_or("全部");
-    let language = language_text(language, app.config.language_icons);
-    let language_label = format!("{} 语言：{language}喵~", icons::CODE);
-    let language_width = format::text_width(&language_label) as u16 + 4;
-    let show_language = inner.width > language_width + 36;
-    let chips_width = if show_language {
-        inner.width.saturating_sub(language_width + 1)
-    } else {
-        inner.width
-    };
+    let scope_y = search_rect.y + 4;
     draw_sort_chips(
         frame,
         app,
         theme,
         hits,
-        Rect::new(inner.x, sort_y, chips_width, 1),
-        &icons::label(icons::CLOCK, "排序喵~"),
+        Rect::new(inner.x, scope_y, inner.width, 1),
+        &icons::label(icons::SEARCH, "搜什么喵~"),
         &[
             (
-                SearchSort::BestMatch.label(),
-                Action::SetSearchSort(SearchSort::BestMatch),
-                app.search_sort == SearchSort::BestMatch,
+                SearchScope::Repositories.label(),
+                Action::SetSearchScope(SearchScope::Repositories),
+                scope == SearchScope::Repositories,
             ),
             (
-                SearchSort::Stars.label(),
-                Action::SetSearchSort(SearchSort::Stars),
-                app.search_sort == SearchSort::Stars,
-            ),
-            (
-                SearchSort::Updated.label(),
-                Action::SetSearchSort(SearchSort::Updated),
-                app.search_sort == SearchSort::Updated,
+                SearchScope::Users.label(),
+                Action::SetSearchScope(SearchScope::Users),
+                scope == SearchScope::Users,
             ),
         ],
     );
-    if show_language {
-        draw_button(
+
+    let sort_y = scope_y + 1;
+    if scope == SearchScope::Repositories {
+        let language = app.language_filter.as_deref().unwrap_or("全部");
+        let language = language_text(language, app.config.language_icons);
+        let language_label = format!("{} 语言：{language}喵~", icons::CODE);
+        let language_width = format::text_width(&language_label) as u16 + 4;
+        let show_language = inner.width > language_width + 36;
+        let chips_width = if show_language {
+            inner.width.saturating_sub(language_width + 1)
+        } else {
+            inner.width
+        };
+        draw_sort_chips(
             frame,
             app,
             theme,
             hits,
-            Rect::new(
-                inner.x + inner.width.saturating_sub(language_width),
-                sort_y,
-                language_width,
-                1,
-            ),
-            &language_label,
-            Action::OpenLanguages,
-            app.language_filter.is_some(),
+            Rect::new(inner.x, sort_y, chips_width, 1),
+            &icons::label(icons::CLOCK, "排序喵~"),
+            &[
+                (
+                    SearchSort::BestMatch.label(),
+                    Action::SetSearchSort(SearchSort::BestMatch),
+                    app.search_sort == SearchSort::BestMatch,
+                ),
+                (
+                    SearchSort::Stars.label(),
+                    Action::SetSearchSort(SearchSort::Stars),
+                    app.search_sort == SearchSort::Stars,
+                ),
+                (
+                    SearchSort::Updated.label(),
+                    Action::SetSearchSort(SearchSort::Updated),
+                    app.search_sort == SearchSort::Updated,
+                ),
+            ],
+        );
+        if show_language {
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(
+                    inner.x + inner.width.saturating_sub(language_width),
+                    sort_y,
+                    language_width,
+                    1,
+                ),
+                &language_label,
+                Action::OpenLanguages,
+                app.language_filter.is_some(),
+            );
+        }
+    } else {
+        draw_sort_chips(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(inner.x, sort_y, inner.width, 1),
+            &icons::label(icons::USER, "排序喵~"),
+            &[
+                (
+                    UserSort::BestMatch.label(),
+                    Action::SetSearchUserSort(UserSort::BestMatch),
+                    app.search_user_sort == UserSort::BestMatch,
+                ),
+                (
+                    UserSort::Followers.label(),
+                    Action::SetSearchUserSort(UserSort::Followers),
+                    app.search_user_sort == UserSort::Followers,
+                ),
+                (
+                    UserSort::Repositories.label(),
+                    Action::SetSearchUserSort(UserSort::Repositories),
+                    app.search_user_sort == UserSort::Repositories,
+                ),
+                (
+                    UserSort::Joined.label(),
+                    Action::SetSearchUserSort(UserSort::Joined),
+                    app.search_user_sort == UserSort::Joined,
+                ),
+            ],
         );
     }
 
@@ -1205,7 +1271,11 @@ fn draw_search_page(
         && inner.width > gh_width + 28 + if show_reset { reset_width + 1 } else { 0 };
     let mut depth = app.search_depth_label();
     if app.list_filter_active() {
-        depth.push_str(&format!(" · 筛出 {} 个", app.visible_indices().len()));
+        let filtered = match scope {
+            SearchScope::Repositories => app.visible_indices().len(),
+            SearchScope::Users => app.search_user_indices().len(),
+        };
+        depth.push_str(&format!(" · 筛出 {filtered} 个"));
     }
     let reserve =
         if show_gh { gh_width + 1 } else { 0 } + if show_reset { reset_width + 1 } else { 0 };
@@ -1219,17 +1289,25 @@ fn draw_search_page(
     if let Some(mut query) = query
         && show_gh
     {
-        if let Some(language) = app.language_filter.as_deref() {
-            query.push_str(&format!(" language:{language}"));
-        }
+        let search_type = match scope {
+            SearchScope::Repositories => {
+                if let Some(language) = app.language_filter.as_deref() {
+                    query.push_str(&format!(" language:{language}"));
+                }
+                "repositories"
+            }
+            SearchScope::Users => "users",
+        };
         let mut url = format!(
-            "https://github.com/search?q={}&type=repositories",
+            "https://github.com/search?q={}&type={search_type}",
             crate::api::percent_encode(&query)
         );
-        match app.search_sort {
-            SearchSort::Stars => url.push_str("&s=stars&o=desc"),
-            SearchSort::Updated => url.push_str("&s=updated&o=desc"),
-            SearchSort::BestMatch => {}
+        if scope == SearchScope::Repositories {
+            match app.search_sort {
+                SearchSort::Stars => url.push_str("&s=stars&o=desc"),
+                SearchSort::Updated => url.push_str("&s=updated&o=desc"),
+                SearchSort::BestMatch => {}
+            }
         }
         right_x -= gh_width;
         draw_button(
@@ -1266,19 +1344,48 @@ fn draw_search_page(
         hits,
     );
 
-    draw_list_pagination(
-        frame,
-        app,
-        theme,
-        hits,
-        Rect::new(inner.x, sort_y + 3, inner.width, 1),
-    );
+    if scope == SearchScope::Users {
+        let count = app.search_user_total.unwrap_or(0);
+        let visible = app.search_user_indices().len();
+        let current = if visible == 0 {
+            0
+        } else {
+            app.search_user_selected.saturating_add(1)
+        };
+        let label = if app.search_submitted.is_some() {
+            format!(
+                "{} {} 个用户 · 当前 {current}/{visible} · j/k 挑 · [ ] 翻 · Enter 主页喵~",
+                icons::USER,
+                format::human_count(count)
+            )
+        } else {
+            format!("{} 还没开始找用户喵~", icons::SEARCH)
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(&label, inner.width as usize))
+                .style(Style::default().fg(theme.color("subtext0"))),
+            Rect::new(inner.x, sort_y + 3, inner.width, 1),
+        );
+    } else {
+        draw_list_pagination(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(inner.x, sort_y + 3, inner.width, 1),
+        );
+    }
     let content = Rect::new(
         inner.x,
         sort_y + 4,
         inner.width,
         inner.height.saturating_sub(sort_y - inner.y + 4),
     );
+    if scope == SearchScope::Users {
+        app.layout.list = content;
+        draw_search_users(frame, app, theme, content, hits);
+        return;
+    }
     let detail_width = if area.width >= 116 {
         42
     } else if area.width >= 96 {
@@ -1293,6 +1400,125 @@ fn draw_search_page(
     if detail_width > 0 {
         draw_repository_detail(frame, app, theme, columns[1], hits);
         app.layout.detail = columns[1];
+    }
+}
+
+fn draw_search_users(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    if app.search_submitted.is_none() {
+        draw_search_history(frame, app, theme, area, hits);
+        return;
+    }
+    if app.search_user_loading {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            &format!("{} 人家正在找用户喵~...", app.spinner()),
+            "GitHub 一有消息人家就摆上来喵~",
+        );
+        return;
+    }
+    let indices = app.search_user_indices();
+    if indices.is_empty() {
+        let (title, detail) = if app.list_filter_active() {
+            (
+                "没有匹配的用户喵~",
+                "换个关键词，或者按 / 改一下筛选条件喵~",
+            )
+        } else {
+            ("没有找到用户喵~", "换个名字再试试，或者按 u 回去搜仓库喵~")
+        };
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            &format!("{}  {title}", icons::USER),
+            detail,
+        );
+        return;
+    }
+    let rows = (area.height / 2).max(1) as usize;
+    let selected = app.search_user_selected.min(indices.len() - 1);
+    let start = selected.saturating_sub(rows - 1);
+    let end = (start + rows).min(indices.len());
+    for (offset, position) in (start..end).enumerate() {
+        let y = area.y + offset as u16 * 2;
+        if y + 1 >= area.y + area.height {
+            break;
+        }
+        let rect = Rect::new(area.x, y, area.width.saturating_sub(1), 2);
+        if position == selected {
+            fill(frame, rect, theme.color("surface0"));
+        }
+        let user = &app.search_users[indices[position]];
+        let marker = if position == selected {
+            icons::CHEVRON_RIGHT
+        } else {
+            " "
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{marker} {} ", icons::USER),
+                    Style::default().fg(theme.color("mauve")),
+                ),
+                Span::styled(
+                    format!("@{}", user.login),
+                    Style::default()
+                        .fg(theme.color("text"))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("  {}", user.display_name()),
+                    Style::default().fg(theme.color("subtext0")),
+                ),
+            ])),
+            Rect::new(area.x + 1, y, rect.width.saturating_sub(1), 1),
+        );
+        let hydrated = app.search_user_details.contains(&user.login);
+        let meta = if hydrated {
+            let bio = user
+                .bio
+                .as_deref()
+                .map(format::clean_text)
+                .filter(|bio| !bio.trim().is_empty())
+                .map(|bio| format!(" · {}", format::truncate(&bio, 44)))
+                .unwrap_or_default();
+            let location = user
+                .location
+                .as_deref()
+                .map(format::clean_text)
+                .filter(|location| !location.trim().is_empty())
+                .map(|location| format!(" · {}", format::truncate(&location, 24)))
+                .unwrap_or_default();
+            format!(
+                "   {} 粉丝 · {} 关注 · {} 仓库{}{}",
+                format::human_count(user.followers),
+                format::human_count(user.following),
+                user.public_repos,
+                location,
+                bio
+            )
+        } else if app.client.token_present() {
+            "   GitHub 用户 · 资料加载中喵~".to_string()
+        } else {
+            "   GitHub 用户 · 登录后可看粉丝数据喵~".to_string()
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &meta,
+                rect.width.saturating_sub(1) as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(area.x + 1, y + 1, rect.width.saturating_sub(1), 1),
+        );
+        register(hits, rect, Action::SelectSearchUser(position));
     }
 }
 
@@ -1420,7 +1646,7 @@ fn draw_account_page(
         theme,
         inner,
         &icons::label(icons::USER, "账号喵~"),
-        "这里放着你的 GitHub 小档案和 API 额度喵~",
+        "小档案、额度，还有你的社交圈都在这里喵~",
         "刷新喵~",
         Action::Refresh,
         hits,
@@ -1429,7 +1655,7 @@ fn draw_account_page(
     let (public, private, languages, stars) = app.repo_stats();
     let (starred, starred_languages, starred_stars) = app.starred_stats();
     let summary = format!(
-        "{} 公开 {} · 私有 {} · 语言 {} 种 · 星标 {}    {} 收藏 {} · 语言 {} 种 · 星标 {}喵~",
+        "{} 公开 {} · 私有 {} · 语言 {} 种 · 星标 {}    {} 收藏 {} · 语言 {} 种 · 星标 {} · n 看社交圈喵~",
         icons::REPO,
         public,
         private,
@@ -1440,10 +1666,18 @@ fn draw_account_page(
         starred_languages,
         format::human_count(starred_stars)
     );
-    frame.render_widget(
-        Paragraph::new(format::truncate(&summary, inner.width as usize))
-            .style(Style::default().fg(theme.color("overlay0"))),
+    fill(
+        frame,
         Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        theme.color("surface0"),
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &summary,
+            inner.width.saturating_sub(1) as usize,
+        ))
+        .style(Style::default().fg(theme.color("subtext1"))),
+        Rect::new(inner.x + 1, inner.y + 2, inner.width.saturating_sub(1), 1),
     );
 
     let content = Rect::new(
@@ -2508,11 +2742,16 @@ fn draw_profile_page(
     );
     frame.render_widget(
         Paragraph::new(format::truncate(
-            "这个人的小档案和全部公开仓库喵~",
+            "小档案和全部公开仓库都在这喵~ 点关注/粉丝数字进社交圈，/ 筛选仓库喵~",
             inner.width as usize,
         ))
         .style(Style::default().fg(theme.color("subtext0"))),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new("─".repeat(inner.width as usize))
+            .style(Style::default().fg(theme.color("surface1"))),
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
     );
 
     let content = Rect::new(
@@ -2560,10 +2799,16 @@ fn draw_profile_card(
     hits: &mut Vec<HitBox>,
 ) {
     fill(frame, area, theme.color("mantle"));
+    let accent = if app.profile_user.is_some() {
+        theme.color("mauve")
+    } else {
+        theme.color("surface0")
+    };
     frame.render_widget(
         Block::new()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.color("surface0"))),
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
         area,
     );
     let inner = Rect::new(
@@ -2586,8 +2831,18 @@ fn draw_profile_card(
         return;
     }
     frame.render_widget(
-        Paragraph::new(icons::label(icons::USER, "用户小档案喵~"))
-            .style(Style::default().fg(theme.color("overlay0"))),
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::USER),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "用户小档案喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     let Some(user) = app.profile_user.as_ref() else {
@@ -2674,28 +2929,65 @@ fn draw_profile_card(
         .sum::<u64>();
     let stats_y = (inner.y + inner.height).saturating_sub(3);
     let stats = format!(
-        "{} 仓库 {}   {} 关注 {}   粉丝 {}   星标 {}喵~",
+        "{} 仓库 {}   {} 星标 {}   {} Gist {}喵~",
         icons::REPO,
         user.public_repos,
-        icons::USER,
-        user.following,
-        user.followers,
-        format::human_count(stars)
+        icons::STAR,
+        format::human_count(stars),
+        icons::CODE,
+        user.public_gists
     );
     frame.render_widget(
         Paragraph::new(format::truncate(&stats, inner.width as usize))
             .style(Style::default().fg(theme.color("text"))),
         Rect::new(inner.x, stats_y, inner.width, 1),
     );
+    let following_label = format!("{} 关注", icons::USER);
+    let followers_label = format!("{} 粉丝", icons::EYE);
+    let following_width = format::text_width(&format!(
+        " {following_label} {} ",
+        format::human_count(user.following)
+    )) as u16;
+    let followers_width = format::text_width(&format!(
+        " {followers_label} {} ",
+        format::human_count(user.followers)
+    )) as u16;
+    if stats_y + 1 < inner.y + inner.height {
+        draw_stat_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(inner.x, stats_y + 1, following_width, 1),
+            icons::USER,
+            "关注",
+            user.following,
+            NetworkTab::Following,
+        );
+        let followers_x = inner.x + following_width + 1;
+        if followers_x + followers_width <= inner.x + inner.width {
+            draw_stat_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(followers_x, stats_y + 1, followers_width, 1),
+                icons::EYE,
+                "粉丝",
+                user.followers,
+                NetworkTab::Followers,
+            );
+        }
+    }
     let open = icons::label(icons::EXTERNAL, "打开 GitHub 主页喵~");
     let open_width = format::text_width(&open) as u16 + 4;
-    if stats_y + 1 < inner.y + inner.height && open_width < inner.width {
+    if stats_y + 2 < inner.y + inner.height && open_width < inner.width {
         draw_button(
             frame,
             app,
             theme,
             hits,
-            Rect::new(inner.x, stats_y + 1, open_width, 1),
+            Rect::new(inner.x, stats_y + 2, open_width, 1),
             &open,
             Action::OpenExternal(user.html_url.clone()),
             true,
@@ -2714,18 +3006,25 @@ fn draw_profile_repos(
         return;
     }
     let count = app.profile_repos.len();
+    let visible = app.visible_indices().len();
     let loading = app.profile_repos_loading;
     let title = if loading && count == 0 {
         format!("{} 人家正在搬仓库喵~...", app.spinner())
     } else if loading {
         format!(
-            "{} 全部仓库 {} 个 · {} 刷新中喵~",
+            "{} 公开仓库 {} 个 · {} 刷新中喵~",
             icons::REPO,
             count,
             app.spinner()
         )
+    } else if app.list_filter_active() {
+        format!(
+            "{} 公开仓库 {} 个 · 筛出 {visible} 个喵~",
+            icons::REPO,
+            count
+        )
     } else {
-        format!("{} 全部仓库 {} 个喵~", icons::REPO, count)
+        format!("{} 公开仓库 {} 个喵~", icons::REPO, count)
     };
     frame.render_widget(
         Paragraph::new(format::truncate(&title, area.width as usize)).style(
@@ -2735,18 +3034,25 @@ fn draw_profile_repos(
         ),
         Rect::new(area.x, area.y, area.width, 1),
     );
+    draw_list_filter(
+        frame,
+        app,
+        theme,
+        Rect::new(area.x, area.y + 1, area.width, 1),
+        hits,
+    );
     draw_list_pagination(
         frame,
         app,
         theme,
         hits,
-        Rect::new(area.x, area.y + 1, area.width, 1),
+        Rect::new(area.x, area.y + 2, area.width, 1),
     );
     let list = Rect::new(
         area.x,
-        area.y + 3,
+        area.y + 4,
         area.width,
-        area.height.saturating_sub(3),
+        area.height.saturating_sub(4),
     );
     app.layout.list = list;
     draw_cards(frame, app, theme, list, hits, EmptyKind::Profile);
@@ -2760,10 +3066,16 @@ fn draw_account_profile(
     hits: &mut Vec<HitBox>,
 ) {
     fill(frame, area, theme.color("mantle"));
+    let accent = if app.user.is_some() {
+        theme.color("mauve")
+    } else {
+        theme.color("surface0")
+    };
     frame.render_widget(
         Block::new()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.color("surface0"))),
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
         area,
     );
     let inner = Rect::new(
@@ -2787,8 +3099,18 @@ fn draw_account_profile(
     };
 
     frame.render_widget(
-        Paragraph::new(icons::label(icons::USER, "人家的小档案喵~"))
-            .style(Style::default().fg(theme.color("overlay0"))),
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::USER),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "人家的小档案喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     frame.render_widget(
@@ -2884,22 +3206,47 @@ fn draw_account_profile(
             .style(Style::default().fg(theme.color("text"))),
         Rect::new(inner.x, stats_y, inner.width, 1),
     );
-    let follow = format!(
-        "{} 正在关注 {}   {} 粉丝 {}   {} 收藏 {}喵~",
-        icons::USER,
-        user.following,
-        icons::EYE,
-        user.followers,
-        icons::STAR,
-        starred
-    );
-    frame.render_widget(
-        Paragraph::new(format::truncate(&follow, inner.width as usize))
-            .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, stats_y + 1, inner.width, 1),
-    );
+    let follow_label = format!("{} 关注", icons::USER);
+    let followers_label = format!("{} 粉丝", icons::EYE);
+    let following_width = format::text_width(&format!(
+        " {follow_label} {} ",
+        format::human_count(user.following)
+    )) as u16;
+    let followers_width = format::text_width(&format!(
+        " {followers_label} {} ",
+        format::human_count(user.followers)
+    )) as u16;
+    if stats_y + 1 < inner.y + inner.height {
+        draw_stat_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(inner.x, stats_y + 1, following_width, 1),
+            icons::USER,
+            "关注",
+            user.following,
+            NetworkTab::Following,
+        );
+        let followers_x = inner.x + following_width + 1;
+        if followers_x + followers_width <= inner.x + inner.width {
+            draw_stat_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(followers_x, stats_y + 1, followers_width, 1),
+                icons::EYE,
+                "粉丝",
+                user.followers,
+                NetworkTab::Followers,
+            );
+        }
+    }
     let extra = format!(
-        "{} 收藏星标 {}   {} 收藏语言 {} 种   公开 Gist {}喵~",
+        "{} 收藏 {}   {} 星标 {}   {} 语言 {} 种   公开 Gist {}喵~",
+        icons::STAR,
+        starred,
         icons::STAR,
         format::human_count(starred_stars),
         icons::CODE,
@@ -3148,7 +3495,10 @@ fn draw_search_field(
             .border_style(Style::default().fg(border_color)),
         area,
     );
-    let button_label = icons::label(icons::SEARCH, "找找喵~");
+    let button_label = match app.search_scope {
+        SearchScope::Repositories => icons::label(icons::SEARCH, "找找喵~"),
+        SearchScope::Users => icons::label(icons::USER, "找人喵~"),
+    };
     let button_width =
         (format::text_width(&button_label) as u16 + 4).min(area.width.saturating_sub(4));
     let button_rect = Rect::new(
@@ -3157,7 +3507,10 @@ fn draw_search_field(
         button_width,
         1,
     );
-    let icon = format!("{} ", icons::SEARCH);
+    let (icon, placeholder) = match app.search_scope {
+        SearchScope::Repositories => (format!("{} ", icons::SEARCH), "搜仓库喵~，回车出发"),
+        SearchScope::Users => (format!("{} ", icons::USER), "搜用户名喵~，回车出发"),
+    };
     let icon_width = format::text_width(&icon) as u16;
     let icon_x = area.x + 2;
     let input_x = icon_x + icon_width;
@@ -3171,7 +3524,6 @@ fn draw_search_field(
         Rect::new(icon_x, area.y + 1, icon_width, 1),
     );
     let input_rect = Rect::new(input_x, area.y + 1, input_width, 1);
-    let placeholder = "搜仓库喵~，回车出发";
     let (visible, cursor_column) = if app.search_input.is_empty() {
         (format::truncate(placeholder, input_width as usize), 0_u16)
     } else {
@@ -3418,14 +3770,24 @@ fn draw_search_history(
     hits: &mut Vec<HitBox>,
 ) {
     if app.search_submitted.is_none() {
-        let loading = app.search_loading;
+        let users = app.search_scope == SearchScope::Users;
+        let loading = if users {
+            app.search_user_loading
+        } else {
+            app.search_loading
+        };
+        let noun = if users { "用户" } else { "仓库" };
         let title = if loading {
-            format!("{}  人家正在找仓库喵~...", app.spinner())
+            format!("{}  人家正在找{noun}喵~...", app.spinner())
+        } else if users {
+            format!("{}  还没有开始找用户呢喵~", icons::USER)
         } else {
             format!("{}  还没有开始搜索呢喵~", icons::SEARCH)
         };
         let detail = if loading {
             "搜索结果一会儿就回来啦喵~"
+        } else if users {
+            "输入用户名、昵称或简介，按回车人家就去找人啦喵~"
         } else {
             "在上面输入关键词，按回车人家就去找啦喵~"
         };
@@ -3522,33 +3884,40 @@ fn draw_search_history(
         }
         let tip_y = area.y + area.height.saturating_sub(1);
         if tip_y > y + 1 {
+            let tip = if users {
+                "Enter 搜索 · u 换范围 · / 结果内筛选 · Ctrl+U 清空输入 · x 清空历史喵~"
+            } else {
+                "Enter 搜索 · u 换范围 · / 结果内筛选 · l 换语言 · Ctrl+U 清空输入 · x 清空历史喵~"
+            };
             frame.render_widget(
-                Paragraph::new(format::truncate(
-                    "Enter 搜索 · / 结果内筛选 · l 换语言 · Ctrl+U 清空输入 · x 清空历史喵~",
-                    area.width.saturating_sub(2) as usize,
-                ))
-                .style(Style::default().fg(theme.color("overlay0"))),
+                Paragraph::new(format::truncate(tip, area.width.saturating_sub(2) as usize))
+                    .style(Style::default().fg(theme.color("overlay0"))),
                 Rect::new(area.x + 1, tip_y, area.width.saturating_sub(2), 1),
             );
         }
         return;
     }
-    if app.search_loading {
+    let (noun, icon) = if app.search_scope == SearchScope::Users {
+        ("用户", icons::USER)
+    } else {
+        ("仓库", icons::SEARCH)
+    };
+    if app.search_loading || app.search_user_loading {
         draw_center_message(
             frame,
             theme,
             area,
-            &format!("{} 人家正在找仓库喵~...", app.spinner()),
+            &format!("{} 人家正在找{noun}喵~...", app.spinner()),
             "搜索结果一会儿就回来啦喵~",
         );
         return;
     }
-    if app.search_results.is_empty() {
+    if app.search_results.is_empty() && app.search_scope == SearchScope::Repositories {
         draw_center_message(
             frame,
             theme,
             area,
-            &format!("{}  没有搜到仓库喵~", icons::SEARCH),
+            &format!("{icon}  没有搜到{noun}喵~"),
             "换个关键词，或者去掉一些限定条件试试嘛喵~",
         );
     }
@@ -12213,6 +12582,52 @@ fn draw_button(
     register(hits, rect, action);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_stat_button(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    hits: &mut Vec<HitBox>,
+    rect: Rect,
+    icon: &str,
+    label: &str,
+    count: u64,
+    tab: NetworkTab,
+) {
+    let action = Action::OpenNetworkTab(tab);
+    let hovered = app.hover.as_ref() == Some(&action);
+    fill(
+        frame,
+        rect,
+        if hovered {
+            theme.color("surface1")
+        } else {
+            theme.color("surface0")
+        },
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!(" {icon} "),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                format!("{label} "),
+                Style::default().fg(theme.color("subtext0")),
+            ),
+            Span::styled(
+                format::human_count(count),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+        ])),
+        rect,
+    );
+    register(hits, rect, action);
+}
+
 fn draw_center_message(frame: &mut Frame, theme: &Theme, area: Rect, title: &str, detail: &str) {
     let mut lines = vec![
         Line::from(Span::styled(
@@ -14048,7 +14463,7 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         ),
         (
             "找找喵~",
-            "s 输入关键词  / 在结果里筛选  l 挑语言  Enter 打开喵~",
+            "3 或 s 搜索；u 切换仓库/用户，用户可按粉丝/仓库/新加入排序，Enter 进主页喵~",
         ),
         ("热门喵~", "6 看热门仓库，p 换今日/本周/本月，/ 筛选喵~"),
         (
@@ -14086,7 +14501,7 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         ),
         (
             "社交喵~",
-            "账号或主页按 n 看粉丝、关注和组织，f 关注/取关喵~",
+            "账号或主页按 n 看粉丝、关注和组织；点关注/粉丝数字直接进列表，f 关注/取关喵~",
         ),
         (
             "发行版喵~",

@@ -455,10 +455,26 @@ pub struct SearchResponse {
     pub items: Vec<Repo>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UserSearchResponse {
+    #[serde(default)]
+    pub total_count: u64,
+    #[serde(default)]
+    pub incomplete_results: bool,
+    #[serde(default)]
+    pub items: Vec<User>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SearchOutcome {
     pub total: u64,
     pub items: Vec<Repo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UserSearchOutcome {
+    pub total: u64,
+    pub items: Vec<User>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,6 +506,43 @@ impl SearchSort {
             Self::BestMatch => "best",
             Self::Stars => "stars",
             Self::Updated => "updated",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserSort {
+    BestMatch,
+    Followers,
+    Repositories,
+    Joined,
+}
+
+impl UserSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BestMatch => "最相关喵~",
+            Self::Followers => "粉丝最多喵~",
+            Self::Repositories => "仓库最多喵~",
+            Self::Joined => "新加入喵~",
+        }
+    }
+
+    pub fn api_params(self) -> &'static str {
+        match self {
+            Self::BestMatch => "",
+            Self::Followers => "&sort=followers&order=desc",
+            Self::Repositories => "&sort=repositories&order=desc",
+            Self::Joined => "&sort=joined&order=desc",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::BestMatch => "best",
+            Self::Followers => "followers",
+            Self::Repositories => "repositories",
+            Self::Joined => "joined",
         }
     }
 }

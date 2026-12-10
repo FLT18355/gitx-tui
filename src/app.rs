@@ -8,8 +8,8 @@ use crate::model::{
     Branch, Commit, CommitDetail, CompareResult, FileContent, Gist, Issue, IssueComment,
     IssueState, IssueTimelineEvent, LanguageStat, Notification, Org, PullFile, PullRequestLink,
     RateLimit, ReadmeContent, Release, ReleaseAsset, Repo, RepoSort, SearchResponse, SearchSort,
-    StarSort, Tag, TreeEntry, TreeResponse, TrendingPeriod, User, Workflow, WorkflowRun, key_part,
-    sort_commits_by_date,
+    StarSort, Tag, TreeEntry, TreeResponse, TrendingPeriod, User, UserSearchResponse, UserSort,
+    Workflow, WorkflowRun, key_part, sort_commits_by_date,
 };
 use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -247,6 +247,21 @@ pub enum CompareView {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchScope {
+    Repositories,
+    Users,
+}
+
+impl SearchScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Repositories => "仓库喵~",
+            Self::Users => "用户喵~",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetworkTab {
     Followers,
     Following,
@@ -367,6 +382,9 @@ pub enum Action {
     SetRepoSort(RepoSort),
     SetStarSort(StarSort),
     SetSearchSort(SearchSort),
+    SetSearchScope(SearchScope),
+    SetSearchUserSort(UserSort),
+    SelectSearchUser(usize),
     SetTrendingPeriod(TrendingPeriod),
     ToggleReadmeFullscreen,
     SearchFocus,
@@ -520,6 +538,7 @@ pub enum Action {
     MergePull,
     ConfirmMergePull,
     OpenNetwork,
+    OpenNetworkTab(NetworkTab),
     SelectGist(usize),
     SelectGistFile(usize),
     StartNewGist,
@@ -1128,6 +1147,14 @@ enum Msg {
         sort: SearchSort,
         result: Result<crate::model::SearchOutcome, String>,
     },
+    SearchUsers {
+        query: String,
+        sort: UserSort,
+        result: Result<crate::model::UserSearchOutcome, String>,
+    },
+    SearchUserDetails {
+        result: Result<Vec<User>, String>,
+    },
     Trending {
         period: TrendingPeriod,
         result: Result<crate::model::SearchOutcome, String>,
@@ -1537,6 +1564,7 @@ pub struct App {
     pub profile_user_loading: bool,
     pub profile_repos: Vec<Repo>,
     pub profile_repos_loading: bool,
+    pub profile_filter: TextInput,
     pub profile_error: Option<String>,
     profile_selected: usize,
     profile_return_page: Page,
@@ -1566,6 +1594,13 @@ pub struct App {
     pub starred: Vec<Repo>,
     pub search_results: Vec<Repo>,
     pub search_total: Option<u64>,
+    pub search_scope: SearchScope,
+    pub search_users: Vec<User>,
+    pub search_user_total: Option<u64>,
+    pub search_user_sort: UserSort,
+    pub search_user_selected: usize,
+    pub search_user_loading: bool,
+    pub search_user_details: HashSet<String>,
     pub search_submitted: Option<String>,
     pub search_input: TextInput,
     pub search_filter: TextInput,
@@ -1907,6 +1942,7 @@ impl App {
             profile_user_loading: false,
             profile_repos: Vec::new(),
             profile_repos_loading: false,
+            profile_filter: TextInput::new(""),
             profile_error: None,
             profile_selected: 0,
             profile_return_page: Page::Repositories,
@@ -1935,6 +1971,13 @@ impl App {
             starred: Vec::new(),
             search_results: Vec::new(),
             search_total: None,
+            search_scope: SearchScope::Repositories,
+            search_users: Vec::new(),
+            search_user_total: None,
+            search_user_sort: UserSort::BestMatch,
+            search_user_selected: 0,
+            search_user_loading: false,
+            search_user_details: HashSet::new(),
             search_submitted: None,
             search_input: TextInput::new(""),
             search_filter: TextInput::new(""),
@@ -2279,6 +2322,7 @@ impl App {
             } => {
                 if self.search_submitted.as_deref() != Some(query.as_str())
                     || self.search_sort != sort
+                    || self.search_scope != SearchScope::Repositories
                 {
                     return;
                 }
@@ -2316,6 +2360,77 @@ impl App {
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
+            Msg::SearchUsers {
+                query,
+                sort,
+                result,
+            } => {
+                if self.search_submitted.as_deref() != Some(query.as_str())
+                    || self.search_user_sort != sort
+                    || self.search_scope != SearchScope::Users
+                {
+                    return;
+                }
+                self.search_user_loading = false;
+                match result {
+                    Ok(outcome) => {
+                        self.search_users = outcome.items;
+                        self.search_user_total = Some(outcome.total);
+                        self.search_user_selected = 0;
+                        self.clamp_selection();
+                        self.hydrate_search_users();
+                        let key = user_search_key(&query, sort);
+                        let response = UserSearchResponse {
+                            total_count: outcome.total,
+                            incomplete_results: false,
+                            items: self.search_users.clone(),
+                        };
+                        let _ = self.cache.save(&key, &response);
+                        self.refresh_cache_stats();
+                        if self.search_users.is_empty() {
+                            self.set_status(
+                                StatusKind::Info,
+                                "没有找到符合条件的用户呢，换个词试试嘛喵~",
+                            );
+                        } else {
+                            self.set_status(
+                                StatusKind::Ok,
+                                &format!("找到 {} 个用户，人家先摆出前 100 个喵~", outcome.total),
+                            );
+                        }
+                    }
+                    Err(error) => self.set_status(StatusKind::Error, &error),
+                }
+            }
+            Msg::SearchUserDetails { result } => match result {
+                Ok(details) => {
+                    for detail in details {
+                        let login = detail.login.clone();
+                        if let Some(user) = self
+                            .search_users
+                            .iter_mut()
+                            .find(|user| user.login == login)
+                        {
+                            user.name = detail.name;
+                            user.bio = detail.bio;
+                            user.company = detail.company;
+                            user.location = detail.location;
+                            user.followers = detail.followers;
+                            user.following = detail.following;
+                            user.public_repos = detail.public_repos;
+                        }
+                        self.search_user_details.insert(login);
+                    }
+                }
+                Err(error) => {
+                    if self.page == Page::Search
+                        && self.search_scope == SearchScope::Users
+                        && self.client.token_present()
+                    {
+                        self.set_status(StatusKind::Error, &error);
+                    }
+                }
+            },
             Msg::Trending { period, result } => {
                 self.trending_loading = false;
                 if self.trending_period != period {
@@ -6052,6 +6167,9 @@ impl App {
         if self.search_loading && self.page == Page::Search {
             return Some("人家正在翻找仓库喵~...");
         }
+        if self.search_user_loading && self.page == Page::Search {
+            return Some("人家正在翻找用户喵~...");
+        }
         if self.commits_loading.is_some() && self.page == Page::Commits {
             return Some("人家正在翻提交记录喵~...");
         }
@@ -6178,6 +6296,7 @@ impl App {
             Page::Starred => &self.star_filter,
             Page::Search => &self.search_filter,
             Page::Trending => &self.trending_filter,
+            Page::Profile => &self.profile_filter,
             _ => &self.repo_filter,
         }
     }
@@ -6187,6 +6306,7 @@ impl App {
             Page::Starred => &mut self.star_filter,
             Page::Search => &mut self.search_filter,
             Page::Trending => &mut self.trending_filter,
+            Page::Profile => &mut self.profile_filter,
             _ => &mut self.repo_filter,
         }
     }
@@ -6199,19 +6319,20 @@ impl App {
         let page = self.page;
         if !matches!(
             page,
-            Page::Repositories | Page::Starred | Page::Search | Page::Trending
+            Page::Repositories | Page::Starred | Page::Search | Page::Trending | Page::Profile
         ) {
             return false;
         }
-        let language_active = matches!(page, Page::Repositories | Page::Search | Page::Trending)
-            && self.language_filter.is_some();
-        language_active || !self.current_filter().value.trim().is_empty()
+        let language_active = matches!(page, Page::Repositories | Page::Trending)
+            || (page == Page::Search && self.search_scope == SearchScope::Repositories);
+        (language_active && self.language_filter.is_some())
+            || !self.current_filter().value.trim().is_empty()
     }
 
     pub fn focus_list_filter(&mut self) {
         if !matches!(
             self.page,
-            Page::Repositories | Page::Starred | Page::Search | Page::Trending
+            Page::Repositories | Page::Starred | Page::Search | Page::Trending | Page::Profile
         ) {
             return;
         }
@@ -6284,7 +6405,7 @@ impl App {
         };
         let query = if matches!(
             page,
-            Page::Repositories | Page::Starred | Page::Search | Page::Trending
+            Page::Repositories | Page::Starred | Page::Search | Page::Trending | Page::Profile
         ) {
             self.filter_for(page).value.trim().to_lowercase()
         } else {
@@ -6307,6 +6428,63 @@ impl App {
             _ => {}
         }
         indices
+    }
+
+    pub fn search_user_indices(&self) -> Vec<usize> {
+        let query = self.search_filter.value.trim().to_lowercase();
+        self.search_users
+            .iter()
+            .enumerate()
+            .filter(|(_, user)| Self::user_matches_filter(user, &query))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn user_matches_filter(user: &User, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let haystack = format!(
+            "{} {} {} {} {}",
+            user.login,
+            user.name.as_deref().unwrap_or_default(),
+            user.bio.as_deref().unwrap_or_default(),
+            user.company.as_deref().unwrap_or_default(),
+            user.location.as_deref().unwrap_or_default()
+        )
+        .to_lowercase();
+        haystack.contains(query)
+    }
+
+    pub fn selected_search_user(&self) -> Option<User> {
+        let indices = self.search_user_indices();
+        indices
+            .get(self.search_user_selected)
+            .and_then(|index| self.search_users.get(*index))
+            .cloned()
+    }
+
+    pub fn move_search_user(&mut self, delta: i32) {
+        let len = self.search_user_indices().len();
+        if len == 0 {
+            self.search_user_selected = 0;
+            return;
+        }
+        self.search_user_selected =
+            (self.search_user_selected as i32 + delta).clamp(0, len as i32 - 1) as usize;
+    }
+
+    pub fn select_search_user(&mut self, index: usize) {
+        let len = self.search_user_indices().len();
+        self.search_user_selected = index.min(len.saturating_sub(1));
+    }
+
+    pub fn open_selected_search_user(&mut self) {
+        let Some(user) = self.selected_search_user() else {
+            self.set_status(StatusKind::Info, "先挑一个用户嘛喵~");
+            return;
+        };
+        self.open_user_profile(user.login);
     }
 
     pub fn selected_repo(&self) -> Option<Repo> {
@@ -6415,6 +6593,10 @@ impl App {
     }
 
     pub fn next_list_page(&mut self) {
+        if self.page == Page::Search && self.search_scope == SearchScope::Users {
+            self.move_search_user(5);
+            return;
+        }
         let page = self.current_list_page();
         if !Self::is_list_page(page) {
             return;
@@ -6428,6 +6610,10 @@ impl App {
     }
 
     pub fn prev_list_page(&mut self) {
+        if self.page == Page::Search && self.search_scope == SearchScope::Users {
+            self.move_search_user(-5);
+            return;
+        }
         let page = self.current_list_page();
         if !Self::is_list_page(page) {
             return;
@@ -6488,6 +6674,14 @@ impl App {
             }
         }
         self.follow_selection();
+        if self.search_scope == SearchScope::Users {
+            let users = self.search_user_indices().len();
+            if users == 0 {
+                self.search_user_selected = 0;
+            } else if self.search_user_selected >= users {
+                self.search_user_selected = users - 1;
+            }
+        }
     }
 
     fn restore_selection(&mut self, previous: Option<String>) {
@@ -6613,6 +6807,13 @@ impl App {
         let Some(query) = self.search_submitted.as_deref() else {
             return "人家还没开始找呢喵~".to_string();
         };
+        if self.search_scope == SearchScope::Users {
+            let total = self
+                .search_user_total
+                .map(format::human_count)
+                .unwrap_or_else(|| "?".to_string());
+            return format!("「{query}」一共找到 {total} 个用户呢喵~");
+        }
         let total = self
             .search_total
             .map(format::human_count)
@@ -8128,8 +8329,8 @@ impl App {
                 action: Action::Navigate(Page::Starred),
             },
             PaletteItem {
-                label: "搜索仓库".to_string(),
-                hint: "全局搜索".to_string(),
+                label: "搜索仓库 / 用户".to_string(),
+                hint: "全局搜索 · u 切换范围".to_string(),
                 action: Action::Navigate(Page::Search),
             },
             PaletteItem {
@@ -8383,9 +8584,17 @@ impl App {
         self.config.remember_search(&query);
         let _ = self.config.save(&self.paths);
         self.search_selected = 0;
+        self.search_user_selected = 0;
         self.list_offset = 0;
+        match self.search_scope {
+            SearchScope::Repositories => self.perform_repo_search(&query, force),
+            SearchScope::Users => self.perform_user_search(&query, force),
+        }
+    }
+
+    fn perform_repo_search(&mut self, query: &str, force: bool) {
         self.search_loading = true;
-        let key = search_key(&query, self.search_sort.key());
+        let key = search_key(query, self.search_sort.key());
         if let Some(cached) = self.cache.load::<SearchResponse>(&key) {
             let fresh = cached.is_fresh(self.config.search_ttl_secs);
             self.search_results = cached.data.items;
@@ -8405,7 +8614,7 @@ impl App {
         let tx = self.tx.clone();
         let client = self.client.clone();
         let sort = self.search_sort;
-        let sent_query = query.clone();
+        let sent_query = query.to_string();
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Search {
                 query: sent_query.clone(),
@@ -8414,6 +8623,58 @@ impl App {
             });
         });
         self.schedule_selected_detail();
+    }
+
+    fn perform_user_search(&mut self, query: &str, force: bool) {
+        self.search_user_loading = true;
+        self.search_user_details.clear();
+        let key = user_search_key(query, self.search_user_sort);
+        if let Some(cached) = self.cache.load::<UserSearchResponse>(&key) {
+            let fresh = cached.is_fresh(self.config.search_ttl_secs);
+            self.search_users = cached.data.items;
+            self.search_user_total = Some(cached.data.total_count);
+            if fresh && !force {
+                self.search_user_loading = false;
+                self.hydrate_search_users();
+                self.refresh_cache_stats();
+                self.set_status(StatusKind::Info, "这组用户刚从缓存里拿出来啦喵~");
+                return;
+            }
+        }
+        if force {
+            self.search_users.clear();
+            self.search_user_total = None;
+        }
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        let sort = self.search_user_sort;
+        let sent_query = query.to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::SearchUsers {
+                query: sent_query.clone(),
+                sort,
+                result: client.search_users(&sent_query, sort),
+            });
+        });
+    }
+
+    fn hydrate_search_users(&mut self) {
+        let logins: Vec<String> = self
+            .search_users
+            .iter()
+            .map(|user| user.login.clone())
+            .filter(|login| !login.is_empty())
+            .filter(|login| !self.search_user_details.contains(login))
+            .collect();
+        if logins.is_empty() || !self.client.token_present() {
+            return;
+        }
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        std::thread::spawn(move || {
+            let result = client.user_summaries(&logins);
+            let _ = tx.send(Msg::SearchUserDetails { result });
+        });
     }
 
     pub fn submit_search(&mut self) {
@@ -8455,13 +8716,55 @@ impl App {
         self.search_submitted = None;
         self.search_results.clear();
         self.search_total = None;
+        self.search_users.clear();
+        self.search_user_total = None;
         self.search_filter = TextInput::new("");
         self.language_filter = None;
         self.search_loading = false;
+        self.search_user_loading = false;
+        self.search_user_details.clear();
         self.search_selected = 0;
+        self.search_user_selected = 0;
         self.list_offset = 0;
         self.search_focus = true;
         self.set_status(StatusKind::Info, "回到搜索起始页啦喵~");
+    }
+
+    pub fn toggle_search_scope(&mut self) {
+        let next = match self.search_scope {
+            SearchScope::Repositories => SearchScope::Users,
+            SearchScope::Users => SearchScope::Repositories,
+        };
+        self.set_search_scope(next);
+    }
+
+    pub fn set_search_scope(&mut self, scope: SearchScope) {
+        if self.search_scope == scope {
+            return;
+        }
+        self.search_scope = scope;
+        self.search_selected = 0;
+        self.search_user_selected = 0;
+        self.list_offset = 0;
+        self.search_filter = TextInput::new("");
+        self.list_filter_focus = false;
+        self.search_focus = self.search_submitted.is_none();
+        self.search_loading = false;
+        self.search_user_loading = false;
+        self.search_user_details.clear();
+        if self.search_submitted.is_some() {
+            self.perform_search(false);
+        }
+    }
+
+    pub fn set_search_user_sort(&mut self, sort: UserSort) {
+        if self.search_user_sort == sort {
+            return;
+        }
+        self.search_user_sort = sort;
+        if self.search_submitted.is_some() {
+            self.perform_search(false);
+        }
     }
 
     pub fn set_repo_sort(&mut self, sort: RepoSort) {
@@ -8574,6 +8877,7 @@ impl App {
             self.profile_following = None;
             self.profile_follow_loading = None;
             self.profile_repos.clear();
+            self.profile_filter = TextInput::new("");
             self.profile_selected = 0;
             self.profile_error = None;
         }
@@ -10729,6 +11033,21 @@ impl App {
 
     // ---- 社交网络 ----
     pub fn open_network(&mut self, login: Option<String>) {
+        self.open_network_at(login, None);
+    }
+
+    pub fn open_network_tab(&mut self, tab: NetworkTab) {
+        let login = if self.page == Page::Profile {
+            self.profile_login.clone()
+        } else {
+            self.login
+                .clone()
+                .or_else(|| self.user.as_ref().map(|user| user.login.clone()))
+        };
+        self.open_network_at(login, Some(tab));
+    }
+
+    fn open_network_at(&mut self, login: Option<String>, tab: Option<NetworkTab>) {
         if self.settings_only {
             return;
         }
@@ -10748,13 +11067,16 @@ impl App {
         self.network_login = Some(login);
         self.page = Page::Network;
         if changed {
-            self.network_tab = NetworkTab::Followers;
+            self.network_tab = tab.unwrap_or(NetworkTab::Followers);
+            self.network_loading = None;
             self.network_users.clear();
             self.network_orgs.clear();
             self.network_selected = 0;
             self.network_following = None;
             self.network_known_following.clear();
             self.network_details.clear();
+        } else if let Some(tab) = tab {
+            self.set_network_tab(tab);
         }
         self.fetch_network(false);
     }
@@ -12017,8 +12339,12 @@ impl App {
                 _ => {}
             }
         }
+        if self.page == Page::Search && key.code == KeyCode::Char('u') {
+            self.toggle_search_scope();
+            return;
+        }
         if matches!(self.page, Page::Account | Page::Profile) && key.code == KeyCode::Char('n') {
-            self.open_network(None);
+            self.open_network_tab(NetworkTab::Followers);
             return;
         }
         if self.tree_fullscreen {
@@ -12445,7 +12771,12 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.quit(),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
-            KeyCode::Char('/') if matches!(self.page, Page::Repositories | Page::Starred) => {
+            KeyCode::Char('/')
+                if matches!(
+                    self.page,
+                    Page::Repositories | Page::Starred | Page::Profile
+                ) =>
+            {
                 self.focus_list_filter()
             }
             KeyCode::Char('/') if matches!(self.page, Page::Search | Page::Trending) => {
@@ -12551,8 +12882,10 @@ impl App {
             KeyCode::Char('l') => {
                 if matches!(
                     self.page,
-                    Page::Repositories | Page::Starred | Page::Search | Page::Trending
-                ) {
+                    Page::Repositories | Page::Starred | Page::Trending
+                ) || (self.page == Page::Search
+                    && self.search_scope == SearchScope::Repositories)
+                {
                     self.open_languages();
                 }
             }
@@ -12579,6 +12912,9 @@ impl App {
                     } else {
                         self.open_home_item(self.home_selected);
                     }
+                }
+                Page::Search if self.search_scope == SearchScope::Users => {
+                    self.open_selected_search_user()
                 }
                 _ => self.open_repo_page(),
             },
@@ -12609,6 +12945,10 @@ impl App {
     }
 
     fn key_up(&mut self) {
+        if self.page == Page::Search && self.search_scope == SearchScope::Users {
+            self.move_search_user(-1);
+            return;
+        }
         match self.page {
             Page::Repo => self.scroll_repo_pane(-1),
             Page::Actions => self.move_action_selection(-1),
@@ -12631,6 +12971,10 @@ impl App {
     }
 
     fn key_down(&mut self) {
+        if self.page == Page::Search && self.search_scope == SearchScope::Users {
+            self.move_search_user(1);
+            return;
+        }
         match self.page {
             Page::Repo => self.scroll_repo_pane(1),
             Page::Actions => self.move_action_selection(1),
@@ -12653,6 +12997,10 @@ impl App {
     }
 
     fn key_home(&mut self) {
+        if self.page == Page::Search && self.search_scope == SearchScope::Users {
+            self.select_search_user(0);
+            return;
+        }
         match self.page {
             Page::Repo => self.set_repo_pane_scroll(0),
             Page::Settings => self.settings_row = 0,
@@ -12680,6 +13028,11 @@ impl App {
     }
 
     fn key_end(&mut self) {
+        if self.page == Page::Search && self.search_scope == SearchScope::Users {
+            let last = self.search_user_indices().len().saturating_sub(1);
+            self.select_search_user(last);
+            return;
+        }
         match self.page {
             Page::Repo => self.set_repo_pane_scroll(u16::MAX),
             Page::Settings => {
@@ -12721,6 +13074,10 @@ impl App {
     }
 
     fn key_page_up(&mut self) {
+        if self.page == Page::Search && self.search_scope == SearchScope::Users {
+            self.move_search_user(-5);
+            return;
+        }
         match self.page {
             Page::Repo => self.scroll_repo_pane(-10),
             Page::Actions => {
@@ -12746,6 +13103,10 @@ impl App {
     }
 
     fn key_page_down(&mut self) {
+        if self.page == Page::Search && self.search_scope == SearchScope::Users {
+            self.move_search_user(5);
+            return;
+        }
         match self.page {
             Page::Repo => self.scroll_repo_pane(10),
             Page::Actions => {
@@ -13503,6 +13864,23 @@ impl App {
             Action::SetRepoSort(sort) => self.set_repo_sort(sort),
             Action::SetStarSort(sort) => self.set_star_sort(sort),
             Action::SetSearchSort(sort) => self.set_search_sort(sort),
+            Action::SetSearchScope(scope) => self.set_search_scope(scope),
+            Action::SetSearchUserSort(sort) => self.set_search_user_sort(sort),
+            Action::SelectSearchUser(index) => {
+                let key = format!("search-user:{index}");
+                let now = Instant::now();
+                let double = self
+                    .last_click
+                    .as_ref()
+                    .map(|(at, last)| at.elapsed() < Duration::from_millis(420) && last == &key)
+                    .unwrap_or(false);
+                self.last_click = Some((now, key));
+                self.search_focus = false;
+                self.select_search_user(index);
+                if double {
+                    self.open_selected_search_user();
+                }
+            }
             Action::SetTrendingPeriod(period) => self.set_trending_period(period),
             Action::ToggleReadmeFullscreen => self.toggle_readme_fullscreen(),
             Action::SearchFocus => self.focus_search(),
@@ -13775,6 +14153,7 @@ impl App {
             Action::MergePull => self.open_merge_confirm(),
             Action::ConfirmMergePull => self.confirm_merge_pull(),
             Action::OpenNetwork => self.open_network(None),
+            Action::OpenNetworkTab(tab) => self.open_network_tab(tab),
             Action::SelectGist(index) => self.select_gist(index),
             Action::SelectGistFile(index) => {
                 let count = self.gist_file_names().len();
@@ -13993,6 +14372,10 @@ fn notifications_cache_key(all: bool) -> String {
 
 fn trending_key(period: TrendingPeriod) -> String {
     search_key(&format!("trending:{}", period.key()), "stars")
+}
+
+fn user_search_key(query: &str, sort: UserSort) -> String {
+    search_key(&format!("users:{query}"), sort.key())
 }
 
 fn parse_workflow_inputs(raw: &str) -> Result<Option<serde_json::Value>, String> {
