@@ -25,7 +25,7 @@ use crossterm::event::{
 use crossterm::execute;
 use std::io;
 use std::panic;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn main() -> Result<()> {
     let command = match cli::parse(std::env::args().skip(1)) {
@@ -157,14 +157,33 @@ fn finish(result: Result<(), String>) -> Result<()> {
 }
 
 fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
+    let mut dirty = true;
+    let mut was_animating = false;
+    let mut last_clock = Instant::now();
     loop {
+        // 只在画面真的变了才重绘，省得空转烧 CPU 喵~
+        let animating = app.needs_animation();
         app.tick();
-        app.drain_messages();
-        terminal.draw(|frame| ui::draw(frame, app))?;
+        if app.drain_messages() {
+            dirty = true;
+        }
+        if animating || (was_animating && !animating) {
+            dirty = true;
+        }
+        was_animating = animating;
+        if last_clock.elapsed() >= Duration::from_secs(1) {
+            dirty = true;
+            last_clock = Instant::now();
+        }
+        if dirty {
+            terminal.draw(|frame| ui::draw(frame, app))?;
+            dirty = false;
+        }
         if app.should_quit {
             break;
         }
         if event::poll(Duration::from_millis(100))? {
+            dirty = true;
             loop {
                 match event::read()? {
                     Event::Key(key) => {

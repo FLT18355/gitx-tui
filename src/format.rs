@@ -436,8 +436,7 @@ pub fn marquee(text: &str, width: usize, step: usize) -> String {
     let cycle: Vec<char> = text.chars().chain("   ".chars()).collect();
     let mut out = String::new();
     let mut used = 0;
-    let mut index = step % cycle.len();
-    for _ in 0..cycle.len() * 2 {
+    for index in (step % cycle.len()..).take(cycle.len() * 2) {
         let ch = cycle[index % cycle.len()];
         let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
         if used + char_width > width {
@@ -445,7 +444,6 @@ pub fn marquee(text: &str, width: usize, step: usize) -> String {
         }
         out.push(ch);
         used += char_width;
-        index += 1;
         if used == width {
             break;
         }

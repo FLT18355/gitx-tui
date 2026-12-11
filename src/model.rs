@@ -49,10 +49,6 @@ pub struct Repo {
     #[serde(default)]
     pub watchers_count: u64,
     #[serde(default)]
-    pub subscribers_count: u64,
-    #[serde(default)]
-    pub network_count: u64,
-    #[serde(default)]
     pub open_issues_count: u64,
     #[serde(default)]
     pub topics: Vec<String>,
@@ -206,8 +202,6 @@ pub struct UserPlan {
     pub space: u64,
     #[serde(default)]
     pub private_repos: u64,
-    #[serde(default)]
-    pub collaborators: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -218,8 +212,6 @@ pub struct User {
     pub name: Option<String>,
     #[serde(default)]
     pub html_url: String,
-    #[serde(default)]
-    pub avatar_url: String,
     #[serde(default)]
     pub bio: Option<String>,
     #[serde(default)]
@@ -975,8 +967,6 @@ pub struct NotificationSubject {
     pub title: String,
     #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
-    pub latest_comment_url: Option<String>,
     #[serde(rename = "type", default)]
     pub subject_type: String,
 }
@@ -1149,8 +1139,6 @@ pub struct Issue {
     #[serde(default)]
     pub state: String,
     #[serde(default)]
-    pub state_reason: Option<String>,
-    #[serde(default)]
     pub html_url: String,
     #[serde(default)]
     pub body: Option<String>,
@@ -1168,8 +1156,6 @@ pub struct Issue {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
-    #[serde(default)]
-    pub closed_at: Option<String>,
     #[serde(default)]
     pub pull_request: Option<PullRequestLink>,
 }
@@ -1407,8 +1393,6 @@ pub struct GistFile {
     pub language: Option<String>,
     #[serde(default)]
     pub size: u64,
-    #[serde(default)]
-    pub raw_url: String,
     #[serde(default)]
     pub truncated: bool,
     #[serde(default)]

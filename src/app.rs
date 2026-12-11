@@ -19,6 +19,8 @@ use std::io::Write;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+pub const LANGUAGE_OVERLAY_ANIM_MS: f32 = 180.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Home,
@@ -1707,6 +1709,7 @@ pub struct App {
     pub clone_input: TextInput,
     pub config_dirty: bool,
     pub cache_stats: CacheStats,
+    cache_stats_at: Option<Instant>,
     pub download_jobs: Vec<DownloadJob>,
     pub download_history: Vec<DownloadRecord>,
     pub download_history_selected: usize,
@@ -2079,6 +2082,7 @@ impl App {
             clone_input: TextInput::new(clone_dir_initial),
             config_dirty: false,
             cache_stats,
+            cache_stats_at: None,
             download_jobs: Vec::new(),
             download_history,
             download_history_selected: 0,
@@ -2222,10 +2226,13 @@ impl App {
         self.schedule_selected_detail();
     }
 
-    pub fn drain_messages(&mut self) {
+    pub fn drain_messages(&mut self) -> bool {
+        let mut any = false;
         while let Ok(message) = self.rx.try_recv() {
+            any = true;
             self.handle_message(message);
         }
+        any
     }
 
     fn handle_message(&mut self, message: Msg) {
@@ -4724,7 +4731,7 @@ impl App {
     pub fn open_cache_manager(&mut self) {
         self.cache_row = 0;
         self.overlay = Some(Overlay::Cache);
-        self.refresh_cache_stats();
+        self.refresh_cache_stats_now();
     }
 
     pub fn move_cache_row(&mut self, delta: i32) {
@@ -4745,7 +4752,7 @@ impl App {
         };
         match result {
             Ok(removed) => {
-                self.refresh_cache_stats();
+                self.refresh_cache_stats_now();
                 self.set_status(
                     StatusKind::Ok,
                     &format!(
@@ -4767,7 +4774,7 @@ impl App {
         };
         match self.cache.prune_prefixes(group.prefixes, STALE_CACHE_SECS) {
             Ok(removed) => {
-                self.refresh_cache_stats();
+                self.refresh_cache_stats_now();
                 self.set_status(
                     StatusKind::Ok,
                     &format!(
@@ -6109,6 +6116,29 @@ impl App {
         }
     }
 
+    /// 有转圈、滚动或弹窗动画时才需要连续重绘喵~
+    pub fn needs_animation(&self) -> bool {
+        if !self.download_jobs.is_empty() || self.busy_text().is_some() {
+            return true;
+        }
+        if self.page == Page::ReleaseDetail
+            && self
+                .selected_release_asset()
+                .is_some_and(|asset| format::text_width(&asset.name) > 20)
+        {
+            return true;
+        }
+        if self.overlay.is_some_and(|overlay| {
+            matches!(overlay, Overlay::Languages | Overlay::RepoLanguages)
+                && self.language_overlay_since.elapsed().as_millis() as f32
+                    <= LANGUAGE_OVERLAY_ANIM_MS
+        }) {
+            return true;
+        }
+        self.language_overlay_closing
+            .is_some_and(|(_, at)| at.elapsed().as_millis() as f32 <= LANGUAGE_OVERLAY_ANIM_MS)
+    }
+
     pub fn busy_text(&self) -> Option<&'static str> {
         if self.user_loading {
             return Some("人家正在确认身份喵~...");
@@ -6266,7 +6296,19 @@ impl App {
     }
 
     pub fn refresh_cache_stats(&mut self) {
+        if self
+            .cache_stats_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(500))
+        {
+            return;
+        }
         self.cache_stats = self.cache.stats();
+        self.cache_stats_at = Some(Instant::now());
+    }
+
+    fn refresh_cache_stats_now(&mut self) {
+        self.cache_stats_at = None;
+        self.refresh_cache_stats();
     }
 
     pub fn current_list_page(&self) -> Page {
@@ -7204,6 +7246,7 @@ impl App {
             format!("标签 {} 的源码包喵~", format::clean_text(&tag.name)),
             url,
             repo.private,
+            None,
             filename,
             repo.display_full_name(),
         );
@@ -9071,6 +9114,7 @@ impl App {
             asset.name.clone(),
             asset.browser_download_url,
             repo.private,
+            Some(asset.size),
             asset.name,
             repo.display_full_name(),
         );
@@ -9203,6 +9247,7 @@ impl App {
             format!("{safe_repo}-{branch}.zip"),
             url,
             repo.private,
+            None,
             format!("{safe_repo}-{branch}.zip"),
             repo.display_full_name(),
         );
@@ -9213,6 +9258,7 @@ impl App {
         label: String,
         url: String,
         private: bool,
+        expected_size: Option<u64>,
         filename: String,
         source: String,
     ) {
@@ -9262,14 +9308,19 @@ impl App {
         let record_url = url.clone();
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
-            let result =
-                client.download_asset(&url, private, &destination, move |received, total| {
+            let result = client.download_asset(
+                &url,
+                private,
+                expected_size,
+                &destination,
+                move |received, total| {
                     let _ = progress_tx.send(Msg::DownloadProgress {
                         id,
                         received,
                         total,
                     });
-                });
+                },
+            );
             let result = result.map(|_| destination);
             let _ = tx.send(Msg::DownloadDone {
                 id,
@@ -11018,6 +11069,7 @@ impl App {
             format!("文件 {} 喵~", format::clean_text(&file.path)),
             url,
             repo.private,
+            Some(file.size),
             filename,
             repo.display_full_name(),
         );
@@ -13633,7 +13685,7 @@ impl App {
     pub fn clear_cache(&mut self) {
         match self.cache.clear() {
             Ok(()) => {
-                self.refresh_cache_stats();
+                self.refresh_cache_stats_now();
                 self.set_status(StatusKind::Ok, "缓存清干净啦，下次人家会重新取喵~");
             }
             Err(error) => self.set_status(StatusKind::Error, &format!("缓存没清掉呢：{error}喵~")),
@@ -14707,7 +14759,6 @@ mod tests {
                 title: "修一下导航喵~".to_string(),
                 url: Some("https://api.github.com/repos/me/demo/issues/7".to_string()),
                 subject_type: "Issue".to_string(),
-                ..Default::default()
             },
             repository: Repo {
                 name: "demo".to_string(),

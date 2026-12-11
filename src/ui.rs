@@ -1,7 +1,8 @@
 use crate::app::{
-    Action, App, CompareSide, CompareView, DownloadJob, GistField, HitBox, IssueKind, LayoutRects,
-    NetworkTab, Overlay, Page, PullField, ReleaseDraft, ReleaseField, RepoPane,
-    SETTINGS_CATEGORIES, SearchScope, StatusKind, TextInput, TtlKind, cache_groups,
+    Action, App, CompareSide, CompareView, DownloadJob, GistField, HitBox, IssueKind,
+    LANGUAGE_OVERLAY_ANIM_MS, LayoutRects, NetworkTab, Overlay, Page, PullField, ReleaseDraft,
+    ReleaseField, RepoPane, SETTINGS_CATEGORIES, SearchScope, StatusKind, TextInput, TtlKind,
+    cache_groups,
 };
 use crate::format;
 use crate::icons;
@@ -21,7 +22,6 @@ const MIN_WIDTH: u16 = 72;
 const MIN_HEIGHT: u16 = 22;
 const CARD_HEIGHT: u16 = 4;
 const CARD_STEP: u16 = 5;
-const LANGUAGE_OVERLAY_ANIM_MS: f32 = 180.0;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -9841,8 +9841,7 @@ fn draw_tree_fullscreen(
     app.tree_scroll_max = rows.len().saturating_sub(visible) as u16;
     app.tree_scroll = app.tree_scroll.min(app.tree_scroll_max);
     let start = app.tree_scroll as usize;
-    let mut row = 0usize;
-    for item in rows.iter().skip(start) {
+    for (row, item) in rows.iter().skip(start).enumerate() {
         if row >= visible {
             break;
         }
@@ -9932,7 +9931,6 @@ fn draw_tree_fullscreen(
             Rect::new(rect.x + 2, y + 1, rect.width.saturating_sub(2), 1),
         );
         register(hits, rect, action);
-        row += 1;
     }
     let footer_text = if loading {
         format!(
@@ -20082,7 +20080,6 @@ mod tests {
                 title: "修一下导航喵~".to_string(),
                 url: Some("https://api.github.com/repos/me/demo/issues/7".to_string()),
                 subject_type: "Issue".to_string(),
-                ..Default::default()
             },
             repository: Repo {
                 name: "demo".to_string(),

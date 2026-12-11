@@ -23,6 +23,7 @@ pub struct ApiClient {
     download_agent: ureq::Agent,
     token: Option<String>,
     proxy: String,
+    proxy_down_until: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
 }
 
 impl ApiClient {
@@ -35,6 +36,7 @@ impl ApiClient {
             download_agent,
             token,
             proxy: proxy.trim_end_matches('/').to_string(),
+            proxy_down_until: Default::default(),
         }
     }
 
@@ -44,6 +46,7 @@ impl ApiClient {
             download_agent: build_agent(Duration::from_secs(3600)),
             token: None,
             proxy: proxy.trim_end_matches('/').to_string(),
+            proxy_down_until: Default::default(),
         }
     }
 
@@ -53,6 +56,9 @@ impl ApiClient {
 
     pub fn set_proxy(&mut self, proxy: &str) {
         self.proxy = proxy.trim_end_matches('/').to_string();
+        if let Ok(mut down) = self.proxy_down_until.lock() {
+            *down = None;
+        }
     }
 
     pub fn proxy(&self) -> &str {
@@ -1070,6 +1076,7 @@ impl ApiClient {
         &self,
         asset_url: &str,
         private: bool,
+        expected_size: Option<u64>,
         destination: &Path,
         mut progress: F,
     ) -> Result<u64, String>
@@ -1090,6 +1097,14 @@ impl ApiClient {
         };
         let mut errors = Vec::new();
         for (url, authenticated) in attempts {
+            if let Some(total) = expected_size {
+                match self.download_parallel(&url, authenticated, total, destination, &mut progress)
+                {
+                    Ok(Some(size)) => return Ok(size),
+                    Ok(None) => {}
+                    Err(error) => errors.push(error),
+                }
+            }
             match self.download_once(&url, authenticated, destination, &mut progress) {
                 Ok(size) => return Ok(size),
                 Err(error) => errors.push(error),
@@ -1210,6 +1225,140 @@ impl ApiClient {
         Ok(all)
     }
 
+    #[cfg(unix)]
+    fn download_parallel<F>(
+        &self,
+        url: &str,
+        authenticated: bool,
+        total: u64,
+        destination: &Path,
+        progress: &mut F,
+    ) -> Result<Option<u64>, String>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+        use std::os::unix::fs::FileExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        const PARTS: u64 = 4;
+        const MIN_SIZE: u64 = 8 * 1024 * 1024;
+        if total < MIN_SIZE {
+            return Ok(None);
+        }
+        let mut part = destination.as_os_str().to_os_string();
+        part.push(format!(".part-{}", std::process::id()));
+        let part = PathBuf::from(part);
+        let file = Arc::new(
+            match fs::File::create(&part).and_then(|file| {
+                file.set_len(total)?;
+                Ok(file)
+            }) {
+                Ok(file) => file,
+                Err(err) => {
+                    let _ = fs::remove_file(&part);
+                    return Err(format!("临时文件写不进去：{err}喵~"));
+                }
+            },
+        );
+        let received = Arc::new(AtomicU64::new(0));
+        let mut handles = Vec::with_capacity(PARTS as usize);
+        for index in 0..PARTS {
+            let start = total * index / PARTS;
+            let end = total * (index + 1) / PARTS - 1;
+            let agent = self.download_agent.clone();
+            let token = self.token.clone();
+            let file = Arc::clone(&file);
+            let received = Arc::clone(&received);
+            let url = url.to_string();
+            handles.push(std::thread::spawn(move || -> Result<(), String> {
+                let mut request = agent
+                    .get(&url)
+                    .header("Accept", "application/octet-stream")
+                    .header("Range", format!("bytes={start}-{end}"));
+                if authenticated && let Some(token) = token.as_deref() {
+                    request = request.header("Authorization", format!("Bearer {token}"));
+                }
+                let mut response = request.call().map_err(|err| format_transport_error(&err))?;
+                let status = response.status().as_u16();
+                if status != 206 {
+                    let body = response.body_mut().read_to_string().unwrap_or_default();
+                    return Err(status_message(status, &body));
+                }
+                let range_total = response
+                    .headers()
+                    .get("content-range")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.rsplit('/').next())
+                    .and_then(|value| value.parse::<u64>().ok());
+                if range_total != Some(total) {
+                    return Err("服务器给的分段总长度对不上喵~".to_string());
+                }
+                let mut reader = response.body_mut().as_reader();
+                let mut buffer = [0_u8; 64 * 1024];
+                let mut offset = start;
+                loop {
+                    let read = match reader.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => read,
+                        Err(err) => {
+                            return Err(format!("下载到一半断掉了：{err}喵~再试一次嘛喵~"));
+                        }
+                    };
+                    if offset + read as u64 > end + 1 {
+                        return Err("下载回来的分段比要的长喵~".to_string());
+                    }
+                    file.write_all_at(&buffer[..read], offset)
+                        .map_err(|err| format!("文件写不进去：{err}喵~"))?;
+                    offset += read as u64;
+                    received.fetch_add(read as u64, Ordering::Relaxed);
+                }
+                if offset != end + 1 {
+                    return Err("这一段没有下载完整喵~".to_string());
+                }
+                Ok(())
+            }));
+        }
+        while !handles.iter().all(|handle| handle.is_finished()) {
+            progress(received.load(Ordering::Relaxed), Some(total));
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        progress(received.load(Ordering::Relaxed), Some(total));
+        let mut failed = None;
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => failed = Some(error),
+                Err(_) => failed = Some("下载线程被吓跑了喵~再试一次嘛喵~".to_string()),
+            }
+        }
+        if let Some(error) = failed {
+            let _ = fs::remove_file(&part);
+            return Err(error);
+        }
+        drop(file);
+        if let Err(err) = fs::rename(&part, destination) {
+            let _ = fs::remove_file(&part);
+            return Err(format!("下载好了，但是改名没成功：{err}喵~"));
+        }
+        Ok(Some(total))
+    }
+
+    #[cfg(not(unix))]
+    fn download_parallel<F>(
+        &self,
+        _url: &str,
+        _authenticated: bool,
+        _total: u64,
+        _destination: &Path,
+        _progress: &mut F,
+    ) -> Result<Option<u64>, String>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+        Ok(None)
+    }
+
     fn download_once<F>(
         &self,
         url: &str,
@@ -1246,7 +1395,7 @@ impl ApiClient {
             format!("临时文件写不进去：{err}喵~")
         })?;
         let mut reader = response.body_mut().as_reader();
-        let mut buffer = [0_u8; 64 * 1024];
+        let mut buffer = [0_u8; 256 * 1024];
         let mut received = 0_u64;
         let mut last_emit = Instant::now();
         progress(0, total);
@@ -1286,18 +1435,37 @@ impl ApiClient {
     }
 
     fn get_public_with_fallback<T: DeserializeOwned>(&self, url: &str) -> Result<T, String> {
-        let accelerated = self.accelerated(url);
-        match self.get_json(&accelerated, false) {
-            Ok(value) => Ok(value),
-            Err(proxy_error) => {
-                let direct = self.get_json(url, self.token.is_some());
-                match direct {
-                    Ok(value) => Ok(value),
-                    Err(direct_error) => Err(format!(
-                        "加速通道没有成功：{proxy_error}；直连也没有成功：{direct_error}喵~"
-                    )),
+        if self.proxy_ready() {
+            let accelerated = self.accelerated(url);
+            match self.get_json(&accelerated, false) {
+                Ok(value) => return Ok(value),
+                Err(proxy_error) => {
+                    self.mark_proxy_down();
+                    let direct = self.get_json(url, self.token.is_some());
+                    return match direct {
+                        Ok(value) => Ok(value),
+                        Err(direct_error) => Err(format!(
+                            "加速通道没有成功：{proxy_error}；直连也没有成功：{direct_error}喵~"
+                        )),
+                    };
                 }
             }
+        }
+        self.get_json(url, self.token.is_some())
+    }
+
+    fn proxy_ready(&self) -> bool {
+        self.proxy_down_until
+            .lock()
+            .ok()
+            .and_then(|down| *down)
+            .is_none_or(|until| Instant::now() >= until)
+    }
+
+    fn mark_proxy_down(&self) {
+        // shortcut: 代理失败一次就直连 60 秒，避免每个请求都白等一遍喵~
+        if let Ok(mut down) = self.proxy_down_until.lock() {
+            *down = Some(Instant::now() + Duration::from_secs(60));
         }
     }
 
