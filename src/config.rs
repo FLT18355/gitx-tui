@@ -43,6 +43,15 @@ pub struct DownloadRecord {
     pub url: String,
     pub size: u64,
     pub at: i64,
+    /// `clone` 表示这是克隆下来的仓库，空表示普通下载的文件喵~
+    #[serde(default)]
+    pub kind: String,
+}
+
+impl DownloadRecord {
+    pub fn is_clone(&self) -> bool {
+        self.kind == "clone"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

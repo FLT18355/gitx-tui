@@ -1249,11 +1249,13 @@ enum Msg {
     },
     RepoCloned {
         name: String,
+        full_name: String,
         result: Result<std::path::PathBuf, String>,
     },
     LocalClonesLoaded(Result<Vec<LocalClone>, String>),
     LocalCloneCloned {
         name: String,
+        full_name: String,
         result: Result<std::path::PathBuf, String>,
     },
     LocalCloneChecked(Result<LocalClone, String>),
@@ -4096,16 +4098,24 @@ impl App {
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
-            Msg::RepoCloned { name, result } => {
+            Msg::RepoCloned {
+                name,
+                full_name,
+                result,
+            } => {
                 self.clone_job = None;
                 match result {
-                    Ok(path) => self.set_status(
-                        StatusKind::Ok,
-                        &format!(
-                            "{name} 克隆好啦，人家放在 {} 啦喵~",
-                            format::display_path(&path)
-                        ),
-                    ),
+                    Ok(path) => {
+                        let url = format!("https://github.com/{full_name}");
+                        self.record_clone(&full_name, &path, &full_name, &url);
+                        self.set_status(
+                            StatusKind::Ok,
+                            &format!(
+                                "{name} 克隆好啦，人家放在 {} 啦喵~",
+                                format::display_path(&path)
+                            ),
+                        );
+                    }
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
@@ -4119,10 +4129,16 @@ impl App {
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
-            Msg::LocalCloneCloned { name, result } => {
+            Msg::LocalCloneCloned {
+                name,
+                full_name,
+                result,
+            } => {
                 self.local_clone_busy = None;
                 match result {
                     Ok(path) => {
+                        let url = format!("https://github.com/{full_name}");
+                        self.record_clone(&full_name, &path, &full_name, &url);
                         self.set_status(
                             StatusKind::Ok,
                             &format!(
@@ -9691,6 +9707,23 @@ impl App {
     }
 
     fn record_download(&mut self, label: &str, path: &std::path::Path, source: &str, url: &str) {
+        self.push_download_record("file", label, path, source, url, 50);
+    }
+
+    /// 克隆下来的仓库也写进下载历史，回头好找喵~
+    fn record_clone(&mut self, label: &str, path: &std::path::Path, source: &str, url: &str) {
+        self.push_download_record("clone", label, path, source, url, 50);
+    }
+
+    fn push_download_record(
+        &mut self,
+        kind: &str,
+        label: &str,
+        path: &std::path::Path,
+        source: &str,
+        url: &str,
+        keep: usize,
+    ) {
         // shortcut: 只记最近 50 条，够用就先这样喵~
         let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
         let path_text = path.display().to_string();
@@ -9706,9 +9739,10 @@ impl App {
                 url: url.to_string(),
                 size,
                 at: now_epoch(),
+                kind: kind.to_string(),
             },
         );
-        self.config.download_history.truncate(50);
+        self.config.download_history.truncate(keep);
         self.download_history = self.config.download_history.clone();
         self.download_history_selected = 0;
         let _ = self.config.save(&self.paths);
@@ -9746,17 +9780,29 @@ impl App {
             return;
         };
         if !std::path::Path::new(&record.path).exists() {
+            let what = if record.is_clone() {
+                "这个仓库目录不见啦喵~"
+            } else {
+                "这个文件不见啦喵~"
+            };
             self.set_status(
                 StatusKind::Error,
                 &format!(
-                    "这个文件不见啦喵~：{}",
+                    "{what}：{}",
                     format::display_path(std::path::Path::new(&record.path))
                 ),
             );
             return;
         }
         match open_external(&record.path) {
-            Ok(()) => self.set_status(StatusKind::Ok, "已经交给系统打开啦喵~"),
+            Ok(()) => self.set_status(
+                StatusKind::Ok,
+                if record.is_clone() {
+                    "已经打开仓库目录啦喵~"
+                } else {
+                    "已经交给系统打开啦喵~"
+                },
+            ),
             Err(error) => self.set_status(StatusKind::Error, &error),
         }
     }
@@ -9869,7 +9915,11 @@ impl App {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = run_git_clone(&url, &destination).map(|()| destination);
-            let _ = tx.send(Msg::RepoCloned { name, result });
+            let _ = tx.send(Msg::RepoCloned {
+                name,
+                full_name,
+                result,
+            });
         });
     }
 
@@ -10060,7 +10110,11 @@ impl App {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = run_git_clone(&url, &destination).map(|()| destination);
-            let _ = tx.send(Msg::LocalCloneCloned { name, result });
+            let _ = tx.send(Msg::LocalCloneCloned {
+                name,
+                full_name,
+                result,
+            });
         });
     }
 
@@ -15115,6 +15169,28 @@ mod tests {
         assert_eq!(app.config.download_history.len(), 1);
         app.open_download_history();
         assert_eq!(app.page, Page::Downloads);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clone_records_land_in_download_history() {
+        let dir = std::env::temp_dir().join(format!("gxt-clone-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let clone = dir.join("demo");
+        std::fs::create_dir_all(clone.join(".git")).expect("clone dir");
+        let paths = Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.record_clone("me/demo", &clone, "me/demo", "https://github.com/me/demo");
+        assert_eq!(app.download_history.len(), 1);
+        let record = &app.download_history[0];
+        assert!(record.is_clone(), "克隆记录要打上 clone 标记");
+        assert_eq!(record.label, "me/demo");
+        assert_eq!(record.kind, "clone");
+        assert_eq!(app.config.download_history.len(), 1);
+        assert_eq!(app.config.download_history[0].kind, "clone");
+        // 同一个目录再克隆一次（比如重新拉）不会出现两条喵~
+        app.record_clone("me/demo", &clone, "me/demo", "https://github.com/me/demo");
+        assert_eq!(app.download_history.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

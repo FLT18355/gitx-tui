@@ -7996,82 +7996,62 @@ fn draw_branches_overlay(
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    // 分支弹窗：浮在大弹窗里，左边列表右边详情喵~
-    let width = area.width.saturating_sub(10).clamp(48, 108);
-    let height = area.height.saturating_sub(8).clamp(14, 34);
-    if area.width < 56 || area.height < 16 {
-        let rect = Rect::new(
-            area.x + (area.width.saturating_sub(width)) / 2,
-            area.y + (area.height.saturating_sub(height)) / 2,
-            width,
-            height,
-        );
-        app.layout.overlay = rect;
-        frame.render_widget(Clear, rect);
-        fill(frame, rect, theme.color("mantle"));
+    // 分支页：整屏铺满，排版照标签页那套来喵~
+    app.layout.overlay = area;
+    frame.render_widget(Clear, area);
+    fill(frame, area, theme.color("base"));
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.height < 8 || inner.width < 32 {
         draw_center_message(
             frame,
             theme,
-            rect,
+            inner,
             "这里有点挤喵~",
-            "把终端拉大一点，人家才摆得下分支窗喵~",
+            "把终端拉大一点，人家才摆得下分支页喵~",
         );
         return;
     }
-    let rect = Rect::new(
-        area.x + (area.width.saturating_sub(width)) / 2,
-        area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    );
-    app.layout.overlay = rect;
-    frame.render_widget(Clear, rect);
-    fill(frame, rect, theme.color("mantle"));
+    let back_label = icons::label(icons::BACK, "关掉喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
+    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::CloseOverlay);
     frame.render_widget(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.color("blue"))),
-        rect,
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        }),
+        back_rect,
     );
-    let inner = Rect::new(
-        rect.x + 2,
-        rect.y + 1,
-        rect.width.saturating_sub(4),
-        rect.height.saturating_sub(2),
-    );
+    register(hits, back_rect, Action::CloseOverlay);
 
-    let title = format!("{} 换个分支喵~  {}", icons::BRANCH, app.branch_repo_label());
+    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(refresh_x, inner.y, refresh_width, 1),
+        &refresh_label,
+        Action::RefreshBranches,
+        false,
+    );
+    let title = format!("{} 分支喵~  {}", icons::BRANCH, app.branch_repo_label());
+    let title_width = refresh_x.saturating_sub(inner.x + back_width + 2);
     frame.render_widget(
-        Paragraph::new(format::truncate(
-            &title,
-            inner.width.saturating_sub(22) as usize,
-        ))
-        .style(
+        Paragraph::new(format::truncate(&title, title_width as usize)).style(
             Style::default()
                 .fg(theme.color("text"))
                 .add_modifier(Modifier::BOLD),
         ),
-        Rect::new(inner.x, inner.y, inner.width.saturating_sub(22), 1),
-    );
-    draw_button(
-        frame,
-        app,
-        theme,
-        hits,
-        Rect::new(inner.x + inner.width.saturating_sub(20), inner.y, 10, 1),
-        &icons::label(icons::REFRESH, "刷新喵~"),
-        Action::RefreshBranches,
-        false,
-    );
-    draw_button(
-        frame,
-        app,
-        theme,
-        hits,
-        Rect::new(inner.x + inner.width.saturating_sub(9), inner.y, 9, 1),
-        "关掉喵~",
-        Action::CloseOverlay,
-        false,
+        Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
     );
 
     let current = app.context_branch();
@@ -8080,7 +8060,7 @@ fn draw_branches_overlay(
     let current_label = if current.trim().is_empty() {
         "还没定位".to_string()
     } else {
-        format::truncate(&current, 20)
+        format::truncate(&current, 24)
     };
     let summary = if filtering {
         format!(
@@ -8121,13 +8101,13 @@ fn draw_branches_overlay(
     if content.height < 4 {
         return;
     }
-    let detail_width = if content.width >= 96 {
+    let detail_width = if content.width >= 90 {
         (content.width * 2 / 5).max(34)
     } else {
         0
     };
     let columns =
-        Layout::horizontal([Constraint::Min(28), Constraint::Length(detail_width)]).split(content);
+        Layout::horizontal([Constraint::Min(30), Constraint::Length(detail_width)]).split(content);
     app.layout.list = columns[0];
     draw_branch_list_overlay(frame, app, theme, columns[0], hits, &current, &indices);
     if detail_width > 0 {
@@ -16086,7 +16066,23 @@ fn draw_downloads_page(
         return;
     }
 
-    let total: u64 = app.download_history.iter().map(|item| item.size).sum();
+    let total: u64 = app
+        .download_history
+        .iter()
+        .filter(|item| !item.is_clone())
+        .map(|item| item.size)
+        .sum();
+    let clone_count = app
+        .download_history
+        .iter()
+        .filter(|item| item.is_clone())
+        .count();
+    let file_count = app.download_history.len().saturating_sub(clone_count);
+    let clone_note = if clone_count == 0 {
+        String::new()
+    } else {
+        format!(" · {clone_count} 个克隆")
+    };
     let missing = app
         .download_history
         .iter()
@@ -16100,14 +16096,12 @@ fn draw_downloads_page(
     };
     let subtitle = if missing == 0 {
         format!(
-            "下载好的文件都记在这里喵~ 共 {} 条 · {} · 文件都在喵~{active_note}",
-            app.download_history.len(),
+            "下载的文件和克隆的仓库都记在这里喵~ {file_count} 个文件 · {}{clone_note} · 文件都在喵~{active_note}",
             format::format_size(total)
         )
     } else {
         format!(
-            "共 {} 条 · {} · {} 个文件找不到啦喵~{active_note}",
-            app.download_history.len(),
+            "{file_count} 个文件 · {}{clone_note} · {} 个找不到啦喵~{active_note}",
             format::format_size(total),
             missing
         )
@@ -16124,8 +16118,17 @@ fn draw_downloads_page(
         hits,
     );
 
+    let selected_is_clone = app.selected_download().is_some_and(|item| item.is_clone());
     let buttons = [
-        ("打开文件喵~", Action::OpenDownloadFile, true),
+        (
+            if selected_is_clone {
+                "打开仓库目录喵~"
+            } else {
+                "打开文件喵~"
+            },
+            Action::OpenDownloadFile,
+            true,
+        ),
         ("所在目录喵~", Action::OpenDownloadLocation, false),
         ("复制路径喵~", Action::CopyDownloadPath, false),
         ("清空历史喵~", Action::ClearDownloadHistory, false),
@@ -16197,7 +16200,7 @@ fn draw_downloads_page(
     if app.download_history.is_empty() {
         app.layout.list = body;
         let hint = if app.download_jobs.is_empty() {
-            "去发行版详情或标签页下载一个文件，人家就记住啦喵~"
+            "去发行版详情或标签页下载文件、克隆仓库，人家都会记住喵~"
         } else {
             "正在下载的文件完成之后，就会乖乖记到这里啦喵~"
         };
@@ -16251,29 +16254,44 @@ fn draw_downloads_page(
                 theme.color("mauve"),
             );
         }
-        let (icon, icon_color) = if exists {
-            (icons::CHECK, theme.color("green"))
-        } else {
+        let clone = record.is_clone();
+        let (icon, icon_color) = if !exists {
             (icons::WARNING, theme.color("red"))
+        } else if clone {
+            (icons::FOLDER_OPEN, theme.color("mauve"))
+        } else {
+            (icons::CHECK, theme.color("green"))
         };
+        let size_text = if clone {
+            "克隆".to_string()
+        } else {
+            format::format_size(record.size)
+        };
+        let mut title = vec![
+            Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
+            Span::styled(
+                format::truncate(&record.label, list.width.saturating_sub(34) as usize),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if clone {
+            title.push(Span::styled(
+                "  克隆".to_string(),
+                Style::default().fg(theme.color("mauve")),
+            ));
+        }
+        title.push(Span::styled(
+            format!(
+                "  {}  {}",
+                size_text,
+                format::relative_epoch(record.at, now)
+            ),
+            Style::default().fg(theme.color("overlay0")),
+        ));
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
-                Span::styled(
-                    format::truncate(&record.label, list.width.saturating_sub(30) as usize),
-                    Style::default()
-                        .fg(theme.color("text"))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(
-                        "  {}  {}",
-                        format::format_size(record.size),
-                        format::relative_epoch(record.at, now)
-                    ),
-                    Style::default().fg(theme.color("overlay0")),
-                ),
-            ])),
+            Paragraph::new(Line::from(title)),
             Rect::new(list.x + 2, y, list.width.saturating_sub(2), 1),
         );
         let source = if record.source.trim().is_empty() {
@@ -16290,10 +16308,14 @@ fn draw_downloads_page(
             Rect::new(list.x + 2, y + 1, list.width.saturating_sub(2), 1),
         );
         let path = format::display_path(std::path::Path::new(&record.path));
-        let path = if exists {
-            path
+        let path = if !exists {
+            if clone {
+                format!("{path}  ·  仓库目录不见啦")
+            } else {
+                format!("{path}  ·  文件不见啦")
+            }
         } else {
-            format!("{path}  ·  文件不见啦")
+            path
         };
         frame.render_widget(
             Paragraph::new(format::truncate(
@@ -16506,17 +16528,39 @@ fn draw_download_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect)
         ),
         Style::default().fg(theme.color("subtext0")),
     );
+    let clone = record.is_clone();
     push(
         &mut lines,
-        &format!("大小喵~ {}", format::format_size(record.size)),
+        &format!(
+            "类型喵~ {}",
+            if clone {
+                "克隆的仓库"
+            } else {
+                "下载的文件"
+            }
+        ),
+        Style::default().fg(if clone {
+            theme.color("mauve")
+        } else {
+            theme.color("subtext0")
+        }),
+    );
+    push(
+        &mut lines,
+        &if clone {
+            "大小喵~ 克隆目录不数大小喵~".to_string()
+        } else {
+            format!("大小喵~ {}", format::format_size(record.size))
+        },
         Style::default().fg(theme.color("subtext0")),
     );
     push(
         &mut lines,
-        if exists {
-            "状态喵~ 文件还在喵~"
-        } else {
-            "状态喵~ 文件不见啦，可能被搬走了喵~"
+        match (clone, exists) {
+            (true, true) => "状态喵~ 仓库目录还在喵~",
+            (true, false) => "状态喵~ 仓库目录不见啦，可能被删了喵~",
+            (false, true) => "状态喵~ 文件还在喵~",
+            (false, false) => "状态喵~ 文件不见啦，可能被搬走了喵~",
         },
         Style::default().fg(if exists {
             theme.color("green")
@@ -20709,8 +20753,8 @@ mod tests {
     }
 
     #[test]
-    fn branch_overlay_floats_above_a_dimmed_page() {
-        let dir = std::env::temp_dir().join(format!("gitx-branch-float-{}", std::process::id()));
+    fn branch_page_fills_screen_without_leftover_text() {
+        let dir = std::env::temp_dir().join(format!("gitx-branch-full-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
         let mut app = App::settings(paths, None);
@@ -20747,53 +20791,27 @@ mod tests {
             .expect("test terminal");
         terminal
             .draw(|frame| draw(frame, &mut app))
-            .expect("render branches overlay");
+            .expect("render branches page");
         let overlay = app.layout.overlay;
-        assert!(overlay.height > 10 && overlay.width > 60, "分支窗要够大");
         assert!(
-            overlay.width < 120 && overlay.height < 30,
-            "分支窗是浮窗，不能铺满整屏"
+            overlay.width == 120 && overlay.height == 30,
+            "分支页要整屏铺满"
         );
         let text = buffer_text(terminal.backend().buffer());
         let compact = text.split_whitespace().collect::<String>();
-        assert!(compact.contains("换个分支喵"));
+        assert!(compact.contains("分支喵~"), "标题还在");
         assert!(compact.contains("feature/long-name"));
         assert!(compact.contains("2个分支"), "统计行还在");
+        assert!(
+            !compact.contains("底层页面的简介"),
+            "全屏分支页要把底层页面盖干净"
+        );
         assert!(
             app.hitboxes
                 .iter()
                 .any(|hit| matches!(hit.action, Action::ChooseBranch(_))),
             "分支行可点击"
         );
-        // 底层页面被压暗但还在，弹窗里不能残留底层文案喵~
-        let inside: String = (overlay.y..overlay.y + overlay.height)
-            .map(|y| {
-                (overlay.x..overlay.x + overlay.width)
-                    .map(|x| {
-                        terminal
-                            .backend()
-                            .buffer()
-                            .cell((x, y))
-                            .map(|cell| cell.symbol().to_string())
-                            .unwrap_or_default()
-                    })
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(!inside.contains("底层页面的简介"), "弹窗区域要清干净");
-        assert!(compact.contains("gxt"), "背景页面还在，只是变暗");
-        let dim_fg = app.theme.color("surface2");
-        let dimmed = (0..30u16).any(|y| {
-            (0..120u16).any(|x| {
-                terminal
-                    .backend()
-                    .buffer()
-                    .cell((x, y))
-                    .is_some_and(|cell| cell.fg == dim_fg)
-            })
-        });
-        assert!(dimmed, "背景文字要被压暗");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -20840,7 +20858,7 @@ mod tests {
             .split_whitespace()
             .collect::<String>();
         assert!(
-            done.contains("换个分支喵") && !early.contains("换个分支喵"),
+            done.contains("分支列表喵~") && !early.contains("分支列表喵~"),
             "标题行要等卷开了才出现"
         );
         assert!(done.contains("j/k挑选"), "展开后底部提示要出来");
@@ -20913,6 +20931,7 @@ mod tests {
                 url: "https://example.com/asset".to_string(),
                 size: 3,
                 at: 0,
+                kind: String::new(),
             },
             crate::config::DownloadRecord {
                 label: "gone.zip".to_string(),
@@ -20921,6 +20940,7 @@ mod tests {
                 url: String::new(),
                 size: 9,
                 at: 0,
+                kind: String::new(),
             },
         ];
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))
@@ -20940,6 +20960,32 @@ mod tests {
                 .iter()
                 .any(|hit| hit.action == Action::OpenDownloadFile)
         );
+        // 克隆记录也要出现在这里，用文件夹图标和“克隆”标签喵~
+        app.download_history.insert(
+            0,
+            crate::config::DownloadRecord {
+                label: "me/cloned".to_string(),
+                path: dir.join("cloned").display().to_string(),
+                source: "me/cloned".to_string(),
+                url: "https://github.com/me/cloned".to_string(),
+                size: 0,
+                at: 0,
+                kind: "clone".to_string(),
+            },
+        );
+        std::fs::create_dir_all(dir.join("cloned")).expect("clone dir");
+        app.download_history_selected = 0;
+        terminal.clear().expect("clear terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render downloads with clone");
+        let compact = buffer_text(terminal.backend().buffer())
+            .split_whitespace()
+            .collect::<String>();
+        assert!(compact.contains("me/cloned"), "克隆记录要显示出来");
+        assert!(compact.contains("克隆"), "克隆记录要有标记");
+        assert!(compact.contains("克隆的仓库"), "详情面板要认出这是克隆");
+        assert!(compact.contains("个克隆"), "顶部统计要数克隆");
         let _ = std::fs::remove_dir_all(dir);
     }
 
