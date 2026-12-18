@@ -60,6 +60,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Commits => draw_commits_page(frame, app, &theme, chunks[1], &mut hits),
         Page::ReleaseDetail => draw_release_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Tags => draw_tags_page(frame, app, &theme, chunks[1], &mut hits),
+        Page::Branches => draw_branches_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Forks => draw_forks_page(frame, app, &theme, chunks[1], &mut hits),
         Page::IssueDetail => draw_issue_thread_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Gists => draw_gists_page(frame, app, &theme, chunks[1], &mut hits),
@@ -108,7 +109,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         Some(Overlay::Cache) => draw_cache_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::RunWorkflow) => draw_workflow_overlay(frame, app, &theme, area, &mut hits),
-        Some(Overlay::Branches) => draw_branches_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::ForkRepo) => draw_fork_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::DeleteRepo) => draw_delete_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::Palette) => draw_palette(frame, app, &theme, area, &mut hits),
@@ -573,6 +573,9 @@ fn hints_for(app: &App) -> &'static str {
         }
         Page::Tags => {
             "j/k 挑标签  Enter/o 打开  y 复制名  z 下载 zip  Z 下载 tar.gz  u SSH  r 刷新喵~"
+        }
+        Page::Branches => {
+            "j/k 挑分支  / 搜索  Enter 切换  y 复制名  o GitHub 树  r 刷新  Esc 返回喵~"
         }
         Page::Forks => {
             "j/k 挑 Fork  [ ]/滚到底自动加载  Enter 打开仓库  o 浏览器  y 复制地址  r 刷新  Esc 返回喵~"
@@ -7989,16 +7992,13 @@ fn draw_commit_file_overlay(
     );
 }
 
-fn draw_branches_overlay(
+fn draw_branches_page(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    // 分支页：整屏铺满，排版照标签页那套来喵~
-    app.layout.overlay = area;
-    frame.render_widget(Clear, area);
     fill(frame, area, theme.color("base"));
     let inner = Rect::new(
         area.x + 2,
@@ -8006,7 +8006,7 @@ fn draw_branches_overlay(
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.height < 8 || inner.width < 32 {
+    if inner.height < 8 {
         draw_center_message(
             frame,
             theme,
@@ -8016,10 +8016,10 @@ fn draw_branches_overlay(
         );
         return;
     }
-    let back_label = icons::label(icons::BACK, "关掉喵~");
+    let back_label = icons::label(icons::BACK, "返回喵~");
     let back_width = format::text_width(&back_label) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
-    let back_hover = app.hover.as_ref() == Some(&Action::CloseOverlay);
+    let back_hover = app.hover.as_ref() == Some(&Action::Back);
     frame.render_widget(
         Paragraph::new(back_label).style(if back_hover {
             Style::default().fg(theme.color("blue"))
@@ -8028,7 +8028,7 @@ fn draw_branches_overlay(
         }),
         back_rect,
     );
-    register(hits, back_rect, Action::CloseOverlay);
+    register(hits, back_rect, Action::Back);
 
     let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
     let refresh_width = format::text_width(&refresh_label) as u16 + 4;
@@ -8040,7 +8040,7 @@ fn draw_branches_overlay(
         hits,
         Rect::new(refresh_x, inner.y, refresh_width, 1),
         &refresh_label,
-        Action::RefreshBranches,
+        Action::Refresh,
         false,
     );
     let title = format!("{} 分支喵~  {}", icons::BRANCH, app.branch_repo_label());
@@ -8064,7 +8064,7 @@ fn draw_branches_overlay(
     };
     let summary = if filtering {
         format!(
-            "{}/{} 个匹配 · 当前 {}喵~",
+            "{}/{} 个匹配 · 当前 {} · Enter 切换喵~",
             indices.len(),
             app.branches.len(),
             current_label
@@ -8094,9 +8094,9 @@ fn draw_branches_overlay(
 
     let content = Rect::new(
         inner.x,
-        inner.y + 4,
+        inner.y + 3,
         inner.width,
-        inner.height.saturating_sub(5),
+        inner.height.saturating_sub(3),
     );
     if content.height < 4 {
         return;
@@ -8114,19 +8114,6 @@ fn draw_branches_overlay(
         app.layout.detail = columns[1];
         draw_branch_detail_overlay(frame, app, theme, columns[1], hits, &current);
     }
-    frame.render_widget(
-        Paragraph::new(
-            "j/k 挑选   / 搜索   Enter 切换   y 复制分支名   o GitHub 树   r 刷新   Esc 关掉喵~",
-        )
-        .alignment(Alignment::Center)
-        .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(
-            inner.x,
-            inner.y + inner.height.saturating_sub(1),
-            inner.width,
-            1,
-        ),
-    );
 }
 
 fn draw_branch_list_overlay(
@@ -20784,27 +20771,26 @@ mod tests {
             },
         ];
         app.branch_selected = 1;
-        app.overlay = Some(Overlay::Branches);
+        app.branch_repo = app.page_repo.clone();
+        app.page = Page::Branches;
         app.tick();
-        app.overlay_since = std::time::Instant::now() - std::time::Duration::from_secs(1);
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30))
             .expect("test terminal");
         terminal
             .draw(|frame| draw(frame, &mut app))
             .expect("render branches page");
-        let overlay = app.layout.overlay;
-        assert!(
-            overlay.width == 120 && overlay.height == 30,
-            "分支页要整屏铺满"
-        );
+        assert_eq!(app.page, Page::Branches, "分支是标签页那样的独立页面");
+        assert!(app.overlay.is_none(), "不是浮窗");
         let text = buffer_text(terminal.backend().buffer());
         let compact = text.split_whitespace().collect::<String>();
         assert!(compact.contains("分支喵~"), "标题还在");
+        assert!(compact.contains("me/demo"), "标题带仓库名");
         assert!(compact.contains("feature/long-name"));
         assert!(compact.contains("2个分支"), "统计行还在");
+        assert!(compact.contains("j/k挑分支"), "底部键位提示还在");
         assert!(
             !compact.contains("底层页面的简介"),
-            "全屏分支页要把底层页面盖干净"
+            "分支页内容区不该混进底层页面"
         );
         assert!(
             app.hitboxes
@@ -20826,19 +20812,10 @@ mod tests {
         app.page_repo = Some(Repo {
             name: "demo".to_string(),
             full_name: "me/demo".to_string(),
-            default_branch: "main".to_string(),
+            topics: vec!["rust".to_string(), "tui".to_string()],
             ..Default::default()
         });
-        app.branches = (0..6)
-            .map(|i| crate::model::Branch {
-                name: format!("branch-{i}"),
-                commit: crate::model::BranchCommit {
-                    sha: "abcdef1234".to_string(),
-                },
-                protected: false,
-            })
-            .collect();
-        app.overlay = Some(Overlay::Branches);
+        app.overlay = Some(Overlay::Topics);
         app.tick();
         app.overlay_since = std::time::Instant::now();
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30))
@@ -20858,11 +20835,11 @@ mod tests {
             .split_whitespace()
             .collect::<String>();
         assert!(
-            done.contains("分支列表喵~") && !early.contains("分支列表喵~"),
-            "标题行要等卷开了才出现"
+            done.contains("全部话题喵~") && !early.contains("全部话题喵~"),
+            "弹窗标题要等卷开了才出现"
         );
-        assert!(done.contains("j/k挑选"), "展开后底部提示要出来");
-        assert!(!early.contains("j/k挑选"), "刚打开时还卷着，底部提示看不到");
+        assert!(done.contains("Esc关闭"), "展开后底部提示要出来");
+        assert!(!early.contains("Esc关闭"), "刚打开时还卷着，底部提示看不到");
         let _ = std::fs::remove_dir_all(dir);
     }
 
