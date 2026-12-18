@@ -20,6 +20,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 pub const LANGUAGE_OVERLAY_ANIM_MS: f32 = 180.0;
+/// Fork 列表一次要 50 个，滚到底再要下一页喵~
+pub const FORKS_PER_PAGE: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -44,6 +46,7 @@ pub enum Page {
     Compare,
     Files,
     Network,
+    Forks,
     LocalClones,
     Downloads,
 }
@@ -72,6 +75,7 @@ impl Page {
             | Self::Compare
             | Self::Files
             | Self::Network
+            | Self::Forks
             | Self::Settings
             | Self::Insights => None,
         }
@@ -115,6 +119,7 @@ impl Page {
             Self::Compare => "分支对比喵~",
             Self::Files => "文件预览喵~",
             Self::Network => "社交网络喵~",
+            Self::Forks => "Fork 喵~",
             Self::LocalClones => "本地克隆喵~",
             Self::Downloads => "下载历史喵~",
         }
@@ -132,6 +137,7 @@ impl Page {
                 | Self::IssueDetail
                 | Self::Compare
                 | Self::Files
+                | Self::Forks
         )
     }
 
@@ -489,7 +495,7 @@ pub enum Action {
     RefreshRateLimit,
     OpenActions,
     OpenBranches,
-    SelectBranch(String),
+    ChooseBranch(String),
     FocusBranchFilter,
     OpenCommits,
     SelectActionRun(usize),
@@ -503,6 +509,14 @@ pub enum Action {
     OpenTagPage,
     SelectTag(usize),
     CopyTagName,
+    OpenForks,
+    SelectFork(usize),
+    OpenFork,
+    OpenForkBrowser,
+    CopyForkClone,
+    CopyBranchName,
+    OpenBranchTree,
+    RefreshBranches,
     DownloadTagZip,
     DownloadTagTarball,
     CopySsh,
@@ -1182,6 +1196,11 @@ enum Msg {
         name: String,
         result: Result<Vec<Tag>, String>,
     },
+    Forks {
+        name: String,
+        page: u32,
+        result: Result<Vec<Repo>, String>,
+    },
     Tree {
         name: String,
         branch: String,
@@ -1752,6 +1771,15 @@ pub struct App {
     pub tag_repo: Option<Repo>,
     pub tag_selected: usize,
     pub tag_scroll: u16,
+    pub forks: Vec<Repo>,
+    pub forks_loading: Option<(String, u32)>,
+    pub forks_fetched_at: Option<i64>,
+    pub forks_repo: Option<Repo>,
+    pub forks_page: u32,
+    pub forks_has_more: bool,
+    pub forks_error: Option<String>,
+    pub forks_selected: usize,
+    pub forks_viewport: usize,
     pub issue_filter: TextInput,
     pub issue_filter_focus: bool,
     pub commit_filter: TextInput,
@@ -2124,6 +2152,15 @@ impl App {
             tag_repo: None,
             tag_selected: 0,
             tag_scroll: 0,
+            forks: Vec::new(),
+            forks_loading: None,
+            forks_fetched_at: None,
+            forks_repo: None,
+            forks_page: 0,
+            forks_has_more: true,
+            forks_error: None,
+            forks_selected: 0,
+            forks_viewport: 14,
             issue_filter: TextInput::new(""),
             issue_filter_focus: false,
             commit_filter: TextInput::new(""),
@@ -2626,6 +2663,65 @@ impl App {
                     }
                     Err(error) => {
                         if self.page == Page::Tags {
+                            self.set_status(StatusKind::Error, &error);
+                        }
+                    }
+                }
+            }
+            Msg::Forks { name, page, result } => {
+                if self
+                    .forks_loading
+                    .as_ref()
+                    .is_some_and(|(loading, loading_page)| {
+                        loading == &name && *loading_page == page
+                    })
+                {
+                    self.forks_loading = None;
+                }
+                if self
+                    .forks_repo
+                    .as_ref()
+                    .map(|repo| repo.display_full_name())
+                    .as_deref()
+                    != Some(name.as_str())
+                {
+                    return;
+                }
+                match result {
+                    Ok(items) => {
+                        let count = items.len();
+                        if page <= 1 {
+                            self.forks = items;
+                            self.forks_selected = 0;
+                        } else {
+                            self.forks.extend(items);
+                        }
+                        self.forks_page = self.forks_page.max(page);
+                        self.forks_has_more = count >= FORKS_PER_PAGE;
+                        self.forks_fetched_at = Some(now_epoch());
+                        self.forks_error = None;
+                        self.clamp_forks_selection();
+                        if self.page == Page::Forks {
+                            if page <= 1 {
+                                self.set_status(
+                                    StatusKind::Ok,
+                                    &format!(
+                                        "Fork 都拿来啦，先给 {} 个，往下滚继续抓喵~",
+                                        self.forks.len()
+                                    ),
+                                );
+                            } else {
+                                self.set_status(
+                                    StatusKind::Ok,
+                                    &format!("又接上啦，现在一共 {} 个 Fork 喵~", self.forks.len()),
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.forks_has_more = false;
+                        self.forks_error = Some(error.clone());
+                        if self.page == Page::Forks {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -4260,6 +4356,7 @@ impl App {
             Page::Issues | Page::IssueDetail => self.issue_repo.clone(),
             Page::Commits => self.commit_repo.clone(),
             Page::Compare => self.compare_repo.clone(),
+            Page::Forks => self.forks_repo.clone(),
             Page::Files => self.file_repo.clone(),
             Page::Gists | Page::Network | Page::LocalClones | Page::Downloads => None,
             Page::Notifications | Page::Settings | Page::Home | Page::Insights => None,
@@ -7098,6 +7195,163 @@ impl App {
         });
     }
 
+    pub fn open_forks(&mut self) {
+        let Some(repo) = self.context_repo() else {
+            self.set_status(
+                StatusKind::Info,
+                "先挑一个仓库嘛，人家才知道看谁的 Fork 喵~",
+            );
+            return;
+        };
+        let name = repo.display_full_name();
+        let changed = self
+            .forks_repo
+            .as_ref()
+            .map(|current| current.display_full_name() != name)
+            .unwrap_or(true);
+        if changed {
+            self.forks.clear();
+            self.forks_page = 0;
+            self.forks_has_more = true;
+            self.forks_error = None;
+            self.forks_selected = 0;
+            self.forks_fetched_at = None;
+        }
+        self.forks_repo = Some(repo.clone());
+        self.return_page = return_page_when_opening(self.page, self.return_page);
+        self.page = Page::Forks;
+        self.fetch_forks(false);
+    }
+
+    fn fetch_forks(&mut self, force: bool) {
+        self.request_forks_page(1, force, false);
+    }
+
+    pub fn refresh_forks(&mut self) {
+        self.request_forks_page(1, true, true);
+    }
+
+    fn load_more_forks(&mut self) {
+        if self.forks_loading.is_some() || !self.forks_has_more || self.forks.is_empty() {
+            return;
+        }
+        self.request_forks_page(self.forks_page + 1, true, false);
+    }
+
+    fn request_forks_page(&mut self, page: u32, force: bool, reset: bool) {
+        let Some(repo) = self.forks_repo.clone() else {
+            return;
+        };
+        if self.forks_loading.is_some() {
+            return;
+        }
+        if page == 1 && !force && !self.forks.is_empty() {
+            let fresh = self
+                .forks_fetched_at
+                .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
+                .unwrap_or(false);
+            if fresh {
+                return;
+            }
+        }
+        if reset {
+            self.forks.clear();
+            self.forks_selected = 0;
+            self.forks_page = 0;
+            self.forks_has_more = true;
+            self.forks_error = None;
+            self.forks_fetched_at = None;
+        }
+        let name = repo.display_full_name();
+        self.forks_loading = Some((name.clone(), page));
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        let private = repo.private;
+        std::thread::spawn(move || {
+            let result = client.forks(&name, page, "newest", private);
+            let _ = tx.send(Msg::Forks { name, page, result });
+        });
+    }
+
+    pub fn forks_repo_label(&self) -> String {
+        self.forks_repo
+            .as_ref()
+            .map(|repo| repo.display_full_name())
+            .unwrap_or_else(|| "还没有选仓库".to_string())
+    }
+
+    pub fn selected_fork(&self) -> Option<Repo> {
+        self.forks.get(self.forks_selected).cloned()
+    }
+
+    pub fn select_fork(&mut self, index: usize) {
+        if !self.forks.is_empty() {
+            self.forks_selected = index.min(self.forks.len() - 1);
+        }
+        self.maybe_load_more_forks();
+    }
+
+    pub fn move_forks_selection(&mut self, delta: i32) {
+        if self.forks.is_empty() {
+            return;
+        }
+        self.forks_selected =
+            (self.forks_selected as i32 + delta).clamp(0, self.forks.len() as i32 - 1) as usize;
+        self.maybe_load_more_forks();
+    }
+
+    fn clamp_forks_selection(&mut self) {
+        self.forks_selected = self.forks_selected.min(self.forks.len().saturating_sub(1));
+    }
+
+    /// 快滑到列表底部时，悄悄把下面 50 个接上来喵~
+    fn maybe_load_more_forks(&mut self) {
+        if self.forks.is_empty() || self.forks_loading.is_some() || !self.forks_has_more {
+            return;
+        }
+        let viewport = self.forks_viewport.max(1);
+        let threshold = self.forks.len().saturating_sub(viewport / 2 + 1);
+        if self.forks_selected >= threshold {
+            self.load_more_forks();
+        }
+    }
+
+    pub fn open_selected_fork(&mut self) {
+        let Some(fork) = self.selected_fork() else {
+            self.set_status(StatusKind::Info, "先挑一个 Fork 嘛喵~");
+            return;
+        };
+        self.open_repo(fork);
+    }
+
+    pub fn open_fork_browser(&mut self) {
+        let Some(fork) = self.selected_fork() else {
+            self.set_status(StatusKind::Info, "先挑一个 Fork 嘛喵~");
+            return;
+        };
+        let url = if !fork.html_url.is_empty() {
+            fork.html_url.clone()
+        } else {
+            format!("https://github.com/{}", fork.display_full_name())
+        };
+        self.open_url(&url);
+    }
+
+    pub fn copy_fork_clone(&mut self) {
+        let Some(fork) = self.selected_fork() else {
+            self.set_status(StatusKind::Info, "先挑一个 Fork 嘛喵~");
+            return;
+        };
+        let url = if !fork.ssh_url.is_empty() {
+            fork.ssh_url.clone()
+        } else if !fork.clone_url.is_empty() {
+            fork.clone_url.clone()
+        } else {
+            fork.html_url.clone()
+        };
+        self.copy_text(&url, "Fork 的克隆地址喵~");
+    }
+
     pub fn open_tags(&mut self) {
         let Some(repo) = self.context_repo() else {
             self.set_status(StatusKind::Info, "先挑一个仓库嘛，人家才知道看哪个标签喵~");
@@ -7475,6 +7729,30 @@ impl App {
             .cloned()
     }
 
+    pub fn branch_repo_label(&self) -> String {
+        self.context_repo()
+            .map(|repo| repo.display_full_name())
+            .unwrap_or_else(|| "还没有选仓库".to_string())
+    }
+
+    /// 把选中的分支在浏览器里打开喵~
+    pub fn open_selected_branch_page(&mut self) {
+        let Some(branch) = self.selected_branch() else {
+            self.set_status(StatusKind::Info, "先挑一个分支嘛喵~");
+            return;
+        };
+        let Some(repo) = self.context_repo() else {
+            return;
+        };
+        let base = if repo.html_url.is_empty() {
+            format!("https://github.com/{}", repo.display_full_name())
+        } else {
+            repo.html_url.trim_end_matches('/').to_string()
+        };
+        let url = format!("{base}/tree/{}", branch.name);
+        self.open_url(&url);
+    }
+
     pub fn copy_branch_name(&mut self) {
         let Some(branch) = self.selected_branch() else {
             self.set_status(StatusKind::Info, "筛选后没有可复制的分支喵~");
@@ -7502,6 +7780,15 @@ impl App {
             self.branch_offset = next;
         } else if next >= self.branch_offset + viewport {
             self.branch_offset = next + 1 - viewport;
+        }
+    }
+
+    /// 弹窗和详情面板都走这里：对比页选边分支，其它情况直接切分支喵~
+    pub fn choose_branch(&mut self, branch: String) {
+        if let Some(side) = self.branch_pick_side {
+            self.set_compare_branch(side, branch);
+        } else {
+            self.select_branch(branch);
         }
     }
 
@@ -7850,6 +8137,7 @@ impl App {
                 }
             }
             Page::Tags => self.fetch_tags(true),
+            Page::Forks => self.refresh_forks(),
             Page::IssueDetail => self.refresh_issue_detail(),
             Page::Gists => self.fetch_gists(true),
             Page::Compare => self.fetch_compare(),
@@ -8432,6 +8720,11 @@ impl App {
                 action: Action::OpenTags,
             },
             PaletteItem {
+                label: "仓库 Fork 们".to_string(),
+                hint: "w · 看谁 Fork 了它，每次 50 个自动翻页".to_string(),
+                action: Action::OpenForks,
+            },
+            PaletteItem {
                 label: "复制 SSH 克隆地址".to_string(),
                 hint: "u · git@github.com 地址".to_string(),
                 action: Action::CopySsh,
@@ -8662,7 +8955,7 @@ impl App {
             let _ = tx.send(Msg::Search {
                 query: sent_query.clone(),
                 sort,
-                result: client.search(&sent_query, sort),
+                result: client.search_with_forks(&sent_query, sort),
             });
         });
         self.schedule_selected_detail();
@@ -10369,6 +10662,12 @@ impl App {
         if self.page == Page::Downloads {
             if delta != 0 {
                 self.move_download_selection(delta.signum());
+            }
+            return;
+        }
+        if self.page == Page::Forks {
+            if delta != 0 && layout.contains(layout.list, x, y) {
+                self.move_forks_selection(delta.signum());
             }
             return;
         }
@@ -12125,13 +12424,12 @@ impl App {
                 }
                 KeyCode::Char('/') => self.branch_filter_focus = true,
                 KeyCode::Char('y') => self.copy_branch_name(),
+                KeyCode::Char('o') => self.open_selected_branch_page(),
+                KeyCode::PageUp => self.move_branch_selection(-5),
+                KeyCode::PageDown => self.move_branch_selection(5),
                 KeyCode::Enter => {
                     if let Some(branch) = self.selected_branch() {
-                        if let Some(side) = self.branch_pick_side {
-                            self.set_compare_branch(side, branch.name);
-                        } else {
-                            self.select_branch(branch.name);
-                        }
+                        self.choose_branch(branch.name);
                     }
                 }
                 KeyCode::Char('r') => self.fetch_branches(true),
@@ -12710,8 +13008,32 @@ impl App {
                     self.repo_actions_offset += 1;
                     return;
                 }
+                KeyCode::Char('w') => {
+                    self.open_forks();
+                    return;
+                }
                 _ => {}
             }
+        }
+        if self.page == Page::Forks {
+            match key.code {
+                KeyCode::Esc => self.go_back(),
+                KeyCode::Char('q') => self.quit(),
+                KeyCode::Char('j') | KeyCode::Down => self.move_forks_selection(1),
+                KeyCode::Char('k') | KeyCode::Up => self.move_forks_selection(-1),
+                KeyCode::Char('g') | KeyCode::Home => self.select_fork(0),
+                KeyCode::Char('G') | KeyCode::End => {
+                    self.select_fork(self.forks.len().saturating_sub(1))
+                }
+                KeyCode::PageUp => self.move_forks_selection(-5),
+                KeyCode::PageDown => self.move_forks_selection(5),
+                KeyCode::Enter => self.open_selected_fork(),
+                KeyCode::Char('o') => self.open_fork_browser(),
+                KeyCode::Char('y') | KeyCode::Char('u') => self.copy_fork_clone(),
+                KeyCode::Char('r') => self.refresh_forks(),
+                _ => {}
+            }
+            return;
         }
         if self.page == Page::Tags {
             match key.code {
@@ -12885,6 +13207,7 @@ impl App {
                 | Page::Gists
                 | Page::Compare
                 | Page::Files
+                | Page::Forks
                 | Page::Network => self.go_back(),
                 Page::Search => {
                     if self.search_submitted.is_some() {
@@ -14142,7 +14465,10 @@ impl App {
             Action::RefreshRateLimit => self.fetch_rate_limit(true),
             Action::OpenActions => self.open_actions(),
             Action::OpenBranches => self.open_branches(),
-            Action::SelectBranch(branch) => self.select_branch(branch),
+            Action::ChooseBranch(branch) => self.choose_branch(branch),
+            Action::CopyBranchName => self.copy_branch_name(),
+            Action::OpenBranchTree => self.open_selected_branch_page(),
+            Action::RefreshBranches => self.fetch_branches(true),
             Action::FocusBranchFilter => {
                 self.branch_filter_focus = true;
                 self.list_filter_focus = false;
@@ -14247,6 +14573,11 @@ impl App {
             Action::OpenRepoLanguages => self.open_repo_languages(),
             Action::OpenTopics => self.open_topics(),
             Action::OpenTags => self.open_tags(),
+            Action::OpenForks => self.open_forks(),
+            Action::SelectFork(index) => self.select_fork(index),
+            Action::OpenFork => self.open_selected_fork(),
+            Action::OpenForkBrowser => self.open_fork_browser(),
+            Action::CopyForkClone => self.copy_fork_clone(),
             Action::OpenTagPage => self.open_selected_tag_page(),
             Action::SelectTag(index) => self.select_tag(index),
             Action::CopyTagName => self.copy_selected_tag_name(),

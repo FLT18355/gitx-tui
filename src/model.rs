@@ -755,6 +755,9 @@ pub struct Branch {
     pub name: String,
     #[serde(default)]
     pub commit: BranchCommit,
+    /// 受保护分支会带小锁牌喵~
+    #[serde(default)]
+    pub protected: bool,
 }
 
 pub fn conclusion_label(raw: &str) -> &str {

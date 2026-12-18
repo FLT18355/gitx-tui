@@ -204,6 +204,26 @@ impl ApiClient {
         }
     }
 
+    /// 一个仓库的 Fork 列表，每次 50 个，滚动到底再要下一页喵~
+    pub fn forks(
+        &self,
+        full_name: &str,
+        page: u32,
+        sort: &str,
+        private: bool,
+    ) -> Result<Vec<Repo>, String> {
+        let url = format!(
+            "{API}/repos/{full_name}/forks?per_page=50&page={}&sort={}",
+            page.max(1),
+            sort
+        );
+        if private {
+            self.get_json(&url, true)
+        } else {
+            self.get_public_with_fallback(&url)
+        }
+    }
+
     pub fn rate_limit(&self) -> Result<RateLimit, String> {
         self.get_json(&format!("{API}/rate_limit"), self.token.is_some())
     }
@@ -907,6 +927,19 @@ impl ApiClient {
     }
 
     pub fn search(&self, query: &str, sort: SearchSort) -> Result<SearchOutcome, String> {
+        self.search_raw(query, sort)
+    }
+
+    /// 搜索结果把 Fork 也一起算上，宝藏仓库不浪费喵~
+    pub fn search_with_forks(
+        &self,
+        query: &str,
+        sort: SearchSort,
+    ) -> Result<SearchOutcome, String> {
+        self.search_raw(&include_forks_query(query), sort)
+    }
+
+    fn search_raw(&self, query: &str, sort: SearchSort) -> Result<SearchOutcome, String> {
         let encoded = percent_encode(query.trim());
         let url = format!(
             "{API}/search/repositories?q={encoded}&per_page=100{}",
@@ -1726,6 +1759,16 @@ fn status_message(status: u16, body: &str) -> String {
 
 fn format_transport_error(error: &ureq::Error) -> String {
     format!("网络没连上呢，人家再试一次：{error}喵~")
+}
+
+/// 搜索时自动补上 fork:true；用户自己写了 fork: 就不重复加喵~
+fn include_forks_query(query: &str) -> String {
+    let trimmed = query.trim();
+    if trimmed.to_ascii_lowercase().contains("fork:") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed} fork:true")
+    }
 }
 
 #[cfg(test)]

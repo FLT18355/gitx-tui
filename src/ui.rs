@@ -60,6 +60,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Commits => draw_commits_page(frame, app, &theme, chunks[1], &mut hits),
         Page::ReleaseDetail => draw_release_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Tags => draw_tags_page(frame, app, &theme, chunks[1], &mut hits),
+        Page::Forks => draw_forks_page(frame, app, &theme, chunks[1], &mut hits),
         Page::IssueDetail => draw_issue_thread_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Gists => draw_gists_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Compare => draw_compare_page(frame, app, &theme, chunks[1], &mut hits),
@@ -548,9 +549,9 @@ fn hints_for(app: &App) -> &'static str {
         }
         Page::Repo => {
             if app.repo_pane == RepoPane::Tree {
-                "j/k 滚树  Tab 换面板  F 文件树全屏  b 分支  C 提交  v 标签  a 工作流  i 议题  u SSH 喵~"
+                "j/k 滚树  Tab 换面板  F 文件树全屏  b 分支  C 提交  v 标签  w Fork 们  a 工作流  i 议题  u SSH 喵~"
             } else {
-                "Esc 返回  Tab 换面板  F 当前面板全屏  b 分支  C 提交  v 标签  L 语言  a 工作流  i 议题  u SSH 喵~"
+                "Esc 返回  Tab 换面板  F 当前面板全屏  b 分支  C 提交  v 标签  w Fork 们  L 语言  a 工作流  i 议题  u SSH 喵~"
             }
         }
         Page::Actions => {
@@ -565,6 +566,9 @@ fn hints_for(app: &App) -> &'static str {
         }
         Page::Tags => {
             "j/k 挑标签  Enter/o 打开  y 复制名  z 下载 zip  Z 下载 tar.gz  u SSH  r 刷新喵~"
+        }
+        Page::Forks => {
+            "j/k 挑 Fork  [ ]/滚到底自动加载  Enter 打开仓库  o 浏览器  y 复制地址  r 刷新  Esc 返回喵~"
         }
         Page::IssueDetail => "j/k 滚正文  c 评论  x 开关  M 合并  o 浏览器  r 刷新  Esc 返回喵~",
         Page::Gists => "j/k 挑 Gist  Tab 换文件  n 新建  D 删除  y 复制  o 浏览器  r 刷新喵~",
@@ -1121,7 +1125,7 @@ fn draw_search_page(
     let (title, subtitle) = match scope {
         SearchScope::Repositories => (
             icons::label(icons::SEARCH, "找仓库喵~"),
-            "想找什么仓库喵~？按 u 切到用户搜索也行喵~",
+            "Fork 也一起搜出来喵~ 按 u 切到用户搜索喵~",
         ),
         SearchScope::Users => (
             icons::label(icons::USER, "找用户喵~"),
@@ -5015,6 +5019,11 @@ fn draw_repo_page(
         ),
         (icons::label(icons::TAG, "标签喵~"), Action::OpenTags, false),
         (
+            icons::label(icons::FORK, "Fork 们喵~"),
+            Action::OpenForks,
+            false,
+        ),
+        (
             icons::label(icons::CODE, "语言喵~"),
             Action::OpenRepoLanguages,
             false,
@@ -7970,47 +7979,63 @@ fn draw_branches_overlay(
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    let width = area.width.saturating_sub(12).min(64);
-    let height = area.height.saturating_sub(8).clamp(10, 24);
-    let rect = Rect::new(
-        area.x + (area.width.saturating_sub(width)) / 2,
-        area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    );
-    app.layout.overlay = rect;
-    frame.render_widget(Clear, rect);
-    fill(frame, rect, theme.color("mantle"));
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.color("blue"))),
-        rect,
-    );
+    // 全屏分支页：排版和标签页一样，左边列表右边详情喵~
+    app.layout.overlay = area;
+    fill(frame, area, theme.color("base"));
     let inner = Rect::new(
-        rect.x + 2,
-        rect.y + 1,
-        rect.width.saturating_sub(4),
-        rect.height.saturating_sub(2),
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
     );
+    if inner.height < 8 || inner.width < 32 {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "这里有点挤喵~",
+            "把终端拉大一点，人家才摆得下分支页喵~",
+        );
+        return;
+    }
+    let back_label = icons::label(icons::BACK, "关掉喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
+    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::CloseOverlay);
     frame.render_widget(
-        Paragraph::new(icons::label(icons::BRANCH, "换个分支喵~")).style(
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(inner.x, inner.y, inner.width.saturating_sub(10), 1),
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        }),
+        back_rect,
     );
+    register(hits, back_rect, Action::CloseOverlay);
+
+    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
     draw_button(
         frame,
         app,
         theme,
         hits,
-        Rect::new(inner.x + inner.width.saturating_sub(9), inner.y, 9, 1),
-        "关掉喵~",
-        Action::CloseOverlay,
+        Rect::new(refresh_x, inner.y, refresh_width, 1),
+        &refresh_label,
+        Action::RefreshBranches,
         false,
     );
+    let title = format!("{} 分支喵~  {}", icons::BRANCH, app.branch_repo_label());
+    let title_width = refresh_x.saturating_sub(inner.x + back_width + 2);
+    frame.render_widget(
+        Paragraph::new(format::truncate(&title, title_width as usize)).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
+    );
+
     let current = app.context_branch();
     let indices = app.branch_indices();
     let filtering = !app.branch_filter.value.trim().is_empty();
@@ -8027,10 +8052,14 @@ fn draw_branches_overlay(
             current_label
         )
     } else {
-        format!("{} 个分支 · 当前 {}喵~", app.branches.len(), current_label)
+        format!(
+            "{} 个分支 · 当前 {} · Enter 切换 · o 去 GitHub 看树喵~",
+            app.branches.len(),
+            current_label
+        )
     };
     frame.render_widget(
-        Paragraph::new(summary).style(Style::default().fg(theme.color("overlay0"))),
+        Paragraph::new(summary).style(Style::default().fg(theme.color("subtext0"))),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
     draw_filter_line(
@@ -8044,24 +8073,95 @@ fn draw_branches_overlay(
         Action::FocusBranchFilter,
         "按 / 搜分支名，Enter 离开搜索框喵~",
     );
-    let list = Rect::new(
+
+    let content = Rect::new(
         inner.x,
         inner.y + 4,
         inner.width,
         inner.height.saturating_sub(5),
     );
-    app.branch_viewport = list.height as usize;
+    if content.height < 4 {
+        return;
+    }
+    let detail_width = if content.width >= 90 {
+        (content.width * 2 / 5).max(34)
+    } else {
+        0
+    };
+    let columns =
+        Layout::horizontal([Constraint::Min(30), Constraint::Length(detail_width)]).split(content);
+    app.layout.list = columns[0];
+    draw_branch_list_overlay(frame, app, theme, columns[0], hits, &current, &indices);
+    if detail_width > 0 {
+        app.layout.detail = columns[1];
+        draw_branch_detail_overlay(frame, app, theme, columns[1], hits, &current);
+    }
+    frame.render_widget(
+        Paragraph::new(
+            "j/k 挑选   / 搜索   Enter 切换   y 复制分支名   o GitHub 树   r 刷新   Esc 关掉喵~",
+        )
+        .alignment(Alignment::Center)
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(
+            inner.x,
+            inner.y + inner.height.saturating_sub(1),
+            inner.width,
+            1,
+        ),
+    );
+}
+
+fn draw_branch_list_overlay(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+    current: &str,
+    indices: &[usize],
+) {
+    if area.width < 8 || area.height < 3 {
+        return;
+    }
+    fill(frame, area, theme.color("mantle"));
+    frame.render_widget(
+        Paragraph::new(icons::label(icons::BRANCH, "分支列表喵~")).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format!("{} 个喵~", app.branches.len()))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
+    );
+    fill(
+        frame,
+        Rect::new(area.x, area.y + 1, area.width, 1),
+        theme.color("surface0"),
+    );
+    let body = Rect::new(
+        area.x + 1,
+        area.y + 2,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    );
+    app.branch_viewport = body.height.max(1) as usize;
     let max_offset = indices.len().saturating_sub(app.branch_viewport.max(1));
     app.branch_offset = app.branch_offset.min(max_offset);
     if indices.is_empty() {
         let (title, detail) = if app.branches_loading.is_some() {
             ("分支还没到喵~", "人家正在取分支列表喵~...")
-        } else if filtering {
+        } else if !app.branch_filter.value.trim().is_empty() {
             ("没有匹配的分支喵~", "换个关键词，或者按 Esc 退出搜索喵~")
         } else {
             ("分支还没到喵~", "按 r 再刷新一下嘛喵~")
         };
-        draw_center_message(frame, theme, list, title, detail);
+        draw_center_message(frame, theme, body, title, detail);
+        return;
     }
     for (row, index) in indices
         .iter()
@@ -8071,14 +8171,18 @@ fn draw_branches_overlay(
     {
         let position = app.branch_offset + row;
         let branch = &app.branches[*index];
-        let item = Rect::new(list.x, list.y + row as u16, list.width, 1);
+        let item = Rect::new(body.x, body.y + row as u16, body.width, 1);
         let selected = position == app.branch_selected;
         let active = branch.name == current;
-        if selected || active {
+        let hovered = matches!(
+            app.hover.as_ref(),
+            Some(Action::ChooseBranch(name)) if name == &branch.name
+        );
+        if selected || active || hovered {
             fill(
                 frame,
                 item,
-                if selected {
+                if selected || hovered {
                     theme.color("surface1")
                 } else {
                     theme.color("surface0")
@@ -8106,7 +8210,17 @@ fn draw_branches_overlay(
         } else {
             Style::default().fg(theme.color("subtext1"))
         };
-        let shown = format::truncate(&branch.name, item.width.saturating_sub(12) as usize);
+        let sha: String = branch.commit.sha.chars().take(7).collect();
+        let right = if branch.protected {
+            format!("{} {sha}", icons::LOCK)
+        } else {
+            sha
+        };
+        let right_width = format::text_width(&right) as u16 + 1;
+        let shown = format::truncate(
+            &branch.name,
+            item.width.saturating_sub(right_width + 4) as usize,
+        );
         let mut line = vec![Span::styled(
             format!("{} ", if active { icons::CHECK } else { icons::BRANCH }),
             Style::default().fg(if active {
@@ -8123,27 +8237,542 @@ fn draw_branches_overlay(
         }
         frame.render_widget(
             Paragraph::new(Line::from(line)),
-            Rect::new(item.x + 1, item.y, item.width.saturating_sub(10), 1),
+            Rect::new(
+                item.x + 1,
+                item.y,
+                item.width.saturating_sub(right_width + 2),
+                1,
+            ),
         );
         frame.render_widget(
-            Paragraph::new(format::truncate(&branch.commit.sha, 7))
+            Paragraph::new(right)
                 .alignment(Alignment::Right)
-                .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(item.x, item.y, item.width.saturating_sub(2), 1),
+                .style(Style::default().fg(if branch.protected {
+                    theme.color("peach")
+                } else {
+                    theme.color("overlay0")
+                })),
+            Rect::new(item.x, item.y, item.width.saturating_sub(1), 1),
         );
-        register(hits, item, Action::SelectBranch(branch.name.clone()));
+        register(hits, item, Action::ChooseBranch(branch.name.clone()));
     }
+}
+
+fn draw_branch_detail_overlay(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+    current: &str,
+) {
+    fill(frame, area, theme.color("mantle"));
     frame.render_widget(
-        Paragraph::new("j/k 挑选   Enter 切换   / 搜索   y 复制   r 刷新   Esc 关掉喵~")
-            .alignment(Alignment::Center)
-            .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(
-            inner.x,
-            inner.y + inner.height.saturating_sub(1),
-            inner.width,
-            1,
-        ),
+        Block::new()
+            .borders(Borders::LEFT)
+            .border_style(Style::default().fg(theme.color("surface0"))),
+        area,
     );
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.width < 10 || inner.height < 4 {
+        return;
+    }
+    let Some(branch) = app.selected_branch() else {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "挑一个分支看看喵~",
+            "点左边列表，人家就把分支信息摆在这里喵~",
+        );
+        return;
+    };
+    let active = branch.name == current;
+    let sha: String = branch.commit.sha.chars().take(7).collect();
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", if active { icons::CHECK } else { icons::BRANCH }),
+                Style::default().fg(if active {
+                    theme.color("green")
+                } else {
+                    theme.color("blue")
+                }),
+            ),
+            Span::styled(
+                format::truncate(&branch.name, inner.width as usize - 2),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    let state = if active {
+        "当前就在这条分支上喵~"
+    } else {
+        "按 Enter 切过去喵~"
+    };
+    frame.render_widget(
+        Paragraph::new(format!("{} commit {sha}  ·  {state}", icons::COMMIT))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    if inner.height > 5 {
+        let guard = if branch.protected {
+            format!("{} 受保护分支，推之前会多检查一下喵~", icons::LOCK)
+        } else {
+            format!("{} 普通分支，可以放心 push 喵~", icons::BRANCH)
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(&guard, inner.width as usize))
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        );
+    }
+    let mut button_x = inner.x;
+    let mut y = inner.y + 4;
+    let buttons = [
+        (
+            icons::label(icons::CHECK, "切到这边喵~"),
+            Action::ChooseBranch(branch.name.clone()),
+            true,
+        ),
+        (
+            icons::label(icons::COPY, "复制名喵~"),
+            Action::CopyBranchName,
+            false,
+        ),
+        (
+            icons::label(icons::EXTERNAL, "GitHub 树喵~"),
+            Action::OpenBranchTree,
+            false,
+        ),
+    ];
+    for (label, action, primary) in buttons {
+        let width = format::text_width(&label) as u16 + 4;
+        if button_x + width > inner.x + inner.width {
+            button_x = inner.x;
+            y += 1;
+            if y >= inner.y + inner.height {
+                break;
+            }
+        }
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(button_x, y, width, 1),
+            &label,
+            action,
+            primary,
+        );
+        button_x += width + 1;
+    }
+    if y + 2 < inner.y + inner.height {
+        frame.render_widget(
+            Paragraph::new("Enter 切换 · y 复制分支名 · o 打开 GitHub 树 · / 搜索过滤喵~")
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(inner.x, y + 2, inner.width, 1),
+        );
+    }
+}
+
+fn draw_forks_page(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    fill(frame, area, theme.color("base"));
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.height < 8 {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "这里有点挤喵~",
+            "把终端拉大一点，人家才摆得下 Fork 页喵~",
+        );
+        return;
+    }
+    let back_label = icons::label(icons::BACK, "返回喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
+    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::Back);
+    frame.render_widget(
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        }),
+        back_rect,
+    );
+    register(hits, back_rect, Action::Back);
+
+    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(refresh_x, inner.y, refresh_width, 1),
+        &refresh_label,
+        Action::Refresh,
+        false,
+    );
+    let title = format!("{} Fork 喵~  {}", icons::FORK, app.forks_repo_label());
+    let title_width = refresh_x.saturating_sub(inner.x + back_width + 2);
+    frame.render_widget(
+        Paragraph::new(format::truncate(&title, title_width as usize)).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
+    );
+    let total = app
+        .forks_repo
+        .as_ref()
+        .map(|repo| repo.forks_count)
+        .unwrap_or(0);
+    let summary = if total > 0 {
+        format!(
+            "已加载 {} 个 · 仓库共有 {} 个 Fork · 每次抓 50 个，滚到底自动接着抓喵~",
+            app.forks.len(),
+            total
+        )
+    } else {
+        format!(
+            "已加载 {} 个 Fork · 每次抓 50 个，滚到底自动接着抓喵~",
+            app.forks.len()
+        )
+    };
+    frame.render_widget(
+        Paragraph::new(summary).style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+
+    let content = Rect::new(
+        inner.x,
+        inner.y + 3,
+        inner.width,
+        inner.height.saturating_sub(4),
+    );
+    if content.height < 4 {
+        return;
+    }
+    let detail_width = if content.width >= 90 {
+        (content.width * 2 / 5).max(34)
+    } else {
+        0
+    };
+    let columns =
+        Layout::horizontal([Constraint::Min(30), Constraint::Length(detail_width)]).split(content);
+    app.layout.list = columns[0];
+    draw_fork_list(frame, app, theme, columns[0], hits);
+    if detail_width > 0 {
+        app.layout.detail = columns[1];
+        draw_fork_detail(frame, app, theme, columns[1], hits);
+    }
+}
+
+fn draw_fork_list(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    if area.width < 8 || area.height < 3 {
+        return;
+    }
+    fill(frame, area, theme.color("mantle"));
+    frame.render_widget(
+        Paragraph::new(icons::label(icons::FORK, "Fork 列表喵~")).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format!("{} 个喵~", app.forks.len()))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
+    );
+    fill(
+        frame,
+        Rect::new(area.x, area.y + 1, area.width, 1),
+        theme.color("surface0"),
+    );
+    let list = Rect::new(
+        area.x + 1,
+        area.y + 2,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(3),
+    );
+    let status = Rect::new(
+        area.x + 1,
+        area.y + area.height.saturating_sub(1),
+        area.width.saturating_sub(2),
+        1,
+    );
+    app.forks_viewport = list.height.max(1) as usize;
+    if app.forks.is_empty() {
+        let (title, detail) = if app.forks_loading.is_some() {
+            ("人家正在数 Fork 喵~...", "第一次同步要等一小会儿哦喵~")
+        } else if let Some(error) = app.forks_error.as_deref() {
+            ("Fork 没接上喵~", error)
+        } else {
+            (
+                "这个仓库还没有 Fork 喵~",
+                "按 r 刷新看看，或者去 GitHub 看看嘛喵~",
+            )
+        };
+        draw_center_message(frame, theme, list, title, detail);
+    } else {
+        let rows = list.height.max(1) as usize;
+        let selected = app.forks_selected.min(app.forks.len() - 1);
+        let start = selected.saturating_sub(rows.saturating_sub(1));
+        let end = (start + rows).min(app.forks.len());
+        for (offset, index) in (start..end).enumerate() {
+            let fork = &app.forks[index];
+            let y = list.y + offset as u16;
+            let rect = Rect::new(list.x, y, list.width, 1);
+            let hovered = app.hover.as_ref() == Some(&Action::SelectFork(index));
+            if index == selected {
+                fill(frame, rect, theme.color("surface0"));
+                fill(frame, Rect::new(rect.x, rect.y, 1, 1), theme.color("blue"));
+            } else if hovered {
+                fill(frame, rect, theme.color("surface1"));
+            }
+            let right = format!(
+                "{} {}   {} {}",
+                icons::STAR,
+                fork.stargazers_count,
+                icons::CLOCK,
+                format::relative_time(fork.updated_at())
+            );
+            let right_width = format::text_width(&right) as u16 + 2;
+            let name_width = rect.width.saturating_sub(right_width + 3).max(1);
+            let full = fork.display_full_name();
+            let mut line = vec![Span::styled(
+                format!("{} ", icons::FORK),
+                Style::default().fg(theme.color("mauve")),
+            )];
+            if let Some((owner, name)) = full.rsplit_once('/') {
+                line.push(Span::styled(
+                    format!("{owner}/"),
+                    Style::default().fg(theme.color("overlay1")),
+                ));
+                line.push(Span::styled(
+                    name.to_string(),
+                    Style::default()
+                        .fg(theme.color("text"))
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                line.push(Span::styled(
+                    full,
+                    Style::default()
+                        .fg(theme.color("text"))
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            frame.render_widget(
+                Paragraph::new(Line::from(line)),
+                Rect::new(rect.x + 2, rect.y, name_width, 1),
+            );
+            frame.render_widget(
+                Paragraph::new(right)
+                    .alignment(Alignment::Right)
+                    .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(rect.x, rect.y, rect.width.saturating_sub(1), 1),
+            );
+            register(hits, rect, Action::SelectFork(index));
+        }
+    }
+    let (text, color) = if app
+        .forks_loading
+        .as_ref()
+        .is_some_and(|(_, page)| *page > 1)
+    {
+        (
+            format!("{} 正在接下面 50 个喵~...", app.spinner()),
+            theme.color("blue"),
+        )
+    } else if let Some(error) = app.forks_error.as_deref() {
+        (
+            format!(
+                "{} {}",
+                icons::WARNING,
+                format::truncate(error, status.width as usize)
+            ),
+            theme.color("red"),
+        )
+    } else if !app.forks_has_more && !app.forks.is_empty() {
+        (
+            "到底啦，没有更多 Fork 了喵~".to_string(),
+            theme.color("overlay0"),
+        )
+    } else if app.forks.is_empty() {
+        (String::new(), theme.color("overlay0"))
+    } else {
+        (
+            "往下滚到最底下，人家会再抓 50 个喵~".to_string(),
+            theme.color("overlay0"),
+        )
+    };
+    if !text.is_empty() {
+        frame.render_widget(
+            Paragraph::new(text).style(Style::default().fg(color)),
+            status,
+        );
+    }
+}
+
+fn draw_fork_detail(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    fill(frame, area, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::LEFT)
+            .border_style(Style::default().fg(theme.color("surface0"))),
+        area,
+    );
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.width < 10 || inner.height < 4 {
+        return;
+    }
+    let Some(fork) = app.selected_fork() else {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "挑一个 Fork 看看喵~",
+            "点左边列表，人家就把这个小仓库摆在这里喵~",
+        );
+        return;
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::FORK),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                format::truncate(&fork.display_full_name(), inner.width as usize - 2),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    let meta = format!(
+        "{} {} 星  ·  {} {}  ·  {} {}",
+        icons::STAR,
+        fork.stargazers_count,
+        icons::FORK,
+        fork.forks_count,
+        icons::CODE,
+        language_text(fork.language_label(), app.config.language_icons),
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(&meta, inner.width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format!(
+            "{} 更新于 {}",
+            icons::CLOCK,
+            format::relative_time(fork.updated_at())
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+    );
+    let desc = format::truncate(
+        &format::clean_text(fork.description_text()),
+        inner.width as usize,
+    );
+    frame.render_widget(
+        Paragraph::new(desc).style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(inner.x, inner.y + 4, inner.width, 1),
+    );
+    let mut button_x = inner.x;
+    let mut y = inner.y + 6;
+    let buttons = [
+        (
+            icons::label(icons::REPO, "打开仓库喵~"),
+            Action::OpenFork,
+            true,
+        ),
+        (
+            icons::label(icons::EXTERNAL, "去 GitHub 喵~"),
+            Action::OpenForkBrowser,
+            false,
+        ),
+        (
+            icons::label(icons::COPY, "复制地址喵~"),
+            Action::CopyForkClone,
+            false,
+        ),
+    ];
+    for (label, action, primary) in buttons {
+        let width = format::text_width(&label) as u16 + 4;
+        if button_x + width > inner.x + inner.width {
+            button_x = inner.x;
+            y += 1;
+            if y >= inner.y + inner.height {
+                break;
+            }
+        }
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(button_x, y, width, 1),
+            &label,
+            action,
+            primary,
+        );
+        button_x += width + 1;
+    }
+    if y + 2 < inner.y + inner.height {
+        frame.render_widget(
+            Paragraph::new("Enter 打开仓库 · o 浏览器 · y 复制克隆地址 · r 刷新喵~")
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(inner.x, y + 2, inner.width, 1),
+        );
+    }
 }
 
 fn draw_actions_page(
@@ -19896,7 +20525,7 @@ mod tests {
             default_branch: "main".to_string(),
             ..Default::default()
         });
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(220, 40))
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(223, 40))
             .expect("test terminal");
         terminal
             .draw(|frame| draw(frame, &mut app))
@@ -19920,7 +20549,7 @@ mod tests {
             .map(|hit| hit.rect.x + hit.rect.width)
             .max()
             .expect("action row");
-        assert_eq!(right, 218, "buttons should reach the right edge");
+        assert_eq!(right, 221, "buttons should reach the right edge");
         let _ = std::fs::remove_dir_all(dir);
     }
 
