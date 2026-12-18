@@ -71,9 +71,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     draw_footer(frame, app, &theme, chunks[2], &hits);
 
+    // 弹窗：先把底下的页面压暗，再让它从中间卷出来喵~
     if app.overlay.is_some() {
         hits.clear();
+        dim_backdrop(frame, &theme, area);
     }
+    let dimmed_backdrop = app.overlay_animating().then(|| frame.buffer_mut().clone());
     match app.overlay {
         Some(Overlay::Help) => draw_help(frame, app, &theme, area, &mut hits),
         Some(Overlay::Languages) => draw_languages_overlay(
@@ -129,6 +132,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_notification_detail_overlay(frame, app, &theme, area, &mut hits)
         }
         None => app.layout.overlay = Rect::default(),
+    }
+
+    if let Some(backdrop) = dimmed_backdrop.as_ref() {
+        reveal_overlay(frame, backdrop, app.overlay_progress());
     }
 
     if app.overlay.is_none()
@@ -5132,9 +5139,19 @@ fn draw_repo_page(
         );
     }
     let mut action_x = start;
+    // 按钮不够填满一行时，把空隙均摄到按钮之间，末尾就不会莫名其妙空一截喵~
+    let slack = if right_arrow {
+        0
+    } else {
+        let raw = end.saturating_sub(start).saturating_sub(used);
+        raw.min(fit.saturating_sub(1) as u16 * 3)
+    };
+    let slots = fit.saturating_sub(1) as u16;
     for slot in 0..fit {
         if slot > 0 {
-            action_x += 1;
+            let extra = slack.checked_div(slots).unwrap_or(0);
+            let rem = slack.checked_rem(slots).unwrap_or(0);
+            action_x += 1 + extra + u16::from((slot as u16 - 1) < rem);
         }
         let (label, action, primary) = &buttons[offset + slot];
         let rect = Rect::new(action_x, actions_y, widths[offset + slot], 1);
@@ -7979,61 +7996,82 @@ fn draw_branches_overlay(
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    // 全屏分支页：排版和标签页一样，左边列表右边详情喵~
-    app.layout.overlay = area;
-    fill(frame, area, theme.color("base"));
-    let inner = Rect::new(
-        area.x + 2,
-        area.y + 1,
-        area.width.saturating_sub(4),
-        area.height.saturating_sub(2),
-    );
-    if inner.height < 8 || inner.width < 32 {
+    // 分支弹窗：浮在大弹窗里，左边列表右边详情喵~
+    let width = area.width.saturating_sub(10).clamp(48, 108);
+    let height = area.height.saturating_sub(8).clamp(14, 34);
+    if area.width < 56 || area.height < 16 {
+        let rect = Rect::new(
+            area.x + (area.width.saturating_sub(width)) / 2,
+            area.y + (area.height.saturating_sub(height)) / 2,
+            width,
+            height,
+        );
+        app.layout.overlay = rect;
+        frame.render_widget(Clear, rect);
+        fill(frame, rect, theme.color("mantle"));
         draw_center_message(
             frame,
             theme,
-            inner,
+            rect,
             "这里有点挤喵~",
-            "把终端拉大一点，人家才摆得下分支页喵~",
+            "把终端拉大一点，人家才摆得下分支窗喵~",
         );
         return;
     }
-    let back_label = icons::label(icons::BACK, "关掉喵~");
-    let back_width = format::text_width(&back_label) as u16 + 2;
-    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
-    let back_hover = app.hover.as_ref() == Some(&Action::CloseOverlay);
-    frame.render_widget(
-        Paragraph::new(back_label).style(if back_hover {
-            Style::default().fg(theme.color("blue"))
-        } else {
-            Style::default().fg(theme.color("subtext0"))
-        }),
-        back_rect,
+    let rect = Rect::new(
+        area.x + (area.width.saturating_sub(width)) / 2,
+        area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
     );
-    register(hits, back_rect, Action::CloseOverlay);
+    app.layout.overlay = rect;
+    frame.render_widget(Clear, rect);
+    fill(frame, rect, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(theme.color("blue"))),
+        rect,
+    );
+    let inner = Rect::new(
+        rect.x + 2,
+        rect.y + 1,
+        rect.width.saturating_sub(4),
+        rect.height.saturating_sub(2),
+    );
 
-    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
-    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
-    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
+    let title = format!("{} 换个分支喵~  {}", icons::BRANCH, app.branch_repo_label());
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &title,
+            inner.width.saturating_sub(22) as usize,
+        ))
+        .style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(inner.x, inner.y, inner.width.saturating_sub(22), 1),
+    );
     draw_button(
         frame,
         app,
         theme,
         hits,
-        Rect::new(refresh_x, inner.y, refresh_width, 1),
-        &refresh_label,
+        Rect::new(inner.x + inner.width.saturating_sub(20), inner.y, 10, 1),
+        &icons::label(icons::REFRESH, "刷新喵~"),
         Action::RefreshBranches,
         false,
     );
-    let title = format!("{} 分支喵~  {}", icons::BRANCH, app.branch_repo_label());
-    let title_width = refresh_x.saturating_sub(inner.x + back_width + 2);
-    frame.render_widget(
-        Paragraph::new(format::truncate(&title, title_width as usize)).style(
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(inner.x + inner.width.saturating_sub(9), inner.y, 9, 1),
+        "关掉喵~",
+        Action::CloseOverlay,
+        false,
     );
 
     let current = app.context_branch();
@@ -8042,7 +8080,7 @@ fn draw_branches_overlay(
     let current_label = if current.trim().is_empty() {
         "还没定位".to_string()
     } else {
-        format::truncate(&current, 24)
+        format::truncate(&current, 20)
     };
     let summary = if filtering {
         format!(
@@ -8083,13 +8121,13 @@ fn draw_branches_overlay(
     if content.height < 4 {
         return;
     }
-    let detail_width = if content.width >= 90 {
+    let detail_width = if content.width >= 96 {
         (content.width * 2 / 5).max(34)
     } else {
         0
     };
     let columns =
-        Layout::horizontal([Constraint::Min(30), Constraint::Length(detail_width)]).split(content);
+        Layout::horizontal([Constraint::Min(28), Constraint::Length(detail_width)]).split(content);
     app.layout.list = columns[0];
     draw_branch_list_overlay(frame, app, theme, columns[0], hits, &current, &indices);
     if detail_width > 0 {
@@ -8498,42 +8536,25 @@ fn draw_fork_list(
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    if area.width < 8 || area.height < 3 {
+    if area.width < 8 || area.height < CARD_HEIGHT {
         return;
     }
-    fill(frame, area, theme.color("mantle"));
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::FORK, "Fork 列表喵~")).style(
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
-    );
-    frame.render_widget(
-        Paragraph::new(format!("{} 个喵~", app.forks.len()))
-            .alignment(Alignment::Right)
-            .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
-    );
-    fill(
-        frame,
-        Rect::new(area.x, area.y + 1, area.width, 1),
-        theme.color("surface0"),
-    );
-    let list = Rect::new(
-        area.x + 1,
-        area.y + 2,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(3),
+    let status_height = if area.height > CARD_HEIGHT + 2 { 2 } else { 0 };
+    let body = Rect::new(
+        area.x,
+        area.y,
+        area.width,
+        area.height.saturating_sub(status_height),
     );
     let status = Rect::new(
         area.x + 1,
-        area.y + area.height.saturating_sub(1),
+        area.y + body.height,
         area.width.saturating_sub(2),
         1,
     );
-    app.forks_viewport = list.height.max(1) as usize;
+    let viewport = (body.height / CARD_STEP).max(1) as usize;
+    app.forks_viewport = viewport;
+
     if app.forks.is_empty() {
         let (title, detail) = if app.forks_loading.is_some() {
             ("人家正在数 Fork 喵~...", "第一次同步要等一小会儿哦喵~")
@@ -8545,68 +8566,78 @@ fn draw_fork_list(
                 "按 r 刷新看看，或者去 GitHub 看看嘛喵~",
             )
         };
-        draw_center_message(frame, theme, list, title, detail);
+        draw_center_message(frame, theme, body, title, detail);
     } else {
-        let rows = list.height.max(1) as usize;
-        let selected = app.forks_selected.min(app.forks.len() - 1);
-        let start = selected.saturating_sub(rows.saturating_sub(1));
-        let end = (start + rows).min(app.forks.len());
-        for (offset, index) in (start..end).enumerate() {
-            let fork = &app.forks[index];
-            let y = list.y + offset as u16;
-            let rect = Rect::new(list.x, y, list.width, 1);
-            let hovered = app.hover.as_ref() == Some(&Action::SelectFork(index));
-            if index == selected {
-                fill(frame, rect, theme.color("surface0"));
-                fill(frame, Rect::new(rect.x, rect.y, 1, 1), theme.color("blue"));
-            } else if hovered {
-                fill(frame, rect, theme.color("surface1"));
+        let page = (app.forks_selected / viewport).min((app.forks.len() - 1) / viewport);
+        let start = page * viewport;
+        let hovered = app.hover.clone();
+        for (row, index) in (start..app.forks.len()).take(viewport).enumerate() {
+            let card = Rect::new(
+                body.x,
+                body.y + row as u16 * CARD_STEP,
+                body.width.saturating_sub(1),
+                CARD_HEIGHT,
+            );
+            if card.y + CARD_HEIGHT > body.y + body.height {
+                break;
             }
-            let right = format!(
-                "{} {}   {} {}",
-                icons::STAR,
-                fork.stargazers_count,
-                icons::CLOCK,
-                format::relative_time(fork.updated_at())
+            let fork = app.forks[index].clone();
+            let action = Action::SelectFork(index);
+            let is_selected = index == app.forks_selected;
+            let is_hovered = hovered.as_ref() == Some(&action);
+            let owner_action = Action::OpenProfile(fork.owner_name().to_string());
+            let owner_hovered = hovered.as_ref() == Some(&owner_action);
+            register(hits, card, action);
+            draw_repo_card(
+                frame,
+                theme,
+                card,
+                &fork,
+                is_selected,
+                is_hovered,
+                owner_hovered,
+                false,
+                app.config.language_icons,
+                hits,
             );
-            let right_width = format::text_width(&right) as u16 + 2;
-            let name_width = rect.width.saturating_sub(right_width + 3).max(1);
-            let full = fork.display_full_name();
-            let mut line = vec![Span::styled(
-                format!("{} ", icons::FORK),
-                Style::default().fg(theme.color("mauve")),
-            )];
-            if let Some((owner, name)) = full.rsplit_once('/') {
-                line.push(Span::styled(
-                    format!("{owner}/"),
-                    Style::default().fg(theme.color("overlay1")),
-                ));
-                line.push(Span::styled(
-                    name.to_string(),
-                    Style::default()
-                        .fg(theme.color("text"))
-                        .add_modifier(Modifier::BOLD),
-                ));
-            } else {
-                line.push(Span::styled(
-                    full,
-                    Style::default()
-                        .fg(theme.color("text"))
-                        .add_modifier(Modifier::BOLD),
-                ));
-            }
-            frame.render_widget(
-                Paragraph::new(Line::from(line)),
-                Rect::new(rect.x + 2, rect.y, name_width, 1),
-            );
-            frame.render_widget(
-                Paragraph::new(right)
-                    .alignment(Alignment::Right)
-                    .style(Style::default().fg(theme.color("overlay0"))),
-                Rect::new(rect.x, rect.y, rect.width.saturating_sub(1), 1),
-            );
-            register(hits, rect, Action::SelectFork(index));
         }
+        if app.forks.len() > viewport {
+            let scroll_rect = Rect::new(
+                body.x + body.width.saturating_sub(1),
+                body.y,
+                1,
+                body.height,
+            );
+            let track = Style::default().fg(theme.color("surface0"));
+            for y in 0..scroll_rect.height {
+                frame.render_widget(
+                    Paragraph::new("|").style(track),
+                    Rect::new(scroll_rect.x, scroll_rect.y + y, 1, 1),
+                );
+            }
+            let ratio = viewport as f32 / app.forks.len() as f32;
+            let thumb = ((scroll_rect.height as f32 * ratio).round() as u16).max(1);
+            let progress = if app.forks.len() > viewport {
+                start as f32 / (app.forks.len() - viewport) as f32
+            } else {
+                0.0
+            };
+            let thumb_y =
+                ((scroll_rect.height.saturating_sub(thumb)) as f32 * progress).round() as u16;
+            for y in 0..thumb {
+                if thumb_y + y >= scroll_rect.height {
+                    break;
+                }
+                frame.render_widget(
+                    Paragraph::new("|").style(Style::default().fg(theme.color("blue"))),
+                    Rect::new(scroll_rect.x, scroll_rect.y + thumb_y + y, 1, 1),
+                );
+            }
+        }
+    }
+
+    if status.height == 0 {
+        return;
     }
     let (text, color) = if app
         .forks_loading
@@ -19856,6 +19887,78 @@ fn fill(frame: &mut Frame, rect: Rect, color: Color) {
     frame.render_widget(Block::new().style(Style::default().bg(color)), rect);
 }
 
+/// 弹窗底下的页面都压暗一点，弹窗才浮得起来喵~
+fn dim_backdrop(frame: &mut Frame, theme: &Theme, area: Rect) {
+    let buffer = frame.buffer_mut();
+    buffer.set_style(
+        area,
+        Style::default()
+            .fg(theme.color("surface2"))
+            .bg(theme.color("base")),
+    );
+}
+
+/// 开启动效：弹窗从中间上下卷出来，外面的部分退回压暗的底喵~
+fn reveal_overlay(frame: &mut Frame, backdrop: &ratatui::buffer::Buffer, progress: f32) {
+    let area = frame.buffer_mut().area;
+    let Some(bbox) = overlay_bbox(frame.buffer_mut(), backdrop, area) else {
+        return;
+    };
+    let scale = progress.clamp(0.0, 1.0);
+    let visible = ((bbox.height as f32 * scale).round() as u16).clamp(1, bbox.height);
+    let top = bbox.y + (bbox.height - visible) / 2;
+    let bottom = top + visible;
+    let buffer = frame.buffer_mut();
+    for y in bbox.y..bbox.y.saturating_add(bbox.height) {
+        if y >= top && y < bottom {
+            continue;
+        }
+        for x in bbox.x..bbox.x.saturating_add(bbox.width) {
+            if let (Some(src), Some(dst)) = (backdrop.cell((x, y)), buffer.cell_mut((x, y))) {
+                *dst = src.clone();
+            }
+        }
+    }
+}
+
+/// 弹窗画完后，跟压暗前的底比一比，变过的地方就是弹窗的范围喵~
+fn overlay_bbox(
+    buffer: &ratatui::buffer::Buffer,
+    backdrop: &ratatui::buffer::Buffer,
+    area: Rect,
+) -> Option<Rect> {
+    let mut left = area.width;
+    let mut right = 0;
+    let mut top = area.height;
+    let mut bottom = 0;
+    for y in area.y..area.y.saturating_add(area.height) {
+        for x in area.x..area.x.saturating_add(area.width) {
+            let (Some(a), Some(b)) = (buffer.cell((x, y)), backdrop.cell((x, y))) else {
+                continue;
+            };
+            if a == b {
+                continue;
+            }
+            if x < left {
+                left = x;
+            }
+            if x > right {
+                right = x;
+            }
+            if y < top {
+                top = y;
+            }
+            if y > bottom {
+                bottom = y;
+            }
+        }
+    }
+    if right < left || bottom < top {
+        return None;
+    }
+    Some(Rect::new(left, top, right - left + 1, bottom - top + 1))
+}
+
 fn language_text(language: &str, icons_on: bool) -> String {
     icons::language_label(language, icons_on)
 }
@@ -20550,6 +20653,198 @@ mod tests {
             .max()
             .expect("action row");
         assert_eq!(right, 221, "buttons should reach the right edge");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fork_page_renders_repo_cards() {
+        let dir = std::env::temp_dir().join(format!("gitx-dbg-forks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        let repo = Repo {
+            name: "demo".to_string(),
+            full_name: "me/demo".to_string(),
+            default_branch: "main".to_string(),
+            forks_count: 130,
+            ..Default::default()
+        };
+        app.forks_repo = Some(repo.clone());
+        app.page = Page::Forks;
+        app.forks = (0..6)
+            .map(|i| Repo {
+                name: format!("demo-{i}"),
+                full_name: format!("user{i}/demo-{i}"),
+                description: Some(format!("第 {i} 个 Fork 的简介喵~")),
+                language: Some("Rust".to_string()),
+                stargazers_count: i as u64 * 3,
+                forks_count: i as u64,
+                fork: true,
+                ..Default::default()
+            })
+            .collect();
+        app.forks_selected = 1;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render forks");
+        let text = buffer_text(terminal.backend().buffer());
+        let compact = text.split_whitespace().collect::<String>();
+        assert!(
+            compact.contains("user0/demo-0"),
+            "Fork 卡片要显示 owner/name"
+        );
+        assert!(compact.contains("user1/demo-1"));
+        assert!(compact.contains("Fork的简介"), "卡片要有简介行");
+        assert!(compact.contains("每次抓50个"), "顶部要有分页说明");
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::SelectFork(1)),
+            "卡片要能点选"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn branch_overlay_floats_above_a_dimmed_page() {
+        let dir = std::env::temp_dir().join(format!("gitx-branch-float-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.page = Page::Repo;
+        app.page_repo = Some(Repo {
+            name: "demo".to_string(),
+            full_name: "me/demo".to_string(),
+            default_branch: "main".to_string(),
+            description: Some("底层页面的简介喵~".to_string()),
+            ..Default::default()
+        });
+        app.branches = vec![
+            crate::model::Branch {
+                name: "main".to_string(),
+                commit: crate::model::BranchCommit {
+                    sha: "abcdef1234".to_string(),
+                },
+                protected: true,
+            },
+            crate::model::Branch {
+                name: "feature/long-name".to_string(),
+                commit: crate::model::BranchCommit {
+                    sha: "1234567890".to_string(),
+                },
+                protected: false,
+            },
+        ];
+        app.branch_selected = 1;
+        app.overlay = Some(Overlay::Branches);
+        app.tick();
+        app.overlay_since = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render branches overlay");
+        let overlay = app.layout.overlay;
+        assert!(overlay.height > 10 && overlay.width > 60, "分支窗要够大");
+        assert!(
+            overlay.width < 120 && overlay.height < 30,
+            "分支窗是浮窗，不能铺满整屏"
+        );
+        let text = buffer_text(terminal.backend().buffer());
+        let compact = text.split_whitespace().collect::<String>();
+        assert!(compact.contains("换个分支喵"));
+        assert!(compact.contains("feature/long-name"));
+        assert!(compact.contains("2个分支"), "统计行还在");
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| matches!(hit.action, Action::ChooseBranch(_))),
+            "分支行可点击"
+        );
+        // 底层页面被压暗但还在，弹窗里不能残留底层文案喵~
+        let inside: String = (overlay.y..overlay.y + overlay.height)
+            .map(|y| {
+                (overlay.x..overlay.x + overlay.width)
+                    .map(|x| {
+                        terminal
+                            .backend()
+                            .buffer()
+                            .cell((x, y))
+                            .map(|cell| cell.symbol().to_string())
+                            .unwrap_or_default()
+                    })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!inside.contains("底层页面的简介"), "弹窗区域要清干净");
+        assert!(compact.contains("gxt"), "背景页面还在，只是变暗");
+        let dim_fg = app.theme.color("surface2");
+        let dimmed = (0..30u16).any(|y| {
+            (0..120u16).any(|x| {
+                terminal
+                    .backend()
+                    .buffer()
+                    .cell((x, y))
+                    .is_some_and(|cell| cell.fg == dim_fg)
+            })
+        });
+        assert!(dimmed, "背景文字要被压暗");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn overlay_animation_reveals_from_center() {
+        let dir = std::env::temp_dir().join(format!("gitx-overlay-anim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.page = Page::Repo;
+        app.page_repo = Some(Repo {
+            name: "demo".to_string(),
+            full_name: "me/demo".to_string(),
+            default_branch: "main".to_string(),
+            ..Default::default()
+        });
+        app.branches = (0..6)
+            .map(|i| crate::model::Branch {
+                name: format!("branch-{i}"),
+                commit: crate::model::BranchCommit {
+                    sha: "abcdef1234".to_string(),
+                },
+                protected: false,
+            })
+            .collect();
+        app.overlay = Some(Overlay::Branches);
+        app.tick();
+        app.overlay_since = std::time::Instant::now();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render starting frame");
+        let early = buffer_text(terminal.backend().buffer())
+            .split_whitespace()
+            .collect::<String>();
+        app.overlay_since = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        terminal.clear().expect("clear");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render finished frame");
+        let done = buffer_text(terminal.backend().buffer())
+            .split_whitespace()
+            .collect::<String>();
+        assert!(
+            done.contains("换个分支喵") && !early.contains("换个分支喵"),
+            "标题行要等卷开了才出现"
+        );
+        assert!(done.contains("j/k挑选"), "展开后底部提示要出来");
+        assert!(!early.contains("j/k挑选"), "刚打开时还卷着，底部提示看不到");
         let _ = std::fs::remove_dir_all(dir);
     }
 

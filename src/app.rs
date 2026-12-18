@@ -20,6 +20,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 pub const LANGUAGE_OVERLAY_ANIM_MS: f32 = 180.0;
+/// 所有悬浮窗共用的开启动效时长喵~
+pub const OVERLAY_ANIM_MS: f32 = 170.0;
 /// Fork 列表一次要 50 个，滚到底再要下一页喵~
 pub const FORKS_PER_PAGE: usize = 50;
 
@@ -1597,6 +1599,9 @@ pub struct App {
     pub page: Page,
     pub return_page: Page,
     pub overlay: Option<Overlay>,
+    /// 弹窗从中间“卷”出来的开启动效，每个弹窗都会重置喵~
+    pub overlay_since: Instant,
+    overlay_anim_key: Option<Overlay>,
     pub language_overlay_since: Instant,
     pub language_overlay_closing: Option<(Overlay, Instant)>,
     pub palette_input: TextInput,
@@ -1985,6 +1990,8 @@ impl App {
             page: start_page,
             return_page: start_page,
             overlay: None,
+            overlay_since: Instant::now(),
+            overlay_anim_key: None,
             language_overlay_since: Instant::now(),
             language_overlay_closing: None,
             palette_input: TextInput::new(""),
@@ -6190,6 +6197,7 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        self.sync_overlay_animation();
         if self.page == Page::ReleaseDetail
             && self
                 .selected_release_asset()
@@ -6218,6 +6226,9 @@ impl App {
         if !self.download_jobs.is_empty() || self.busy_text().is_some() {
             return true;
         }
+        if self.overlay.is_some() && self.overlay_progress() < 1.0 {
+            return true;
+        }
         if self.page == Page::ReleaseDetail
             && self
                 .selected_release_asset()
@@ -6234,6 +6245,30 @@ impl App {
         }
         self.language_overlay_closing
             .is_some_and(|(_, at)| at.elapsed().as_millis() as f32 <= LANGUAGE_OVERLAY_ANIM_MS)
+    }
+
+    /// 弹窗换了就重新计时，让开启动效从头播喵~
+    fn sync_overlay_animation(&mut self) {
+        if self.overlay_anim_key != self.overlay {
+            self.overlay_anim_key = self.overlay;
+            self.overlay_since = Instant::now();
+        }
+    }
+
+    /// 通用弹窗开启动效进度：0 是刚开，1 是完全展开喵~
+    pub fn overlay_progress(&self) -> f32 {
+        if matches!(
+            self.overlay,
+            Some(Overlay::Languages | Overlay::RepoLanguages)
+        ) {
+            return 1.0;
+        }
+        (self.overlay_since.elapsed().as_millis() as f32 / OVERLAY_ANIM_MS).clamp(0.0, 1.0)
+    }
+
+    /// 这一帧要不要播开启动效（第一帧先完整画，之后才卷喵~）
+    pub fn overlay_animating(&self) -> bool {
+        self.overlay_anim_key == self.overlay && self.overlay_progress() < 1.0
     }
 
     pub fn busy_text(&self) -> Option<&'static str> {
