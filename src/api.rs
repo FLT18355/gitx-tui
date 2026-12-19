@@ -988,17 +988,20 @@ impl ApiClient {
         )
     }
 
+    /// 提交列表按页取，每页条数由 commit_limit 决定（默认 50）喵~
     pub fn commits(
         &self,
         full_name: &str,
         branch: &str,
         limit: usize,
+        page: u32,
         private: bool,
     ) -> Result<Vec<Commit>, String> {
         let url = format!(
-            "{API}/repos/{full_name}/commits?sha={}&per_page={}",
+            "{API}/repos/{full_name}/commits?sha={}&per_page={}&page={}",
             percent_encode(branch),
-            limit.clamp(1, 100)
+            limit.clamp(1, 100),
+            page.max(1)
         );
         if private {
             self.get_json(&url, true)

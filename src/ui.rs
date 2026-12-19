@@ -7212,13 +7212,17 @@ fn draw_commit_list(
         draw_center_message(frame, theme, body, title, detail);
         return;
     }
-    let rows = (body.height / 2).max(1) as usize;
+    // 底部留一行当续页小抄喵~
+    let status_height = if body.height >= 6 { 1 } else { 0 };
+    let rows = (body.height.saturating_sub(status_height) / 2).max(1) as usize;
+    app.commits_viewport = rows;
     let selected = app.commit_selected.min(indices.len() - 1);
+    let list_bottom = body.y + body.height.saturating_sub(status_height);
     let start = selected.saturating_sub(rows - 1);
     let end = (start + rows).min(indices.len());
     for (offset, position) in (start..end).enumerate() {
         let y = body.y + offset as u16 * 2;
-        if y + 1 >= body.y + body.height {
+        if y + 1 >= list_bottom {
             break;
         }
         let index = indices[position];
@@ -7266,6 +7270,40 @@ fn draw_commit_list(
             Rect::new(body.x + 1, y + 1, body.width.saturating_sub(1), 1),
         );
         register(hits, rect, Action::SelectCommit(position));
+    }
+    if status_height > 0 {
+        let page_size = app.config.commit_limit.clamp(10, 100);
+        let status = Rect::new(
+            body.x,
+            body.y + body.height - status_height,
+            body.width,
+            1,
+        );
+        let (text, color) = if app
+            .commits_loading
+            .as_ref()
+            .is_some_and(|(_, _, page)| *page > 1)
+        {
+            (
+                format!("{} 正在接下面 {page_size} 个提交喵~...", app.spinner()),
+                theme.color("blue"),
+            )
+        } else if !app.commits_has_more {
+            (
+                "到底啦，没有更多提交了喵~".to_string(),
+                theme.color("overlay0"),
+            )
+        } else {
+            (
+                format!("滚到底会自动再接 {page_size} 个提交喵~"),
+                theme.color("overlay0"),
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(&text, status.width as usize))
+                .style(Style::default().fg(color)),
+            status,
+        );
     }
 }
 

@@ -671,7 +671,7 @@ pub fn remote_commits(repo: &str, limit: usize) -> Result<(), String> {
     let client = ApiClient::new(config.proxy.clone());
     let detail = client.repository(repo, false)?;
     let branch = detail.default_branch.clone();
-    let mut commits = client.commits(repo, &branch, limit, detail.private)?;
+    let mut commits = client.commits(repo, &branch, limit, 1, detail.private)?;
     crate::model::sort_commits_by_date(&mut commits);
     let p = Paint::auto();
     println!();

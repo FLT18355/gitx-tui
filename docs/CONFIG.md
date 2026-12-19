@@ -38,7 +38,7 @@ default_page = "home"
 | `repos_ttl_secs` | 仓库和收藏列表缓存时间 |
 | `detail_ttl_secs` | 仓库详情、文件树、README、发行版、Actions、议题和通知缓存时间 |
 | `search_ttl_secs` | 搜索结果和热门列表缓存时间 |
-| `commit_limit` | 提交页一次读取的提交条数，10–100，默认 50 |
+| `commit_limit` | 提交页每页读取的提交条数（滑到底部会自动按这个条数加载下一页），10–100，默认 50 |
 | `search_history` | 最近搜索，最多 8 条 |
 | `search_forks` | 仓库搜索要不要把 Fork 也算进去，默认关闭，可在设置页「界面」里切换 |
 | `show_file_tree` | 是否加载仓库文件树 |

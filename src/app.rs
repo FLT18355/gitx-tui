@@ -1195,6 +1195,7 @@ enum Msg {
     Commits {
         name: String,
         branch: String,
+        page: u32,
         result: Result<Vec<Commit>, String>,
     },
     Branches {
@@ -1722,7 +1723,10 @@ pub struct App {
     pub branch_return: Page,
 
     pub commits: Vec<Commit>,
-    pub commits_loading: Option<(String, String)>,
+    pub commits_loading: Option<(String, String, u32)>,
+    pub commits_page: u32,
+    pub commits_has_more: bool,
+    pub commits_viewport: usize,
     pub commits_fetched_at: Option<i64>,
     pub commit_repo: Option<Repo>,
     pub commit_branch: String,
@@ -2110,6 +2114,9 @@ impl App {
             branch_return: Page::Repo,
             commits: Vec::new(),
             commits_loading: None,
+            commits_page: 0,
+            commits_has_more: true,
+            commits_viewport: 10,
             commits_fetched_at: None,
             commit_repo: None,
             commit_branch: String::new(),
@@ -2550,9 +2557,16 @@ impl App {
             Msg::Commits {
                 name,
                 branch,
+                page,
                 result,
             } => {
-                if self.commits_loading.as_ref() == Some(&(name.clone(), branch.clone())) {
+                if self
+                    .commits_loading
+                    .as_ref()
+                    .is_some_and(|(loading_name, loading_branch, loading_page)| {
+                        loading_name == &name && loading_branch == &branch && *loading_page == page
+                    })
+                {
                     self.commits_loading = None;
                 }
                 let current = self.commit_repo.as_ref().map(Repo::display_full_name);
@@ -2560,13 +2574,29 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(mut commits) => {
-                        sort_commits_by_date(&mut commits);
+                    Ok(mut items) => {
+                        sort_commits_by_date(&mut items);
+                        let count = items.len();
+                        if page <= 1 {
+                            self.commits = items;
+                        } else {
+                            // 下一页接在后面，重复的提交只留一份喵~
+                            let known: std::collections::HashSet<String> =
+                                self.commits.iter().map(|commit| commit.sha.clone()).collect();
+                            self.commits.extend(
+                                items
+                                    .into_iter()
+                                    .filter(|commit| !known.contains(&commit.sha)),
+                            );
+                            sort_commits_by_date(&mut self.commits);
+                        }
+                        let page_size = self.config.commit_limit.clamp(10, 100);
+                        self.commits_page = self.commits_page.max(page);
+                        self.commits_has_more = count >= page_size;
+                        self.commits_fetched_at = Some(now_epoch());
                         let _ = self
                             .cache
-                            .save(&commits_cache_key(&name, &branch), &commits);
-                        self.commits = commits;
-                        self.commits_fetched_at = Some(now_epoch());
+                            .save(&commits_cache_key(&name, &branch), &self.commits);
                         self.clamp_commit_selection();
                         self.commit_scroll = 0;
                         self.commit_scroll_max = 0;
@@ -2574,13 +2604,21 @@ impl App {
                         self.fetch_commit_statuses();
                         if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
                             self.schedule_commit_detail(false);
-                            self.set_status(
-                                StatusKind::Ok,
-                                &format!("{} 个提交已经摆好啦喵~", self.commits.len()),
-                            );
+                            if page <= 1 {
+                                self.set_status(
+                                    StatusKind::Ok,
+                                    &format!("{} 个提交已经摆好啦喵~", self.commits.len()),
+                                );
+                            } else {
+                                self.set_status(
+                                    StatusKind::Ok,
+                                    &format!("又接上啦，现在一共 {} 个提交喵~", self.commits.len()),
+                                );
+                            }
                         }
                     }
                     Err(error) => {
+                        self.commits_has_more = false;
                         if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
                             self.set_status(StatusKind::Error, &error);
                         }
@@ -4339,6 +4377,8 @@ impl App {
             self.tree_dir.clear();
             self.readme = None;
             self.commits.clear();
+            self.commits_page = 0;
+            self.commits_has_more = true;
             self.branches.clear();
             self.branches_fetched_at = None;
             self.tree_fetched_at = None;
@@ -7927,6 +7967,8 @@ impl App {
         self.readme_fetched_at = None;
         self.readme_loading = None;
         self.commits.clear();
+        self.commits_page = 0;
+        self.commits_has_more = true;
         self.commits_fetched_at = None;
         self.commits_loading = None;
         self.commit_selected = 0;
@@ -7968,6 +8010,8 @@ impl App {
             || self.commit_branch != branch
         {
             self.commits.clear();
+            self.commits_page = 0;
+            self.commits_has_more = true;
             self.commits_fetched_at = None;
             self.commit_selected = 0;
             self.commit_scroll = 0;
@@ -7986,6 +8030,7 @@ impl App {
                 self.commits = cached.data;
                 sort_commits_by_date(&mut self.commits);
                 self.commits_fetched_at = Some(cached.fetched_at);
+                self.sync_commit_paging_from_list();
             }
         }
         self.return_page = return_page_when_opening(self.page, self.return_page);
@@ -7996,33 +8041,68 @@ impl App {
     }
 
     fn fetch_commits(&mut self, force: bool) {
+        self.request_commits_page(1, force, false);
+    }
+
+    pub fn refresh_commits(&mut self) {
+        self.request_commits_page(1, true, true);
+    }
+
+    fn load_more_commits(&mut self) {
+        if self.commits_loading.is_some() || !self.commits_has_more || self.commits.is_empty() {
+            return;
+        }
+        self.request_commits_page(self.commits_page + 1, true, false);
+    }
+
+    /// 从缓存里的条数推算现在到了第几页、还有没有下一页喵~
+    fn sync_commit_paging_from_list(&mut self) {
+        let page_size = self.config.commit_limit.clamp(10, 100);
+        let len = self.commits.len();
+        if len == 0 {
+            self.commits_page = 0;
+            self.commits_has_more = true;
+        } else {
+            self.commits_page = (len / page_size).max(1) as u32;
+            self.commits_has_more = len.is_multiple_of(page_size);
+        }
+    }
+
+    fn request_commits_page(&mut self, page: u32, force: bool, reset: bool) {
         let Some(repo) = self.commit_repo.clone() else {
             return;
         };
         let name = repo.display_full_name();
         let branch = self.commit_branch.clone();
-        let key = (name.clone(), branch.clone());
-        if self.commits_loading.as_ref() == Some(&key) {
+        if self.commits_loading.is_some() {
             return;
         }
-        let fresh = self
-            .commits_fetched_at
-            .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
-            .unwrap_or(false);
-        if !force && fresh {
-            self.fetch_commit_statuses();
-            return;
+        if page == 1 && !force && !self.commits.is_empty() {
+            let fresh = self
+                .commits_fetched_at
+                .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
+                .unwrap_or(false);
+            if fresh {
+                self.fetch_commit_statuses();
+                return;
+            }
         }
-        self.commits_loading = Some(key);
+        if reset {
+            self.commits_page = 0;
+            self.commits_has_more = true;
+            self.commits_fetched_at = None;
+        }
+        self.commits_loading = Some((name.clone(), branch.clone(), page));
         let tx = self.tx.clone();
         let client = self.client.clone();
         let limit = self.config.commit_limit.clamp(10, 100);
         let private = repo.private;
         std::thread::spawn(move || {
-            let result = client.commits(&name, &branch, limit, private);
+            let result = client.commits(&name, &branch, limit, page, private);
             let _ = tx.send(Msg::Commits {
                 name,
                 branch,
+                page,
                 result,
             });
         });
@@ -8049,11 +8129,25 @@ impl App {
         let tx = self.tx.clone();
         let client = self.client.clone();
         std::thread::spawn(move || {
-            let result = client.commit_statuses(&name, &shas);
+            // 每次最多问 100 个，多了就一批一批来喵~
+            let mut merged = HashMap::new();
+            for chunk in shas.chunks(100) {
+                match client.commit_statuses(&name, chunk) {
+                    Ok(statuses) => merged.extend(statuses),
+                    Err(error) => {
+                        let _ = tx.send(Msg::CommitStatuses {
+                            name,
+                            branch,
+                            result: Err(error),
+                        });
+                        return;
+                    }
+                }
+            }
             let _ = tx.send(Msg::CommitStatuses {
                 name,
                 branch,
-                result,
+                result: Ok(merged),
             });
         });
     }
@@ -8111,6 +8205,29 @@ impl App {
         self.commit_scroll = 0;
         self.commit_scroll_max = 0;
         self.schedule_commit_detail(false);
+        self.maybe_load_more_commits();
+    }
+
+    /// 光标是不是已经滑到列表尾巴附近啦喵~
+    fn commit_reached_bottom(&self) -> bool {
+        if self.commits.is_empty() || !self.commits_has_more {
+            return false;
+        }
+        let len = self.commit_indices().len();
+        if len == 0 {
+            return false;
+        }
+        let viewport = self.commits_viewport.max(1);
+        let threshold = len.saturating_sub(viewport / 2 + 1);
+        self.commit_selected >= threshold
+    }
+
+    /// 快滑到列表底部时，悄悄把下面 50 个接上来喵~
+    fn maybe_load_more_commits(&mut self) {
+        if self.commits_loading.is_some() || !self.commit_reached_bottom() {
+            return;
+        }
+        self.load_more_commits();
     }
 
     pub fn select_commit(&mut self, index: usize) {
@@ -8122,6 +8239,7 @@ impl App {
         self.commit_scroll = 0;
         self.commit_scroll_max = 0;
         self.schedule_commit_detail(false);
+        self.maybe_load_more_commits();
     }
 
     pub fn scroll_commit_message(&mut self, delta: i32) {
@@ -8259,7 +8377,11 @@ impl App {
                 self.schedule_action_jobs(true);
             }
             Page::Issues => self.fetch_issues(true),
-            Page::Commits | Page::CommitDetail | Page::CommitFile => {
+            Page::Commits => {
+                self.refresh_commits();
+                self.schedule_commit_detail(true);
+            }
+            Page::CommitDetail | Page::CommitFile => {
                 self.fetch_commits(true);
                 self.schedule_commit_detail(true);
             }
@@ -8472,6 +8594,8 @@ impl App {
         self.tree_loading = None;
         self.readme_loading = None;
         self.commits.clear();
+        self.commits_page = 0;
+        self.commits_has_more = true;
         self.commits_fetched_at = None;
         self.commits_loading = None;
         self.commit_repo = None;
@@ -15389,6 +15513,73 @@ mod tests {
         assert_eq!(parsed["env"], "prod");
         assert!(parse_workflow_inputs("[1,2]").is_err());
         assert!(parse_workflow_inputs("env=prod").is_err());
+    }
+
+    #[test]
+    fn commit_paging_syncs_and_loads_at_bottom() {
+        let dir = std::env::temp_dir().join(format!("gitx-commit-paging-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.config.commit_limit = 50;
+
+        // 缓存里 0 / 50 / 120 / 150 条时推算的页码和是否还有下一页喵~
+        app.commits.clear();
+        app.sync_commit_paging_from_list();
+        assert_eq!((app.commits_page, app.commits_has_more), (0, true));
+
+        let commit = |i: usize| crate::model::Commit {
+            sha: format!("{i:040x}"),
+            commit: crate::model::CommitInfo {
+                message: format!("第 {i} 个提交喵~"),
+                author: crate::model::CommitAuthor {
+                    date: "2026-01-01T00:00:00Z".to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        app.commits = (0..50).map(commit).collect();
+        app.sync_commit_paging_from_list();
+        assert_eq!((app.commits_page, app.commits_has_more), (1, true));
+
+        app.commits = (0..120).map(commit).collect();
+        app.sync_commit_paging_from_list();
+        assert_eq!((app.commits_page, app.commits_has_more), (2, false));
+
+        app.commits = (0..150).map(commit).collect();
+        app.sync_commit_paging_from_list();
+        assert_eq!((app.commits_page, app.commits_has_more), (3, true));
+
+        // 50 条、一屏 10 行时，滑到第 44 个（尾巴前 6 个）才算到底喵~
+        app.commits = (0..50).map(commit).collect();
+        app.commits_page = 1;
+        app.commits_has_more = true;
+        app.commits_viewport = 10;
+        app.commit_selected = 43;
+        assert!(!app.commit_reached_bottom());
+        app.commit_selected = 44;
+        assert!(app.commit_reached_bottom());
+        app.commit_selected = 49;
+        assert!(app.commit_reached_bottom());
+
+        // 没有下一页了就不再去接喵~
+        app.commits_has_more = false;
+        assert!(!app.commit_reached_bottom());
+        app.commits_has_more = true;
+
+        // 正在加载时不会重复去触发喵~
+        app.commits_loading = Some(("me/demo".to_string(), "main".to_string(), 2));
+        app.maybe_load_more_commits();
+        assert_eq!(
+            app.commits_loading.as_ref().map(|(_, _, page)| *page),
+            Some(2)
+        );
+        app.commits_loading = None;
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
