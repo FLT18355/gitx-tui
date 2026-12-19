@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 
 const API: &str = "https://api.github.com";
 const USER_AGENT: &str = concat!("gxt/", env!("CARGO_PKG_VERSION"));
+/// 社交页一次抓 50 个人，GitHub 的限流会温柔一点喵~
+pub const SOCIAL_PAGE_SIZE: usize = 50;
+/// 社交页的详细资料一次只问 5 个，防止 GraphQL 一口气太重喵~
+pub const SOCIAL_DETAIL_CHUNK: usize = 5;
 
 #[derive(Clone)]
 pub struct ApiClient {
@@ -618,28 +622,35 @@ impl ApiClient {
         })
     }
 
+    /// 粉丝 / 关注列表一次只要 50 个，GitHub 的限流会温柔一点喵~
     pub fn followers(&self, login: &str) -> Result<Vec<User>, String> {
         let url = format!(
-            "{API}/users/{}/followers?per_page=100",
+            "{API}/users/{}/followers?per_page={SOCIAL_PAGE_SIZE}",
             percent_encode(login)
         );
-        self.get_public_pages(&url)
+        self.get_public_pages_of(&url, SOCIAL_PAGE_SIZE)
     }
 
     pub fn following(&self, login: &str) -> Result<Vec<User>, String> {
         let url = format!(
-            "{API}/users/{}/following?per_page=100",
+            "{API}/users/{}/following?per_page={SOCIAL_PAGE_SIZE}",
             percent_encode(login)
         );
-        self.get_public_pages(&url)
+        self.get_public_pages_of(&url, SOCIAL_PAGE_SIZE)
     }
 
-    pub fn user_summaries(&self, logins: &[String]) -> Result<Vec<User>, String> {
+    /// 每个 GraphQL 请求里塞几个用户；社交列表一次问 5 个，别把 GitHub 问炸喵~
+    pub fn user_summaries(
+        &self,
+        logins: &[String],
+        per_query: usize,
+    ) -> Result<Vec<User>, String> {
         if logins.is_empty() || self.token.is_none() {
             return Ok(Vec::new());
         }
+        let per_query = per_query.max(1);
         let mut users = Vec::new();
-        for chunk in logins.chunks(100) {
+        for chunk in logins.chunks(per_query) {
             let mut query = String::from("query {\n");
             for (index, login) in chunk.iter().enumerate() {
                 let login = serde_json::to_string(login)
@@ -930,13 +941,18 @@ impl ApiClient {
         self.search_raw(query, sort)
     }
 
-    /// 搜索结果把 Fork 也一起算上，宝藏仓库不浪费喵~
+    /// 设置里打开「搜索包含 Fork」才补 fork:true，默认只找本体喵~
     pub fn search_with_forks(
         &self,
         query: &str,
         sort: SearchSort,
+        include_forks: bool,
     ) -> Result<SearchOutcome, String> {
-        self.search_raw(&include_forks_query(query), sort)
+        if include_forks {
+            self.search_raw(&include_forks_query(query), sort)
+        } else {
+            self.search_raw(query, sort)
+        }
     }
 
     fn search_raw(&self, query: &str, sort: SearchSort) -> Result<SearchOutcome, String> {
@@ -1159,6 +1175,16 @@ impl ApiClient {
     }
 
     fn get_public_pages<T: DeserializeOwned>(&self, base: &str) -> Result<Vec<T>, String> {
+        self.get_public_pages_of(base, 100)
+    }
+
+    /// `per_page` 要和请求里的 per_page 对上，用不满一页就说明到尾巴啦喵~
+    fn get_public_pages_of<T: DeserializeOwned>(
+        &self,
+        base: &str,
+        per_page: usize,
+    ) -> Result<Vec<T>, String> {
+        let per_page = per_page.max(1);
         let mut all = Vec::new();
         for page in 1..=1000 {
             let separator = if base.contains('?') { '&' } else { '?' };
@@ -1166,7 +1192,7 @@ impl ApiClient {
             let chunk: Vec<T> = self.get_public_with_fallback(&url)?;
             let count = chunk.len();
             all.extend(chunk);
-            if count < 100 {
+            if count < per_page {
                 break;
             }
         }

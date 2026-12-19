@@ -1,4 +1,4 @@
-use crate::api::ApiClient;
+use crate::api::{ApiClient, SOCIAL_DETAIL_CHUNK};
 use crate::cache::{Cache, CacheStats, STALE_CACHE_SECS, now_epoch, search_key};
 use crate::config::{Config, DownloadRecord, Paths};
 use crate::format::{self, base64};
@@ -50,6 +50,8 @@ pub enum Page {
     Files,
     Network,
     Forks,
+    /// 仓库总统计：全屏看一个仓库的语言占比和一堆小数字喵~
+    RepoStats,
     LocalClones,
     Downloads,
 }
@@ -80,6 +82,7 @@ impl Page {
             | Self::Files
             | Self::Network
             | Self::Forks
+            | Self::RepoStats
             | Self::Settings
             | Self::Insights => None,
         }
@@ -125,6 +128,7 @@ impl Page {
             Self::Files => "文件预览喵~",
             Self::Network => "社交网络喵~",
             Self::Forks => "Fork 喵~",
+            Self::RepoStats => "仓库总统计喵~",
             Self::LocalClones => "本地克隆喵~",
             Self::Downloads => "下载历史喵~",
         }
@@ -144,6 +148,7 @@ impl Page {
                 | Self::Compare
                 | Self::Files
                 | Self::Forks
+                | Self::RepoStats
         )
     }
 
@@ -214,7 +219,6 @@ impl Page {
 pub enum Overlay {
     Help,
     Languages,
-    RepoLanguages,
     EditRepo,
     CloneRepo,
     LocalClone,
@@ -378,7 +382,7 @@ pub const SETTINGS_CATEGORIES: [(&str, &str); 6] = [
 pub fn settings_category_len(category: usize) -> usize {
     match category {
         0 => 3,
-        1 => 4,
+        1 => 5,
         2 => 5,
         3 => 1,
         4 => 2,
@@ -508,7 +512,8 @@ pub enum Action {
     ClearCacheGroup(usize),
     SelectCacheRow(usize),
     OpenCacheDir,
-    OpenRepoLanguages,
+    OpenRepoStats,
+    ToggleSearchForks,
     OpenTopics,
     OpenTags,
     OpenTagPage,
@@ -2392,7 +2397,7 @@ impl App {
                         self.search_total = Some(outcome.total);
                         self.search_selected = 0;
                         self.list_offset = 0;
-                        let key = search_key(&query, sort.key());
+                        let key = repo_search_key(&query, sort, self.config.search_forks);
                         let response = SearchResponse {
                             total_count: outcome.total,
                             incomplete_results: false,
@@ -3321,7 +3326,7 @@ impl App {
                         self.refresh_cache_stats();
                     }
                     Err(error) => {
-                        if self.overlay == Some(Overlay::RepoLanguages) {
+                        if self.page == Page::RepoStats {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -3903,12 +3908,24 @@ impl App {
                             .iter()
                             .map(|user| user.login.clone())
                             .collect();
-                        if !logins.is_empty() {
+                        if !logins.is_empty() && self.client.token_present() {
                             let tx = self.tx.clone();
                             let client = self.client.clone();
+                            // 每 5 个一批慢慢补资料，一批到手就先画上去喵~
                             std::thread::spawn(move || {
-                                let result = client.user_summaries(&logins);
-                                let _ = tx.send(Msg::NetworkUserDetails { login, tab, result });
+                                for chunk in logins.chunks(SOCIAL_DETAIL_CHUNK) {
+                                    let result =
+                                        client.user_summaries(chunk, SOCIAL_DETAIL_CHUNK);
+                                    let failed = result.is_err();
+                                    let _ = tx.send(Msg::NetworkUserDetails {
+                                        login: login.clone(),
+                                        tab,
+                                        result,
+                                    });
+                                    if failed {
+                                        break;
+                                    }
+                                }
                             });
                         }
                         if self.page == Page::Network {
@@ -4388,6 +4405,7 @@ impl App {
             Page::Branches => self.branch_repo.clone(),
             Page::Compare => self.compare_repo.clone(),
             Page::Forks => self.forks_repo.clone(),
+            Page::RepoStats => self.page_repo.clone().or_else(|| self.detail.clone()),
             Page::Files => self.file_repo.clone(),
             Page::Gists | Page::Network | Page::LocalClones | Page::Downloads => None,
             Page::Notifications | Page::Settings | Page::Home | Page::Insights => None,
@@ -5381,15 +5399,16 @@ impl App {
         self.overlay = Some(Overlay::Topics);
     }
 
-    pub fn open_repo_languages(&mut self) {
+    /// 全屏的仓库总统计页：语言占比 + 一堆小数字，旧的语言弹窗就退休啦喵~
+    pub fn open_repo_stats(&mut self) {
         let Some(repo) = self.context_repo() else {
             self.set_status(StatusKind::Info, "先挑一个仓库嘛喵~");
             return;
         };
         let name = repo.display_full_name();
-        self.overlay = Some(Overlay::RepoLanguages);
-        self.language_overlay_since = Instant::now();
-        self.language_overlay_closing = None;
+        self.page_repo = Some(repo.clone());
+        self.return_page = return_page_when_opening(self.page, self.return_page);
+        self.page = Page::RepoStats;
         self.repo_language_offset = 0;
         match self
             .cache
@@ -6261,7 +6280,7 @@ impl App {
             return true;
         }
         if self.overlay.is_some_and(|overlay| {
-            matches!(overlay, Overlay::Languages | Overlay::RepoLanguages)
+            matches!(overlay, Overlay::Languages)
                 && self.language_overlay_since.elapsed().as_millis() as f32
                     <= LANGUAGE_OVERLAY_ANIM_MS
         }) {
@@ -6283,7 +6302,7 @@ impl App {
     pub fn overlay_progress(&self) -> f32 {
         if matches!(
             self.overlay,
-            Some(Overlay::Languages | Overlay::RepoLanguages)
+            Some(Overlay::Languages)
         ) {
             return 1.0;
         }
@@ -6929,7 +6948,7 @@ impl App {
     }
 
     fn close_language_overlay(&mut self) {
-        if let Some(overlay @ (Overlay::Languages | Overlay::RepoLanguages)) = self.overlay {
+        if let Some(overlay @ Overlay::Languages) = self.overlay {
             self.language_overlay_closing = Some((overlay, Instant::now()));
         }
         self.overlay = None;
@@ -8220,6 +8239,7 @@ impl App {
             Page::Tags => self.fetch_tags(true),
             Page::Branches => self.fetch_branches(true),
             Page::Forks => self.refresh_forks(),
+            Page::RepoStats => self.fetch_repo_languages(true),
             Page::IssueDetail => self.refresh_issue_detail(),
             Page::Gists => self.fetch_gists(true),
             Page::Compare => self.fetch_compare(),
@@ -8807,6 +8827,11 @@ impl App {
                 action: Action::OpenForks,
             },
             PaletteItem {
+                label: "仓库总统计".to_string(),
+                hint: "L · 语言占比 + 星标 / Fork / 体积小卡片".to_string(),
+                action: Action::OpenRepoStats,
+            },
+            PaletteItem {
                 label: "复制 SSH 克隆地址".to_string(),
                 hint: "u · git@github.com 地址".to_string(),
                 action: Action::CopySsh,
@@ -9016,7 +9041,7 @@ impl App {
 
     fn perform_repo_search(&mut self, query: &str, force: bool) {
         self.search_loading = true;
-        let key = search_key(query, self.search_sort.key());
+        let key = repo_search_key(query, self.search_sort, self.config.search_forks);
         if let Some(cached) = self.cache.load::<SearchResponse>(&key) {
             let fresh = cached.is_fresh(self.config.search_ttl_secs);
             self.search_results = cached.data.items;
@@ -9036,12 +9061,13 @@ impl App {
         let tx = self.tx.clone();
         let client = self.client.clone();
         let sort = self.search_sort;
+        let include_forks = self.config.search_forks;
         let sent_query = query.to_string();
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Search {
                 query: sent_query.clone(),
                 sort,
-                result: client.search_with_forks(&sent_query, sort),
+                result: client.search_with_forks(&sent_query, sort, include_forks),
             });
         });
         self.schedule_selected_detail();
@@ -9094,7 +9120,7 @@ impl App {
         let tx = self.tx.clone();
         let client = self.client.clone();
         std::thread::spawn(move || {
-            let result = client.user_summaries(&logins);
+            let result = client.user_summaries(&logins, 100);
             let _ = tx.send(Msg::SearchUserDetails { result });
         });
     }
@@ -10657,7 +10683,7 @@ impl App {
             }
             return;
         }
-        if self.overlay == Some(Overlay::RepoLanguages) {
+        if self.page == Page::RepoStats {
             let viewport = self.repo_language_viewport.max(1);
             let max = self.repo_languages.len().saturating_sub(viewport);
             let next = self.repo_language_offset as i32 + delta;
@@ -12151,8 +12177,6 @@ impl App {
                 self.submit_release();
             } else if self.overlay == Some(Overlay::LocalClone) {
                 self.confirm_local_clone();
-            } else if self.overlay == Some(Overlay::RepoLanguages) {
-                return;
             } else if self.page == Page::IssueDetail && self.issue_comment_focus {
                 self.submit_issue_comment();
             } else {
@@ -12228,33 +12252,6 @@ impl App {
         }
         if self.overlay == Some(Overlay::NewIssue) {
             self.handle_new_issue_key(key);
-            return;
-        }
-        if self.overlay == Some(Overlay::RepoLanguages) {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
-                    self.close_language_overlay()
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    self.repo_language_offset = self.repo_language_offset.saturating_sub(1);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    let max = self
-                        .repo_languages
-                        .len()
-                        .saturating_sub(self.repo_language_viewport.max(1));
-                    self.repo_language_offset = (self.repo_language_offset + 1).min(max);
-                }
-                KeyCode::Char('g') | KeyCode::Home => self.repo_language_offset = 0,
-                KeyCode::Char('G') | KeyCode::End => {
-                    self.repo_language_offset = self
-                        .repo_languages
-                        .len()
-                        .saturating_sub(self.repo_language_viewport.max(1));
-                }
-                KeyCode::Char('r') => self.fetch_repo_languages(true),
-                _ => {}
-            }
             return;
         }
         if self.overlay == Some(Overlay::EditRepo) {
@@ -13088,6 +13085,36 @@ impl App {
                 _ => {}
             }
         }
+        if self.page == Page::RepoStats {
+            match key.code {
+                KeyCode::Esc => self.go_back(),
+                KeyCode::Char('q') => self.quit(),
+                KeyCode::Char('r') => self.fetch_repo_languages(true),
+                KeyCode::Char('j') | KeyCode::Down => {
+                    let viewport = self.repo_language_viewport.max(1);
+                    let max = self.repo_languages.len().saturating_sub(viewport);
+                    self.repo_language_offset = (self.repo_language_offset + 1).min(max);
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    self.repo_language_offset = self.repo_language_offset.saturating_sub(1);
+                }
+                KeyCode::Char('g') | KeyCode::Home => self.repo_language_offset = 0,
+                KeyCode::Char('G') | KeyCode::End => {
+                    let viewport = self.repo_language_viewport.max(1);
+                    self.repo_language_offset = self
+                        .repo_languages
+                        .len()
+                        .saturating_sub(viewport);
+                }
+                KeyCode::Char('o') => {
+                    if let Some(repo) = self.page_repo.clone() {
+                        self.open_url(&repo.html_url);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.page == Page::Forks {
             match key.code {
                 KeyCode::Esc => self.go_back(),
@@ -13344,6 +13371,7 @@ impl App {
                 | Page::Compare
                 | Page::Files
                 | Page::Forks
+                | Page::RepoStats
                 | Page::Branches
                 | Page::Network => self.go_back(),
                 Page::Search => {
@@ -13374,7 +13402,7 @@ impl App {
             KeyCode::Char('m') if self.page.is_repo_page() => self.open_compare(),
             KeyCode::Char('C') if self.page.is_repo_page() => self.open_commits(),
             KeyCode::Char('a') => self.open_actions(),
-            KeyCode::Char('L') if self.page.is_repo_page() => self.open_repo_languages(),
+            KeyCode::Char('L') if self.page.is_repo_page() => self.open_repo_stats(),
             KeyCode::Char('i') => self.open_issues(IssueKind::All),
             KeyCode::Char('Y') if self.page == Page::Repo => self.open_fork_repo(),
             KeyCode::Char('D') if self.page == Page::Repo => self.open_delete_repo(),
@@ -13748,6 +13776,7 @@ impl App {
             (1, 1) => self.toggle_readme(),
             (1, 2) => self.toggle_language_icons(),
             (1, 3) => self.adjust_commit_limit(direction),
+            (1, 4) => self.toggle_search_forks(),
             (2, 0) => self.adjust_ttl(TtlKind::Repositories, direction),
             (2, 1) => self.adjust_ttl(TtlKind::Detail, direction),
             (2, 2) => self.adjust_ttl(TtlKind::Search, direction),
@@ -13768,6 +13797,7 @@ impl App {
             (1, 1) => self.toggle_readme(),
             (1, 2) => self.toggle_language_icons(),
             (1, 3) => self.adjust_commit_limit(1),
+            (1, 4) => self.toggle_search_forks(),
             (2, 0) => self.adjust_ttl(TtlKind::Repositories, 1),
             (2, 1) => self.adjust_ttl(TtlKind::Detail, 1),
             (2, 2) => self.adjust_ttl(TtlKind::Search, 1),
@@ -14024,6 +14054,22 @@ impl App {
                 "语言图标打开啦，没有图标语言还是会显示文字喵~"
             } else {
                 "语言改回文字显示啦喵~"
+            },
+        );
+    }
+
+    /// 搜索要不要把 Fork 也算进去，默认关掉喵~
+    pub fn toggle_search_forks(&mut self) {
+        self.settings_category = 1;
+        self.settings_row = 4;
+        self.config.search_forks = !self.config.search_forks;
+        self.config_dirty = true;
+        self.set_status(
+            StatusKind::Info,
+            if self.config.search_forks {
+                "搜索会把 Fork 也算进去啦，记得保存设置喵~"
+            } else {
+                "搜索只看本体仓库啦，Fork 先藏起来喵~"
             },
         );
     }
@@ -14691,7 +14737,8 @@ impl App {
                 self.cache_row = index.min(last);
             }
             Action::OpenCacheDir => self.open_cache_dir(),
-            Action::OpenRepoLanguages => self.open_repo_languages(),
+            Action::OpenRepoStats => self.open_repo_stats(),
+            Action::ToggleSearchForks => self.toggle_search_forks(),
             Action::OpenTopics => self.open_topics(),
             Action::OpenTags => self.open_tags(),
             Action::OpenForks => self.open_forks(),
@@ -14880,6 +14927,15 @@ fn trending_key(period: TrendingPeriod) -> String {
 
 fn user_search_key(query: &str, sort: UserSort) -> String {
     search_key(&format!("users:{query}"), sort.key())
+}
+
+/// 搜索缓存的 key 要把「包含 Fork」也算进去，不然开关一切就串味啦喵~
+fn repo_search_key(query: &str, sort: SearchSort, include_forks: bool) -> String {
+    if include_forks {
+        search_key(&format!("{query}|fork:1"), sort.key())
+    } else {
+        search_key(query, sort.key())
+    }
 }
 
 fn parse_workflow_inputs(raw: &str) -> Result<Option<serde_json::Value>, String> {

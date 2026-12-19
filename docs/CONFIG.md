@@ -18,6 +18,7 @@ repos_ttl_secs = 300
 detail_ttl_secs = 900
 search_ttl_secs = 600
 search_history = []
+search_forks = false
 show_file_tree = false
 show_readme = false
 language_icons = true
@@ -39,6 +40,7 @@ default_page = "home"
 | `search_ttl_secs` | 搜索结果和热门列表缓存时间 |
 | `commit_limit` | 提交页一次读取的提交条数，10–100，默认 50 |
 | `search_history` | 最近搜索，最多 8 条 |
+| `search_forks` | 仓库搜索要不要把 Fork 也算进去，默认关闭，可在设置页「界面」里切换 |
 | `show_file_tree` | 是否加载仓库文件树 |
 | `show_readme` | 是否加载 README |
 | `language_icons` | 语言名称是否用 Nerd Font 图标显示；没有对应图标的语言会自动退回文字，默认开启 |

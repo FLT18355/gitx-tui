@@ -62,6 +62,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Tags => draw_tags_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Branches => draw_branches_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Forks => draw_forks_page(frame, app, &theme, chunks[1], &mut hits),
+        Page::RepoStats => draw_repo_stats_page(frame, app, &theme, chunks[1], &mut hits),
         Page::IssueDetail => draw_issue_thread_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Gists => draw_gists_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Compare => draw_compare_page(frame, app, &theme, chunks[1], &mut hits),
@@ -81,14 +82,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match app.overlay {
         Some(Overlay::Help) => draw_help(frame, app, &theme, area, &mut hits),
         Some(Overlay::Languages) => draw_languages_overlay(
-            frame,
-            app,
-            &theme,
-            area,
-            &mut hits,
-            language_overlay_progress(app),
-        ),
-        Some(Overlay::RepoLanguages) => draw_repo_languages_overlay(
             frame,
             app,
             &theme,
@@ -144,14 +137,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let elapsed = at.elapsed().as_millis() as f32;
         if elapsed < LANGUAGE_OVERLAY_ANIM_MS {
             let progress = 1.0 - elapsed / LANGUAGE_OVERLAY_ANIM_MS;
-            match overlay {
-                Overlay::Languages => {
-                    draw_languages_overlay(frame, app, &theme, area, &mut hits, progress)
-                }
-                Overlay::RepoLanguages => {
-                    draw_repo_languages_overlay(frame, app, &theme, area, &mut hits, progress)
-                }
-                _ => {}
+            if overlay == Overlay::Languages {
+                draw_languages_overlay(frame, app, &theme, area, &mut hits, progress);
             }
             hits.clear();
         }
@@ -558,7 +545,7 @@ fn hints_for(app: &App) -> &'static str {
             if app.repo_pane == RepoPane::Tree {
                 "j/k 滚树  Tab 换面板  F 文件树全屏  b 分支  C 提交  v 标签  w Fork 们  a 工作流  i 议题  u SSH 喵~"
             } else {
-                "Esc 返回  Tab 换面板  F 当前面板全屏  b 分支  C 提交  v 标签  w Fork 们  L 语言  a 工作流  i 议题  u SSH 喵~"
+                "Esc 返回  Tab 换面板  F 当前面板全屏  b 分支  C 提交  v 标签  w Fork 们  L 总统计  a 工作流  i 议题  u SSH 喵~"
             }
         }
         Page::Actions => {
@@ -580,6 +567,7 @@ fn hints_for(app: &App) -> &'static str {
         Page::Forks => {
             "j/k 挑 Fork  [ ]/滚到底自动加载  Enter 打开仓库  o 浏览器  y 复制地址  r 刷新  Esc 返回喵~"
         }
+        Page::RepoStats => "j/k 滚语言列表  r 刷新  o 主页  Esc 回仓库喵~",
         Page::IssueDetail => "j/k 滚正文  c 评论  x 开关  M 合并  o 浏览器  r 刷新  Esc 返回喵~",
         Page::Gists => "j/k 挑 Gist  Tab 换文件  n 新建  D 删除  y 复制  o 浏览器  r 刷新喵~",
         Page::Compare => "j/k 挑  Tab 换 base/head  b 选分支  v 提交/文件  n 建 PR  r 对比喵~",
@@ -5034,8 +5022,8 @@ fn draw_repo_page(
             false,
         ),
         (
-            icons::label(icons::CODE, "语言喵~"),
-            Action::OpenRepoLanguages,
+            icons::label(icons::CODE, "总统计喵~"),
+            Action::OpenRepoStats,
             false,
         ),
         (
@@ -12254,6 +12242,11 @@ fn render_markdown_table(rows: &[&str], width: usize, theme: &Theme) -> Vec<Line
         Line::from(Span::styled(text, border_style))
     };
     let render_row = |cells: &[String], align: &[Alignment], style: Style| {
+        // 斑马纹要把整行（连边框）一起涂满，不然背景块会断成一块块的喵~
+        let edge_style = match style.bg {
+            Some(bg) => border_style.bg(bg),
+            None => border_style,
+        };
         let wrapped: Vec<Vec<String>> = (0..columns)
             .map(|column| {
                 let text = cells.get(column).cloned().unwrap_or_default();
@@ -12268,7 +12261,7 @@ fn render_markdown_table(rows: &[&str], width: usize, theme: &Theme) -> Vec<Line
         let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
         let mut lines = Vec::new();
         for row in 0..height {
-            let mut spans = vec![Span::styled("│", border_style)];
+            let mut spans = vec![Span::styled("│", edge_style)];
             for column in 0..columns {
                 let text = wrapped[column].get(row).cloned().unwrap_or_default();
                 let alignment = align.get(column).copied().unwrap_or(Alignment::Left);
@@ -12276,7 +12269,7 @@ fn render_markdown_table(rows: &[&str], width: usize, theme: &Theme) -> Vec<Line
                     format!(" {} ", pad_table_cell(&text, widths[column], alignment)),
                     style,
                 ));
-                spans.push(Span::styled("│", border_style));
+                spans.push(Span::styled("│", edge_style));
             }
             lines.push(Line::from(spans));
         }
@@ -12561,6 +12554,17 @@ fn draw_settings_page(
                 Action::ToggleLanguageIcons,
             );
             draw_commit_limit_row(frame, app, theme, hits, row(3));
+            draw_toggle_row(
+                frame,
+                app,
+                theme,
+                hits,
+                row(4),
+                4,
+                "搜索包含 Fork喵~",
+                app.config.search_forks,
+                Action::ToggleSearchForks,
+            );
         }
         2 => {
             for (index, (label, kind)) in [
@@ -13410,156 +13414,667 @@ fn language_overlay_progress(app: &App) -> f32 {
         .clamp(0.0, 1.0)
 }
 
-fn draw_repo_languages_overlay(
+fn draw_repo_stats_page(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
-    progress: f32,
 ) {
-    let base_width = area.width.saturating_sub(12).min(64);
-    let base_height = area.height.saturating_sub(8).clamp(10, 24);
-    let scale = progress.clamp(0.0, 1.0);
-    let width = (base_width as f32 * scale).round() as u16;
-    let height = (base_height as f32 * scale).round() as u16;
-    if width < 8 || height < 4 {
+    fill(frame, area, theme.color("base"));
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.width < 48 || inner.height < 10 {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            "这里有点挤喵~",
+            "把终端拉大一点，人家才摆得下总统计喵~",
+        );
         return;
     }
-    let rect = Rect::new(
-        area.x + (area.width.saturating_sub(width)) / 2,
-        area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    );
-    app.layout.overlay = rect;
-    frame.render_widget(Clear, rect);
-    fill(frame, rect, theme.color("mantle"));
+    let repo = app.page_repo.clone().unwrap_or_default();
+    let name = repo.display_full_name();
+
+    // 顶栏：返回、标题、右边的小按钮喵~
+    let back_label = icons::label(icons::BACK, "返回喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
+    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::Back);
     frame.render_widget(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.color("blue"))),
-        rect,
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        }),
+        back_rect,
     );
-    let inner = Rect::new(
-        rect.x + 2,
-        rect.y + 1,
-        rect.width.saturating_sub(4),
-        rect.height.saturating_sub(2),
-    );
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::CODE, "语言统计喵~")).style(
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(inner.x, inner.y, inner.width.saturating_sub(10), 1),
-    );
-    let close = Rect::new(inner.x + inner.width.saturating_sub(9), inner.y, 9, 1);
+    register(hits, back_rect, Action::Back);
+
+    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
     draw_button(
         frame,
         app,
         theme,
         hits,
-        close,
-        "关掉喵~",
-        Action::CloseOverlay,
+        Rect::new(refresh_x, inner.y, refresh_width, 1),
+        &refresh_label,
+        Action::Refresh,
         false,
     );
-    let total: u64 = app
-        .repo_languages
-        .iter()
-        .map(|language| language.bytes)
-        .sum();
-    let subtitle = if app.repo_languages_loading.is_some() {
+    let open_label = icons::label(icons::EXTERNAL, "主页喵~");
+    let open_width = format::text_width(&open_label) as u16 + 4;
+    if refresh_x > open_width + 2 {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(refresh_x - open_width - 1, inner.y, open_width, 1),
+            &open_label,
+            Action::OpenCurrent,
+            false,
+        );
+    }
+
+    let title_x = inner.x + back_width + 2;
+    let title_width = refresh_x.saturating_sub(title_x + open_width + 2);
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &icons::label(icons::CHART, "仓库总统计喵~"),
+            title_width as usize,
+        ))
+        .style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(title_x, inner.y, title_width, 1),
+    );
+
+    // 第二行：仓库名 + 小标签；第三行：简介喵~
+    let visibility = if repo.private {
+        (icons::LOCK, "私有", theme.color("peach"))
+    } else {
+        (icons::GLOBE, "公开", theme.color("green"))
+    };
+    let mut meta = vec![Span::styled(
+        format!("{name}  "),
+        Style::default()
+            .fg(theme.color("mauve"))
+            .add_modifier(Modifier::BOLD),
+    )];
+    meta.push(Span::styled(
+        format!("{} {}  ", visibility.0, visibility.1),
+        Style::default().fg(visibility.2),
+    ));
+    meta.push(Span::styled(
+        format!(
+            "{} {}  ",
+            icons::CODE,
+            language_text(repo.language_label(), app.config.language_icons)
+        ),
+        Style::default().fg(theme.color("sky")),
+    ));
+    meta.push(Span::styled(
+        format!("{} {}  ", icons::BRANCH, repo.default_branch),
+        Style::default().fg(theme.color("subtext0")),
+    ));
+    if repo.archived {
+        meta.push(Span::styled(
+            format!("{} 已归档  ", icons::ARCHIVE),
+            Style::default().fg(theme.color("red")),
+        ));
+    }
+    meta.push(Span::styled(
+        format!("{} {}", icons::CLOCK, format::relative_time(&repo.updated_at)),
+        Style::default().fg(theme.color("overlay0")),
+    ));
+    frame.render_widget(
+        Paragraph::new(Line::from(meta)),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    let description = repo
+        .description
+        .as_deref()
+        .map(format::clean_text)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "这个仓库还没有写简介喵~".to_string());
+    frame.render_widget(
+        Paragraph::new(format::truncate(&description, inner.width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+    );
+
+    // 关键数字小卡片喵~
+    let cards: [(&str, &str, String, Color); 6] = [
+        (
+            icons::STAR,
+            "星标",
+            format::human_count(repo.stargazers_count),
+            theme.color("yellow"),
+        ),
+        (
+            icons::FORK,
+            "Fork",
+            format::human_count(repo.forks_count),
+            theme.color("mauve"),
+        ),
+        (
+            icons::EYE,
+            "关注",
+            format::human_count(repo.watchers_count),
+            theme.color("sky"),
+        ),
+        (
+            icons::ISSUE,
+            "开放议题",
+            format::human_count(repo.open_issues_count),
+            theme.color("peach"),
+        ),
+        (
+            icons::DATABASE,
+            "体积",
+            format::format_size(repo.size.saturating_mul(1024)),
+            theme.color("teal"),
+        ),
+        (
+            icons::CODE,
+            "语言",
+            format!("{} 种", app.repo_languages.len()),
+            theme.color("blue"),
+        ),
+    ];
+    let per_row = if inner.width >= 104 {
+        6
+    } else if inner.width >= 70 {
+        3
+    } else {
+        2
+    };
+    let card_height = 3_u16;
+    let card_rows = cards.len().div_ceil(per_row) as u16;
+    // 卡片让位给下面的面板：扣掉卡片后还得留 6 行给语言条喵~
+    let show_cards = inner.height >= 4 + card_rows * card_height + 1 + 6;
+    // 高度不够摆卡片时，退成一行紧凑的小抄，数字照样看得见喵~
+    let show_strip = !show_cards && inner.height >= 4 + 1 + 6;
+    let mut content_top = inner.y + 4;
+    if show_strip {
+        draw_stat_strip(
+            frame,
+            Rect::new(inner.x, inner.y + 4, inner.width, 1),
+            &cards,
+        );
+        content_top = inner.y + 6;
+    }
+    if show_cards {
+        let gap = 1_u16;
+        let card_width = (inner.width.saturating_sub(gap * (per_row as u16 - 1))) / per_row as u16;
+        for (index, (icon, label, value, color)) in cards.iter().enumerate() {
+            let row = index / per_row;
+            let column = index % per_row;
+            let x = inner.x + column as u16 * (card_width + gap);
+            let y = inner.y + 4 + row as u16 * card_height;
+            if y + card_height > inner.y + inner.height {
+                break;
+            }
+            draw_stat_card(
+                frame,
+                theme,
+                Rect::new(x, y, card_width, card_height),
+                icon,
+                *color,
+                value,
+                label,
+            );
+        }
+        content_top = inner.y + 4 + card_rows * card_height + 1;
+    }
+
+    let content_bottom = inner.y + inner.height;
+    if content_top >= content_bottom {
+        return;
+    }
+    let content = Rect::new(
+        inner.x,
+        content_top,
+        inner.width,
+        content_bottom - content_top,
+    );
+    if content.width >= 80 && content.height >= 8 {
+        let left_width = content.width * 54 / 100;
+        let gap = 2;
+        draw_repo_language_panel(
+            frame,
+            app,
+            theme,
+            Rect::new(content.x, content.y, left_width, content.height),
+        );
+        draw_repo_fact_panel(
+            frame,
+            app,
+            theme,
+            Rect::new(
+                content.x + left_width + gap,
+                content.y,
+                content.width.saturating_sub(left_width + gap),
+                content.height,
+            ),
+            &repo,
+        );
+    } else {
+        draw_repo_language_panel(frame, app, theme, content);
+    }
+}
+
+/// 窄终端用的一行小抄：图标 + 数字依次排开，放不下就截断喵~
+fn draw_stat_strip(frame: &mut Frame, area: Rect, cards: &[(&str, &str, String, Color)]) {
+    if area.width == 0 {
+        return;
+    }
+    let mut spans = Vec::new();
+    let mut used = 0_usize;
+    let total = area.width as usize;
+    for (icon, _, value, color) in cards {
+        let text = format!("{icon} {value}");
+        let width = format::text_width(&text);
+        if used + width + 2 > total {
+            break;
+        }
+        if used > 0 {
+            spans.push(Span::styled("  ", Style::default()));
+        }
+        spans.push(Span::styled(text, Style::default().fg(*color)));
+        used += width + 2;
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn draw_stat_card(
+    frame: &mut Frame,
+    theme: &Theme,
+    rect: Rect,
+    icon: &str,
+    color: Color,
+    value: &str,
+    label: &str,
+) {
+    if rect.width < 8 || rect.height < 3 {
+        return;
+    }
+    fill(frame, rect, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("surface1"))),
+        rect,
+    );
+    let inner_width = rect.width.saturating_sub(4) as usize;
+    let icon_width = format::text_width(icon) + 1;
+    let value = format::truncate(value, inner_width.saturating_sub(icon_width).max(1));
+    let value_width = format::text_width(&value);
+    let label_width = format::text_width(label);
+    let mut spans = vec![
+        Span::styled(format!("{icon} "), Style::default().fg(color)),
+        Span::styled(
+            value,
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if value_width + label_width + 4 <= inner_width {
+        spans.push(Span::styled(
+            format!(" {label}"),
+            Style::default().fg(theme.color("overlay0")),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect::new(rect.x + 2, rect.y + 1, rect.width.saturating_sub(4), 1),
+    );
+}
+
+fn draw_repo_language_panel(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+    if area.height < 4 || area.width < 20 {
+        return;
+    }
+    fill(frame, area, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("surface1"))),
+        area,
+    );
+    let total: u64 = app.repo_languages.iter().map(|language| language.bytes).sum();
+    let busy = app.repo_languages_loading.is_some();
+    let note = if busy {
         format!(
             "{} 正在读语言数据喵~...",
             format::spinner(app.started_at.elapsed().as_millis() as u64 / 120)
         )
     } else {
         format!(
-            "{} 种语言 · {} 喵~",
+            "{} 种 · {}",
             app.repo_languages.len(),
             format::format_size(total)
         )
     };
+    // 标题在左、小账本在右，两边各占一半，谁也不挤谁喵~
+    let title_width = area.width.saturating_sub(4) / 2;
     frame.render_widget(
-        Paragraph::new(format::truncate(&subtitle, inner.width as usize))
-            .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        Paragraph::new(format::truncate(
+            &icons::label(icons::CODE, "语言占比喵~"),
+            title_width as usize,
+        ))
+        .style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(area.x + 2, area.y + 1, title_width, 1),
     );
-    let list = Rect::new(
-        inner.x,
-        inner.y + 3,
-        inner.width,
-        inner.height.saturating_sub(4),
-    );
-    app.repo_language_viewport = list.height as usize;
-    if app.repo_languages.is_empty() {
-        draw_center_message(
-            frame,
-            theme,
-            list,
-            if app.repo_languages_loading.is_some() {
-                "语言还没到喵~"
-            } else {
-                "没有语言数据喵~"
-            },
-            if app.repo_languages_loading.is_some() {
-                "等一下下，人家正在问 GitHub 喵~"
-            } else {
-                "按 r 再读一次嘛喵~"
-            },
-        );
-    } else {
-        let max_offset = app
-            .repo_languages
-            .len()
-            .saturating_sub(app.repo_language_viewport.max(1));
-        app.repo_language_offset = app.repo_language_offset.min(max_offset);
-        for (row, language) in app
-            .repo_languages
-            .iter()
-            .skip(app.repo_language_offset)
-            .take(app.repo_language_viewport)
-            .enumerate()
-        {
-            let row_rect = Rect::new(list.x, list.y + row as u16, list.width, 1);
-            let percent = if total == 0 {
-                0.0
-            } else {
-                language.bytes as f64 * 100.0 / total as f64
-            };
-            let value = format!("{percent:>5.1}% · {}", format::format_size(language.bytes));
-            let label = language_text(&language.name, app.config.language_icons);
-            let icon = if app.config.language_icons && icons::language(&language.name).is_some() {
-                ""
-            } else {
-                icons::CODE
-            };
-            draw_metric_bar(
-                frame,
-                theme,
-                row_rect,
-                &label,
-                percent as f32 / 100.0,
-                &value,
-                language_color(theme, &language.name),
-                icon,
-            );
-        }
-    }
     frame.render_widget(
-        Paragraph::new("j/k 滚动   r 刷新   Esc 关掉喵~")
-            .alignment(Alignment::Center)
-            .style(Style::default().fg(theme.color("overlay0"))),
+        Paragraph::new(format::truncate(
+            &note,
+            area.width.saturating_sub(title_width + 4) as usize,
+        ))
+        .alignment(Alignment::Right)
+        .style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(
-            inner.x,
-            inner.y + inner.height.saturating_sub(1),
-            inner.width,
+            area.x + 2 + title_width,
+            area.y + 1,
+            area.width.saturating_sub(title_width + 4),
             1,
         ),
     );
+    let list = Rect::new(
+        area.x + 2,
+        area.y + 3,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(4),
+    );
+    app.repo_language_viewport = list.height as usize;
+    if app.repo_languages.is_empty() {
+        let (title, hint) = if busy {
+            ("语言还没到喵~", "等一下下，人家正在问 GitHub 喵~")
+        } else {
+            ("没有语言数据喵~", "按 r 再读一次嘛喵~")
+        };
+        draw_center_message(frame, theme, list, title, hint);
+        return;
+    }
+    let max_offset = app
+        .repo_languages
+        .len()
+        .saturating_sub(app.repo_language_viewport.max(1));
+    app.repo_language_offset = app.repo_language_offset.min(max_offset);
+    for (row, language) in app
+        .repo_languages
+        .iter()
+        .skip(app.repo_language_offset)
+        .take(list.height as usize)
+        .enumerate()
+    {
+        let row_rect = Rect::new(list.x, list.y + row as u16, list.width, 1);
+        let percent = if total == 0 {
+            0.0
+        } else {
+            language.bytes as f64 * 100.0 / total as f64
+        };
+        let value = format!("{percent:>5.1}% · {}", format::format_size(language.bytes));
+        let label = language_text(&language.name, app.config.language_icons);
+        let icon = if app.config.language_icons && icons::language(&language.name).is_some() {
+            ""
+        } else {
+            icons::CODE
+        };
+        draw_metric_bar(
+            frame,
+            theme,
+            row_rect,
+            &label,
+            percent as f32 / 100.0,
+            &value,
+            language_color(theme, &language.name),
+            icon,
+        );
+    }
+}
+
+fn draw_repo_fact_panel(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    area: Rect,
+    repo: &Repo,
+) {
+    if area.height < 4 || area.width < 20 {
+        return;
+    }
+    fill(frame, area, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("surface1"))),
+        area,
+    );
+    frame.render_widget(
+        Paragraph::new(icons::label(icons::BOOK, "仓库档案喵~")).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(area.x + 2, area.y + 1, area.width.saturating_sub(4), 1),
+    );
+    let license = repo
+        .license
+        .as_ref()
+        .and_then(|license| {
+            license
+                .spdx_id
+                .clone()
+                .filter(|id| !id.is_empty() && id != "NOASSERTION")
+                .or_else(|| Some(license.name.clone()))
+        })
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "未标注喵~".to_string());
+    let rows: [(&str, &str, String, Color); 6] = [
+        (
+            if repo.private { icons::LOCK } else { icons::GLOBE },
+            "可见性",
+            if repo.private {
+                "私有".to_string()
+            } else {
+                "公开".to_string()
+            },
+            if repo.private {
+                theme.color("peach")
+            } else {
+                theme.color("green")
+            },
+        ),
+        (
+            icons::BRANCH,
+            "默认分支",
+            if repo.default_branch.is_empty() {
+                "未知喵~".to_string()
+            } else {
+                repo.default_branch.clone()
+            },
+            theme.color("blue"),
+        ),
+        (icons::LICENSE, "许可证", license, theme.color("yellow")),
+        (
+            icons::CLOCK,
+            "创建",
+            format::relative_time(&repo.created_at),
+            theme.color("teal"),
+        ),
+        (
+            icons::CLOCK,
+            "更新",
+            format::relative_time(&repo.updated_at),
+            theme.color("subtext0"),
+        ),
+        (
+            icons::COMMIT,
+            "推送",
+            repo.pushed_at
+                .as_deref()
+                .map(format::relative_time)
+                .unwrap_or_else(|| "还不知道喵~".to_string()),
+            theme.color("subtext0"),
+        ),
+    ];
+    let mut y = area.y + 3;
+    let bottom = area.y + area.height;
+    let label_width = 11_u16.min(area.width.saturating_sub(6) / 2).max(6);
+    for (icon, label, value, color) in rows {
+        if y >= bottom || y + 1 >= bottom {
+            break;
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!("{icon} "), Style::default().fg(color)),
+                Span::styled(label, Style::default().fg(theme.color("overlay0"))),
+            ])),
+            Rect::new(area.x + 2, y, label_width, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &value,
+                area.width.saturating_sub(label_width + 4) as usize,
+            ))
+            .style(Style::default().fg(theme.color("text"))),
+            Rect::new(
+                area.x + 2 + label_width,
+                y,
+                area.width.saturating_sub(label_width + 4),
+                1,
+            ),
+        );
+        y += 1;
+    }
+
+    let mut block_y = y + 1;
+    if !repo.topics.is_empty() && block_y + 1 < bottom {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{} ", icons::TAG),
+                    Style::default().fg(theme.color("mauve")),
+                ),
+                Span::styled(
+                    format!("主题 {} 个", repo.topics.len()),
+                    Style::default().fg(theme.color("overlay0")),
+                ),
+            ])),
+            Rect::new(area.x + 2, block_y, area.width.saturating_sub(4), 1),
+        );
+        draw_topic_chips(
+            frame,
+            theme,
+            Rect::new(
+                area.x + 2,
+                block_y + 1,
+                area.width.saturating_sub(4),
+                1,
+            ),
+            &repo.topics,
+        );
+        block_y += 2;
+    }
+
+    // 还有地方的话，摆一条 GitHub 同款语言色带喵~
+    if block_y + 2 < bottom && !app.repo_languages.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{} ", icons::PALETTE),
+                    Style::default().fg(theme.color("sapphire")),
+                ),
+                Span::styled(
+                    "语言色带喵~",
+                    Style::default().fg(theme.color("overlay0")),
+                ),
+            ])),
+            Rect::new(area.x + 2, block_y, area.width.saturating_sub(4), 1),
+        );
+        draw_language_strip(
+            frame,
+            app,
+            theme,
+            Rect::new(
+                area.x + 2,
+                block_y + 1,
+                area.width.saturating_sub(4),
+                1,
+            ),
+        );
+    }
+}
+
+/// 主题小标签一行排开，放不下就收手喵~
+fn draw_topic_chips(frame: &mut Frame, theme: &Theme, area: Rect, topics: &[String]) {
+    let mut x = area.x;
+    for topic in topics.iter().take(12) {
+        let chip = format!("#{topic}");
+        let width = format::text_width(&chip) as u16 + 2;
+        if x + width > area.x + area.width || area.height == 0 {
+            break;
+        }
+        let rect = Rect::new(x, area.y, width, 1);
+        fill(frame, rect, theme.color("surface0"));
+        frame.render_widget(
+            Paragraph::new(format!(" {chip}")).style(Style::default().fg(theme.color("lavender"))),
+            rect,
+        );
+        x += width + 1;
+    }
+}
+
+/// 按字节占比铺一条彩色色带，就是 GitHub 仓库页那条小彩带喵~
+fn draw_language_strip(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    if area.width < 8 || area.height == 0 {
+        return;
+    }
+    let total: u64 = app.repo_languages.iter().map(|language| language.bytes).sum();
+    if total == 0 {
+        return;
+    }
+    let width = area.width as usize;
+    let mut used = 0_usize;
+    let last = app.repo_languages.len().saturating_sub(1);
+    for (index, language) in app.repo_languages.iter().enumerate() {
+        if used >= width {
+            break;
+        }
+        let share = (language.bytes as f64 / total as f64 * width as f64).round() as usize;
+        let mut segment = if language.bytes == 0 { 0 } else { share.max(1) };
+        if index == last {
+            segment = width - used;
+        }
+        segment = segment.min(width - used);
+        if segment > 0 {
+            fill(
+                frame,
+                Rect::new(area.x + used as u16, area.y, segment as u16, 1),
+                language_color(theme, &language.name),
+            );
+        }
+        used += segment;
+    }
 }
 
 fn draw_new_issue_overlay(
@@ -20190,6 +20705,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn markdown_table_zebra_covers_full_row() {
+        let paths = crate::config::Paths::for_test("missing".into(), "missing".into());
+        let theme = Theme::load(&paths, "mocha");
+        let markdown = "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n";
+        let lines = markdown_lines(markdown, 60, &theme);
+        let stripe = theme.color("surface0");
+        let mut striped_rows = 0;
+        for line in &lines {
+            let Some(first) = line.spans.first() else {
+                continue;
+            };
+            if first.content.starts_with('│') {
+                // 斑马纹要连左右边框一起铺满，不然背景会断成一块块的喵~
+                assert_eq!(
+                    first.style.bg,
+                    line.spans.last().and_then(|span| span.style.bg),
+                    "row borders should share the row background"
+                );
+                if first.style.bg == Some(stripe) {
+                    striped_rows += 1;
+                }
+            }
+        }
+        assert!(striped_rows >= 1, "odd body rows should carry a stripe");
+    }
+
     fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
         let width = buffer.area.width as usize;
         buffer
@@ -20520,6 +21062,7 @@ mod tests {
                     "README预览",
                     "语言图标",
                     "提交条数",
+                    "搜索包含Fork",
                     "保存设置",
                 ],
             ),
@@ -20659,7 +21202,8 @@ mod tests {
             default_branch: "main".to_string(),
             ..Default::default()
         });
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(223, 40))
+        // 「总统计喵~」比原来的「语言喵~」宽一点点，窗口也跟着宽两格喵~
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(225, 40))
             .expect("test terminal");
         terminal
             .draw(|frame| draw(frame, &mut app))
@@ -20683,7 +21227,7 @@ mod tests {
             .map(|hit| hit.rect.x + hit.rect.width)
             .max()
             .expect("action row");
-        assert_eq!(right, 221, "buttons should reach the right edge");
+        assert_eq!(right, 223, "buttons should reach the right edge");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -20736,6 +21280,83 @@ mod tests {
                 .any(|hit| hit.action == Action::SelectFork(1)),
             "卡片要能点选"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn repo_stats_page_shows_cards_and_language_bars() {
+        let dir = std::env::temp_dir().join(format!("gitx-repo-stats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.page = Page::RepoStats;
+        app.page_repo = Some(Repo {
+            name: "demo".to_string(),
+            full_name: "me/demo".to_string(),
+            description: Some("一个小仓库喵~".to_string()),
+            language: Some("Rust".to_string()),
+            default_branch: "main".to_string(),
+            stargazers_count: 1234,
+            forks_count: 56,
+            watchers_count: 78,
+            open_issues_count: 9,
+            size: 2048,
+            topics: vec!["tui".to_string(), "rust".to_string()],
+            ..Default::default()
+        });
+        app.repo_languages = vec![
+            crate::model::LanguageStat {
+                name: "Rust".to_string(),
+                bytes: 9000,
+            },
+            crate::model::LanguageStat {
+                name: "Shell".to_string(),
+                bytes: 1000,
+            },
+        ];
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 34))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render repo stats");
+        let text = buffer_text(terminal.backend().buffer());
+        let compact = text.split_whitespace().collect::<String>();
+        assert!(compact.contains("仓库总统计"), "要有总统计标题");
+        assert!(compact.contains("me/demo"), "要显示仓库全名");
+        assert!(compact.contains("语言占比"), "要保留语言占比面板");
+        assert!(compact.contains("Rust") && compact.contains("90.0%"), "语言条要有百分比");
+        assert!(compact.contains("仓库档案"), "右边要摆仓库档案");
+        assert!(compact.contains("1.2k"), "星标卡片要有数字");
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::OpenCurrent),
+            "要有打开主页的按钮"
+        );
+        // 语言色带要真的涂上颜色，不是一行空白喵~
+        let buffer = terminal.backend().buffer();
+        let strip_row = buffer_text(buffer)
+            .lines()
+            .position(|line| line.split_whitespace().collect::<String>().contains("语言色带喵~"))
+            .expect("language strip title");
+        let colors: std::collections::HashSet<_> = (0..buffer.area.width)
+            .filter_map(|x| buffer.cell((x, strip_row as u16 + 1)).map(|cell| cell.bg))
+            .collect();
+        assert!(colors.len() >= 2, "语言色带要有两种以上颜色: {colors:?}");
+
+        // 窄一点的终端也不要炸，卡片会让位给面板喵~
+        for (width, height) in [(78, 22), (160, 44)] {
+            let mut small = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("test terminal");
+            small
+                .draw(|frame| draw(frame, &mut app))
+                .expect("render compact repo stats");
+            let compact = buffer_text(small.backend().buffer())
+                .split_whitespace()
+                .collect::<String>();
+            assert!(compact.contains("仓库总统计"));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -64,6 +64,8 @@ pub struct Config {
     pub detail_ttl_secs: u64,
     pub search_ttl_secs: u64,
     pub search_history: Vec<String>,
+    /// 仓库搜索要不要把 Fork 也一起算上，默认不算喵~
+    pub search_forks: bool,
     pub show_file_tree: bool,
     pub show_readme: bool,
     pub language_icons: bool,
@@ -91,6 +93,7 @@ impl Default for Config {
             detail_ttl_secs: 900,
             search_ttl_secs: 600,
             search_history: Vec::new(),
+            search_forks: false,
             show_file_tree: false,
             show_readme: false,
             language_icons: true,
@@ -329,6 +332,7 @@ mod tests {
                 .expect("old config");
         assert!(!config.show_file_tree);
         assert!(!config.show_readme);
+        assert!(!config.search_forks, "旧的配置文件里搜索默认不带 Fork");
         assert!(config.language_icons);
         assert!(!config.transparent);
         assert_eq!(config.download_dir, default_download_dir());
