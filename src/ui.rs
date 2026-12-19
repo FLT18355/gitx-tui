@@ -59,6 +59,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Issues => draw_issues_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Commits => draw_commits_page(frame, app, &theme, chunks[1], &mut hits),
         Page::CommitDetail => draw_commit_detail_page(frame, app, &theme, chunks[1], &mut hits),
+        Page::CommitFile => draw_commit_file_page(frame, app, &theme, chunks[1], &mut hits),
         Page::ReleaseDetail => draw_release_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Tags => draw_tags_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Branches => draw_branches_page(frame, app, &theme, chunks[1], &mut hits),
@@ -118,7 +119,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(Overlay::DeleteReleaseAsset) => {
             draw_delete_release_asset_overlay(frame, app, &theme, area, &mut hits)
         }
-        Some(Overlay::CommitFile) => draw_commit_file_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::NotificationDetail) => {
             draw_notification_detail_overlay(frame, app, &theme, area, &mut hits)
         }
@@ -555,6 +555,9 @@ fn hints_for(app: &App) -> &'static str {
         }
         Page::CommitDetail => {
             "j/k 滚说明  Tab 选文件  Enter 看 diff  o GitHub  y 复制哈希  r 刷新  Esc 回提交列表喵~"
+        }
+        Page::CommitFile => {
+            "j/k 滚动 diff  PgUp/PgDn 翻页  g/G 首尾  o GitHub  Esc 返回喵~"
         }
         Page::ReleaseDetail => {
             "j/k 挑文件  Enter 下载  y 复制链接  e 编辑  D 删附件  o GitHub  PgUp/PgDn 说明喵~"
@@ -8061,106 +8064,168 @@ fn draw_commit_files_rows(
     }
 }
 
-fn draw_commit_file_overlay(
+fn draw_commit_file_page(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    let width = area.width.saturating_sub(8).min(120);
-    let height = area.height.saturating_sub(6).min(42);
-    if width < 30 || height < 8 {
+    fill(frame, area, theme.color("base"));
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.width < 40 || inner.height < 10 {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            "这里有点挤喵~",
+            "把终端拉大一点，人家才摆得下文件差异喵~",
+        );
         return;
     }
-    let rect = Rect::new(
-        area.x + (area.width.saturating_sub(width)) / 2,
-        area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    );
-    app.layout.overlay = rect;
-    frame.render_widget(Clear, rect);
-    fill(frame, rect, theme.color("mantle"));
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.color("blue"))),
-        rect,
-    );
-    let inner = Rect::new(
-        rect.x + 2,
-        rect.y + 1,
-        rect.width.saturating_sub(4),
-        rect.height.saturating_sub(2),
-    );
-    let (Some(index), Some(detail)) = (app.commit_file, app.commit_detail.as_ref()) else {
+    let data = app
+        .commit_file
+        .zip(app.commit_detail.as_ref())
+        .and_then(|(index, detail)| {
+            detail.files.get(index).map(|file| {
+                (
+                    index,
+                    detail.files.len(),
+                    format::clean_text(&file.filename),
+                    file.status.clone(),
+                    file.additions,
+                    file.deletions,
+                    file.patch.clone(),
+                )
+            })
+        });
+    let Some((index, total, filename, file_status, additions, deletions, patch)) = data else {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            "还没有挑改动文件喵~",
+            "回提交详情或提交列表点一个文件嘛喵~",
+        );
         return;
     };
-    let Some(file) = detail.files.get(index) else {
-        return;
-    };
-    let total = detail.files.len();
-    let filename = format::clean_text(&file.filename);
-    let status = match file.status.as_str() {
+    let status = match file_status.as_str() {
         "added" => ("新增", "green"),
         "removed" => ("删除", "red"),
         "renamed" => ("重命名", "blue"),
         _ => ("修改", "peach"),
     };
-    let additions = file.additions;
-    let deletions = file.deletions;
-    let patch = file.patch.clone();
+    let commit_url = app
+        .selected_commit()
+        .map(|commit| commit.html_url)
+        .unwrap_or_default();
 
+    // 顶栏：返回、标题、右边去 GitHub 的小按钮喵~
+    let back_label = icons::label(icons::BACK, "返回喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
+    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::Back);
+    frame.render_widget(
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        }),
+        back_rect,
+    );
+    register(hits, back_rect, Action::Back);
+
+    let mut title_right = inner.x + inner.width;
+    if !commit_url.is_empty() {
+        let open_label = icons::label(icons::EXTERNAL, "去 GitHub 看喵~");
+        let open_width = format::text_width(&open_label) as u16 + 4;
+        if inner.width > open_width + 24 {
+            let open_x = inner.x + inner.width.saturating_sub(open_width);
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(open_x, inner.y, open_width, 1),
+                &open_label,
+                Action::OpenExternal(commit_url),
+                true,
+            );
+            title_right = open_x;
+        }
+    }
+    let title_x = inner.x + back_width + 2;
+    let title_width = title_right.saturating_sub(title_x + 1);
+    let title = format!(
+        "{} · {}",
+        icons::label(icons::FILE, "改动文件喵~"),
+        app.commit_repo_label()
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(&title, title_width as usize)).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(title_x, inner.y, title_width, 1),
+    );
+
+    // 第二行：状态牌 + 文件名喵~
     frame.render_widget(
         Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", status.0),
+                Style::default()
+                    .fg(theme.color(status.1))
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(
                 format!("{} ", icons::FILE),
                 Style::default().fg(theme.color("blue")),
             ),
             Span::styled(
-                format::truncate(&filename, inner.width.saturating_sub(2) as usize),
+                format::truncate(&filename, inner.width.saturating_sub(16) as usize),
                 Style::default()
                     .fg(theme.color("text"))
                     .add_modifier(Modifier::BOLD),
             ),
         ])),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!("{} · ", status.0),
-                Style::default().fg(theme.color(status.1)),
-            ),
-            Span::styled(
-                format!("+{additions}"),
-                Style::default().fg(theme.color("green")),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("-{deletions}"),
-                Style::default().fg(theme.color("red")),
-            ),
-            Span::styled(
-                format!(" · 第 {}/{} 个文件喵~", index + 1, total),
-                Style::default().fg(theme.color("overlay0")),
-            ),
-        ])),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
 
-    let footer_y = inner.y + inner.height.saturating_sub(1);
-    let body = Rect::new(
+    let bottom = inner.y + inner.height;
+    let content_top = inner.y + 4;
+    let panel_mode = inner.height >= 15 && inner.width >= 46;
+    let panel_rect = Rect::new(
         inner.x,
-        inner.y + 3,
+        content_top,
         inner.width,
-        footer_y.saturating_sub(inner.y + 3),
+        bottom.saturating_sub(content_top),
     );
-    let mut lines: Vec<Line> = Vec::new();
-    match patch.as_deref().filter(|patch| !patch.is_empty()) {
-        Some(patch) => {
-            for line in patch.lines() {
+    let body = if panel_mode {
+        Rect::new(
+            panel_rect.x + 2,
+            panel_rect.y + 3,
+            panel_rect.width.saturating_sub(4),
+            panel_rect.height.saturating_sub(4),
+        )
+    } else {
+        Rect::new(
+            inner.x,
+            content_top,
+            inner.width,
+            bottom.saturating_sub(content_top),
+        )
+    };
+    let diff_lines: Vec<(String, Color)> = match patch.as_deref().filter(|patch| !patch.is_empty()) {
+        Some(patch) => patch
+            .lines()
+            .map(|line| {
                 let color = if line.starts_with("+++") || line.starts_with("---") {
                     theme.color("overlay0")
                 } else if line.starts_with('+') {
@@ -8172,48 +8237,121 @@ fn draw_commit_file_overlay(
                 } else {
                     theme.color("subtext0")
                 };
-                lines.push(Line::from(Span::styled(
-                    format::truncate(line, body.width as usize),
-                    Style::default().fg(color),
-                )));
-            }
-        }
-        None => lines.push(Line::from(Span::styled(
-            "这个文件没有可显示的 diff 喵~可能是二进制、太大，或者被 GitHub 省略了。按 o 去网页看喵~",
-            Style::default().fg(theme.color("overlay0")),
-        ))),
-    }
-    app.commit_file_scroll_max = lines.len().saturating_sub(body.height as usize) as u16;
+                (line.to_string(), color)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let rows = body.height as usize;
+    app.commit_file_scroll_max = diff_lines.len().saturating_sub(rows) as u16;
     app.commit_file_scroll = app.commit_file_scroll.min(app.commit_file_scroll_max);
+    let scroll = app.commit_file_scroll as usize;
+    let scrollable = diff_lines.len() > rows;
+    let scroll_note = if scrollable {
+        format!(
+            "{}-{}/{} 行",
+            scroll + 1,
+            (scroll + rows).min(diff_lines.len()),
+            diff_lines.len()
+        )
+    } else {
+        format!("一共 {} 行", diff_lines.len())
+    };
+
+    // 第三行：增删小账本 + 第几个文件 + 滚动范围喵~
     frame.render_widget(
-        Paragraph::new(Text::from(lines)).scroll((app.commit_file_scroll, 0)),
-        body,
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("+{additions}"),
+                Style::default().fg(theme.color("green")),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                format!("-{deletions}"),
+                Style::default().fg(theme.color("red")),
+            ),
+            Span::styled(
+                format!("  ·  第 {}/{} 个文件喵~", index + 1, total),
+                Style::default().fg(theme.color("subtext0")),
+            ),
+            Span::styled(
+                format!("  ·  差异 {scroll_note}"),
+                Style::default().fg(theme.color(if scrollable { "peach" } else { "overlay0" })),
+            ),
+        ])),
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
     );
 
-    let open_label = icons::label(icons::EXTERNAL, "去 GitHub 看喵~");
-    let open_width = format::text_width(&open_label) as u16 + 4;
-    let commit_url = app
-        .selected_commit()
-        .map(|commit| commit.html_url)
-        .unwrap_or_default();
-    if !commit_url.is_empty() && open_width + 20 < inner.width {
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(inner.x, footer_y, open_width, 1),
-            &open_label,
-            Action::OpenExternal(commit_url),
-            true,
+    if panel_mode {
+        draw_commit_panel(frame, theme, panel_rect, true);
+        let title_row = Rect::new(
+            panel_rect.x + 2,
+            panel_rect.y + 1,
+            panel_rect.width.saturating_sub(4),
+            1,
+        );
+        let note = if diff_lines.is_empty() {
+            "没有 diff 喵~".to_string()
+        } else {
+            scroll_note.clone()
+        };
+        let note_width = format::text_width(&note) as u16;
+        let title_room = title_row.width.saturating_sub(note_width + 2);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{} ", icons::CODE),
+                    Style::default().fg(theme.color("mauve")),
+                ),
+                Span::styled(
+                    format::truncate("文件差异喵~", title_room as usize),
+                    Style::default()
+                        .fg(theme.color("text"))
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ])),
+            Rect::new(title_row.x, title_row.y, title_room, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(format::truncate(&note, title_row.width as usize))
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color(if scrollable {
+                    "peach"
+                } else {
+                    "overlay0"
+                }))),
+            Rect::new(title_row.x, title_row.y, title_row.width, 1),
         );
     }
-    frame.render_widget(
-        Paragraph::new("j/k 滚动 · g/G 首尾 · Esc 关闭喵~")
-            .alignment(Alignment::Right)
+
+    if diff_lines.is_empty() {
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "这个文件没有可显示的 diff 喵~",
+                body.width as usize,
+            ))
             .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(inner.x, footer_y, inner.width, 1),
-    );
+            Rect::new(body.x, body.y, body.width, 1),
+        );
+        if body.height > 1 {
+            frame.render_widget(
+                Paragraph::new(format::truncate(
+                    "可能是二进制、太大，或者被 GitHub 省略了。按 o 去网页看喵~",
+                    body.width as usize,
+                ))
+                .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(body.x, body.y + 1, body.width, 1),
+            );
+        }
+    } else {
+        for (row, (line, color)) in diff_lines.iter().skip(scroll).take(rows).enumerate() {
+            frame.render_widget(
+                Paragraph::new(format::truncate(line, body.width as usize))
+                    .style(Style::default().fg(*color)),
+                Rect::new(body.x, body.y + row as u16, body.width, 1),
+            );
+        }
+    }
 }
 
 fn draw_branches_page(
@@ -21961,7 +22099,7 @@ mod tests {
     }
 
     #[test]
-    fn commit_file_click_opens_diff_overlay() {
+    fn commit_file_click_opens_diff_page() {
         let dir = std::env::temp_dir().join(format!("gitx-commit-diff-ui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
@@ -21974,6 +22112,7 @@ mod tests {
             default_branch: "main".to_string(),
             ..Default::default()
         });
+        app.commit_branch = "main".to_string();
         app.commits = vec![crate::model::Commit {
             sha: "abcdef1234567890".to_string(),
             html_url: "https://github.com/me/demo/commit/abcdef1234567890".to_string(),
@@ -21985,14 +22124,16 @@ mod tests {
         }];
         app.commit_detail = Some(crate::model::CommitDetail {
             sha: "abcdef1234567890".to_string(),
-            files: vec![crate::model::CommitFile {
-                filename: "src/main.rs".to_string(),
-                status: "modified".to_string(),
-                additions: 1,
-                deletions: 1,
-                patch: Some("@@ -1 +1 @@\n-old\n+new".to_string()),
-                ..Default::default()
-            }],
+            files: (0..3)
+                .map(|i| crate::model::CommitFile {
+                    filename: format!("src/file{i}.rs"),
+                    status: "modified".to_string(),
+                    additions: 1,
+                    deletions: 1,
+                    patch: Some("@@ -1 +1 @@\n-old\n+new".to_string()),
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         });
         app.commit_detail_for = Some("abcdef1234567890".to_string());
@@ -22008,18 +22149,58 @@ mod tests {
             .cloned()
             .expect("changed file should be clickable");
         app.handle_action(hit.action);
-        assert_eq!(app.overlay, Some(Overlay::CommitFile));
-        terminal
+        assert_eq!(app.page, Page::CommitFile, "diff 要是整屏页面");
+        assert_eq!(app.overlay, None, "不该再是浮窗");
+        let mut diff_terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))
+                .expect("test terminal");
+        diff_terminal
             .draw(|frame| draw(frame, &mut app))
-            .expect("render diff overlay");
-        let text = buffer_text(terminal.backend().buffer());
-        assert!(text.contains("src/main.rs"));
+            .expect("render diff page");
+        let text = buffer_text(diff_terminal.backend().buffer());
+        let compact = text.split_whitespace().collect::<String>();
+        assert!(compact.contains("改动文件喵~"));
+        assert!(compact.contains("文件差异喵~"));
+        assert!(compact.contains("me/demo·main"));
+        assert!(text.contains("src/file0.rs"));
         assert!(text.contains("+new"));
+        assert!(compact.contains("第1/3个文件"));
+        assert_eq!(app.layout.overlay, Rect::default(), "不该再占浮窗区域");
+        // 小终端也别炸喵~
+        for (width, height) in [(76, 22), (160, 44)] {
+            let mut small =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                    .expect("test terminal");
+            small
+                .draw(|frame| draw(frame, &mut app))
+                .expect("render compact diff page");
+            let compact = buffer_text(small.backend().buffer())
+                .split_whitespace()
+                .collect::<String>();
+            assert!(compact.contains("src/file0.rs"));
+        }
+        // 从提交列表来的，Esc 回提交列表喵~
         app.handle_key(crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Esc,
             crossterm::event::KeyModifiers::NONE,
         ));
+        assert_eq!(app.page, Page::Commits);
+        assert_eq!(app.commit_file, None);
         assert_eq!(app.overlay, None);
+
+        // 从提交详情来的，Esc 回提交详情，文件位置留着喵~
+        app.open_commit_detail_view();
+        assert_eq!(app.page, Page::CommitDetail);
+        app.commit_detail_focus_files = true;
+        app.open_commit_view_file();
+        assert_eq!(app.page, Page::CommitFile);
+        assert_eq!(app.commit_file, Some(0));
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(app.page, Page::CommitDetail);
+        assert_eq!(app.commit_file, Some(0));
         let _ = std::fs::remove_dir_all(dir);
     }
 

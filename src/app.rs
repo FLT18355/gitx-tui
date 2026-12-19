@@ -43,6 +43,8 @@ pub enum Page {
     Commits,
     /// 提交详情：整屏看说明和改动文件，不再是浮窗喵~
     CommitDetail,
+    /// 改动文件差异：整屏看某个文件的 diff 喵~
+    CommitFile,
     ReleaseDetail,
     Tags,
     Branches,
@@ -77,6 +79,7 @@ impl Page {
             | Self::Issues
             | Self::Commits
             | Self::CommitDetail
+            | Self::CommitFile
             | Self::ReleaseDetail
             | Self::Tags
             | Self::Branches
@@ -123,6 +126,7 @@ impl Page {
             Self::Issues => "议题喵~",
             Self::Commits => "提交喵~",
             Self::CommitDetail => "提交详情喵~",
+            Self::CommitFile => "改动文件喵~",
             Self::ReleaseDetail => "发行版详情喵~",
             Self::Tags => "标签喵~",
             Self::Branches => "分支喵~",
@@ -146,6 +150,7 @@ impl Page {
                 | Self::Issues
                 | Self::Commits
                 | Self::CommitDetail
+                | Self::CommitFile
                 | Self::ReleaseDetail
                 | Self::Tags
                 | Self::Branches
@@ -243,7 +248,6 @@ pub enum Overlay {
     MergePr,
     PublishRelease,
     DeleteReleaseAsset,
-    CommitFile,
     NotificationDetail,
     Topics,
 }
@@ -2568,7 +2572,7 @@ impl App {
                         self.commit_scroll_max = 0;
                         self.refresh_cache_stats();
                         self.fetch_commit_statuses();
-                        if matches!(self.page, Page::Commits | Page::CommitDetail) {
+                        if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
                             self.schedule_commit_detail(false);
                             self.set_status(
                                 StatusKind::Ok,
@@ -2577,7 +2581,7 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        if matches!(self.page, Page::Commits | Page::CommitDetail) {
+                        if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -3361,7 +3365,7 @@ impl App {
                             self.commit_detail = None;
                             self.commit_detail_for = None;
                         }
-                        if matches!(self.page, Page::Commits | Page::CommitDetail) {
+                        if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -4343,7 +4347,7 @@ impl App {
             if self.page == Page::Repo {
                 self.schedule_repo_extras(&repo, true);
             }
-            if matches!(self.page, Page::Commits | Page::CommitDetail) {
+            if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
                 self.fetch_commits(true);
             }
         }
@@ -4405,7 +4409,7 @@ impl App {
                 .and_then(|name| self.repo_by_name(name))
                 .or_else(|| self.page_repo.clone()),
             Page::Issues | Page::IssueDetail => self.issue_repo.clone(),
-            Page::Commits | Page::CommitDetail => self.commit_repo.clone(),
+            Page::Commits | Page::CommitDetail | Page::CommitFile => self.commit_repo.clone(),
             Page::Branches => self.branch_repo.clone(),
             Page::Compare => self.compare_repo.clone(),
             Page::Forks => self.forks_repo.clone(),
@@ -6380,7 +6384,7 @@ impl App {
             return Some("人家正在翻找用户喵~...");
         }
         if self.commits_loading.is_some()
-            && matches!(self.page, Page::Commits | Page::CommitDetail)
+            && matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile)
         {
             return Some("人家正在翻提交记录喵~...");
         }
@@ -7935,7 +7939,7 @@ impl App {
         self.commit_scroll = 0;
         self.set_status(StatusKind::Ok, &format!("切到 {branch} 分支啦喵~"));
         self.schedule_repo_extras(&repo, true);
-        if matches!(self.page, Page::Commits | Page::CommitDetail) {
+        if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
             self.fetch_commits(true);
         }
     }
@@ -8137,7 +8141,20 @@ impl App {
         self.commit_file = Some(index);
         self.commit_file_scroll = 0;
         self.commit_file_scroll_max = 0;
-        self.overlay = Some(Overlay::CommitFile);
+        self.overlay = None;
+        self.page = Page::CommitFile;
+    }
+
+    /// 从文件差异页退回去：从详情来的回详情，从提交列表来的回提交列表喵~
+    fn close_commit_file_page(&mut self) {
+        if self.commit_file_from_detail {
+            self.page = Page::CommitDetail;
+            self.commit_file_from_detail = false;
+        } else {
+            self.page = Page::Commits;
+            self.commit_file = None;
+        }
+        self.overlay = None;
     }
 
     fn selected_commit_detail(&self) -> Option<&CommitDetail> {
@@ -8242,7 +8259,7 @@ impl App {
                 self.schedule_action_jobs(true);
             }
             Page::Issues => self.fetch_issues(true),
-            Page::Commits | Page::CommitDetail => {
+            Page::Commits | Page::CommitDetail | Page::CommitFile => {
                 self.fetch_commits(true);
                 self.schedule_commit_detail(true);
             }
@@ -10679,7 +10696,7 @@ impl App {
     }
 
     pub fn scroll(&mut self, x: u16, y: u16, delta: i32) {
-        if self.overlay == Some(Overlay::CommitFile) {
+        if self.page == Page::CommitFile {
             self.commit_file_scroll_by(3 * delta);
             return;
         }
@@ -12295,18 +12312,9 @@ impl App {
             }
             return;
         }
-        if self.overlay == Some(Overlay::CommitFile) {
+        if self.page == Page::CommitFile {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    if self.commit_file_from_detail {
-                        // 详情已经是整屏页面了，关掉 diff 浮窗就露出它喵~
-                        self.overlay = None;
-                        self.commit_file_from_detail = false;
-                    } else {
-                        self.overlay = None;
-                        self.commit_file = None;
-                    }
-                }
+                KeyCode::Esc | KeyCode::Char('q') => self.close_commit_file_page(),
                 KeyCode::Up | KeyCode::Char('k') => self.commit_file_scroll_by(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.commit_file_scroll_by(1),
                 KeyCode::PageUp => self.commit_file_scroll_by(-10),
@@ -14452,7 +14460,9 @@ impl App {
             Action::ResetSearch => self.reset_search(),
             Action::OpenPage => self.open_repo_page(),
             Action::Back => {
-                if self.page == Page::CommitDetail {
+                if self.page == Page::CommitFile {
+                    self.close_commit_file_page();
+                } else if self.page == Page::CommitDetail {
                     self.close_commit_detail();
                 } else {
                     self.go_back();
