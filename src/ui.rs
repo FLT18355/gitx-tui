@@ -58,6 +58,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Actions => draw_actions_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Issues => draw_issues_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Commits => draw_commits_page(frame, app, &theme, chunks[1], &mut hits),
+        Page::CommitDetail => draw_commit_detail_page(frame, app, &theme, chunks[1], &mut hits),
         Page::ReleaseDetail => draw_release_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Tags => draw_tags_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Branches => draw_branches_page(frame, app, &theme, chunks[1], &mut hits),
@@ -118,9 +119,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_delete_release_asset_overlay(frame, app, &theme, area, &mut hits)
         }
         Some(Overlay::CommitFile) => draw_commit_file_overlay(frame, app, &theme, area, &mut hits),
-        Some(Overlay::CommitDetail) => {
-            draw_commit_detail_overlay(frame, app, &theme, area, &mut hits)
-        }
         Some(Overlay::NotificationDetail) => {
             draw_notification_detail_overlay(frame, app, &theme, area, &mut hits)
         }
@@ -554,6 +552,9 @@ fn hints_for(app: &App) -> &'static str {
         Page::Issues => "j/k 挑  / 筛选  Enter 打开  n 新建  v 类型  s 状态  r 刷新  Esc 返回喵~",
         Page::Commits => {
             "j/k 挑提交  PgUp/PgDn 滚说明  / 筛选  y 复制哈希  Enter 详情  o 浏览器  b 切分支  r 刷新  Esc 返回喵~"
+        }
+        Page::CommitDetail => {
+            "j/k 滚说明  Tab 选文件  Enter 看 diff  o GitHub  y 复制哈希  r 刷新  Esc 回提交列表喵~"
         }
         Page::ReleaseDetail => {
             "j/k 挑文件  Enter 下载  y 复制链接  e 编辑  D 删附件  o GitHub  PgUp/PgDn 说明喵~"
@@ -7493,102 +7494,147 @@ fn draw_commit_detail(
     );
 }
 
-fn draw_commit_detail_overlay(
+fn draw_commit_detail_page(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    let width = area.width.saturating_sub(8).min(120);
-    let height = area.height.saturating_sub(6).min(42);
-    if width < 40 || height < 12 {
+    fill(frame, area, theme.color("base"));
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.width < 40 || inner.height < 10 {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            "这里有点挤喵~",
+            "把终端拉大一点，人家才摆得下提交详情喵~",
+        );
         return;
     }
-    let rect = Rect::new(
-        area.x + (area.width.saturating_sub(width)) / 2,
-        area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    );
-    app.layout.overlay = rect;
-    frame.render_widget(Clear, rect);
-    fill(frame, rect, theme.color("mantle"));
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.color("blue")))
-            .title(Line::from(vec![
-                Span::raw(" "),
-                Span::styled(
-                    format!(
-                        "{} · {}",
-                        icons::label(icons::COMMIT, "提交详情喵~"),
-                        app.commit_repo_label()
-                    ),
-                    Style::default()
-                        .fg(theme.color("text"))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(" "),
-            ])),
-        rect,
-    );
-    let inner = Rect::new(
-        rect.x + 2,
-        rect.y + 1,
-        rect.width.saturating_sub(4),
-        rect.height.saturating_sub(2),
-    );
     let Some(commit) = app.selected_commit() else {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            "还没有挑提交喵~",
+            "回提交列表选一个再看嘛喵~",
+        );
         return;
     };
-    let footer_y = inner.y + inner.height.saturating_sub(1);
+    let sha = commit.short_sha();
+    let author = if commit.author_name().is_empty() {
+        "未知".to_string()
+    } else {
+        commit.author_name().to_string()
+    };
+    let date = format::relative_time(commit.date());
+    let parent = commit
+        .parents
+        .first()
+        .map(|parent| parent.sha.get(..7).unwrap_or(&parent.sha).to_string());
+    let parents = commit.parents.len();
+    let html_url = commit.html_url.clone();
     let (ci_label, ci_color) = match app.commit_statuses.get(&commit.sha).map(String::as_str) {
         Some("SUCCESS") => ("CI 通过喵~", "green"),
         Some("FAILURE" | "ERROR") => ("CI 失败喵~", "red"),
         Some("PENDING" | "EXPECTED") => ("CI 进行中喵~", "yellow"),
         _ => ("没有 CI 检查喵~", "overlay0"),
     };
+    let status_ball = ci_ball(app.commit_statuses.get(&commit.sha), theme);
+
+    // 顶栏：返回、标题、右边两个小按钮喵~
+    let back_label = icons::label(icons::BACK, "返回喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
+    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::Back);
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            ci_ball(app.commit_statuses.get(&commit.sha), theme),
-            Span::styled(
-                format!("{} {}", icons::COMMIT, commit.short_sha()),
-                Style::default()
-                    .fg(theme.color("peach"))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("   {ci_label}"),
-                Style::default().fg(theme.color(ci_color)),
-            ),
-        ])),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
-    let mut meta = vec![
-        Span::styled(
-            if commit.author_name().is_empty() {
-                "未知".to_string()
-            } else {
-                commit.author_name().to_string()
-            },
-            Style::default().fg(theme.color("subtext0")),
-        ),
-        Span::styled(" · ", Style::default().fg(theme.color("surface2"))),
-        Span::styled(
-            format::relative_time(commit.date()),
-            Style::default().fg(theme.color("subtext0")),
-        ),
-    ];
-    if let Some(parent) = commit.parents.first() {
-        let parent_text = if commit.parents.len() > 1 {
-            format!("  ·  合并提交 · {} 个父提交", commit.parents.len())
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
         } else {
-            format!("  ·  父提交 {}", parent.sha.get(..7).unwrap_or(&parent.sha))
-        };
+            Style::default().fg(theme.color("subtext0"))
+        }),
+        back_rect,
+    );
+    register(hits, back_rect, Action::Back);
+
+    let copy_label = icons::label(icons::COPY, "复制哈希");
+    let copy_width = format::text_width(&copy_label) as u16 + 4;
+    let copy_x = inner.x + inner.width.saturating_sub(copy_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(copy_x, inner.y, copy_width, 1),
+        &copy_label,
+        Action::CopyCommitHash,
+        false,
+    );
+    let mut title_right = copy_x;
+    if !html_url.is_empty() {
+        let open_label = icons::label(icons::EXTERNAL, "GitHub");
+        let open_width = format::text_width(&open_label) as u16 + 4;
+        if copy_x > open_width + 2 {
+            let open_x = copy_x - open_width - 1;
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(open_x, inner.y, open_width, 1),
+                &open_label,
+                Action::OpenExternal(html_url.clone()),
+                true,
+            );
+            title_right = open_x;
+        }
+    }
+    let title_x = inner.x + back_width + 2;
+    let title_width = title_right.saturating_sub(title_x + 1);
+    let title = format!(
+        "{} · {}",
+        icons::label(icons::COMMIT, "提交详情喵~"),
+        app.commit_repo_label()
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(&title, title_width as usize)).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(title_x, inner.y, title_width, 1),
+    );
+
+    // 第二行：哈希、CI、作者和时间喵~
+    let mut meta = vec![
+        status_ball,
+        Span::styled(
+            format!("{} {sha}", icons::COMMIT),
+            Style::default()
+                .fg(theme.color("peach"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("   ", Style::default()),
+        Span::styled(ci_label, Style::default().fg(theme.color(ci_color))),
+        Span::styled("   ", Style::default()),
+        Span::styled(author, Style::default().fg(theme.color("subtext0"))),
+        Span::styled(" · ", Style::default().fg(theme.color("surface2"))),
+        Span::styled(date, Style::default().fg(theme.color("subtext0"))),
+    ];
+    if let Some(parent) = parent {
         meta.push(Span::styled(
-            parent_text,
+            if parents > 1 {
+                format!("  ·  合并提交 · {parents} 个父提交")
+            } else {
+                format!("  ·  父提交 {parent}")
+            },
             Style::default().fg(theme.color("overlay0")),
         ));
     }
@@ -7597,6 +7643,7 @@ fn draw_commit_detail_overlay(
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
 
+    let footer_y = inner.y + inner.height.saturating_sub(1);
     let file_count = app
         .commit_detail
         .as_ref()
@@ -7609,9 +7656,10 @@ fn draw_commit_detail_overlay(
         app.commit_file = Some(app.commit_file.unwrap_or(0).min(file_count - 1));
     }
 
+    // 说明占了整屏的大头，剩下的地方摆改动文件喵~
     let message_top = inner.y + 3;
     let available = footer_y.saturating_sub(message_top) as usize;
-    let message_budget = available.saturating_sub(2).min(10);
+    let message_budget = (available.saturating_sub(5)).clamp(3, 16).min(available.saturating_sub(1));
     app.layout.detail = Rect::new(inner.x, message_top, inner.width, message_budget as u16);
     let message = format::clean_text(&commit.commit.message);
     let lines = format::wrap_message(&message, inner.width as usize);
@@ -7766,63 +7814,25 @@ fn draw_commit_detail_overlay(
                     .style(Style::default().fg(theme.color("peach"))),
                 Rect::new(inner.x, y, inner.width, 1),
             );
+        } else if app.commit_detail_loading.is_none() {
+            frame.render_widget(
+                Paragraph::new("按 r 把改动文件读出来喵~")
+                    .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(inner.x, y, inner.width, 1),
+            );
         }
     }
 
     let hint = if app.commit_detail_focus_files {
-        "j/k 选文件 · Enter 看 diff · Tab 回说明 · Esc 返回喵~"
+        "j/k 选文件  Enter 看 diff  Tab 回说明  o GitHub  y 复制哈希  Esc 回提交列表喵~"
     } else {
-        "j/k/PgUp/PgDn 滚说明 · Tab 选文件 · Enter 看 diff · Esc 返回喵~"
+        "j/k PgUp/PgDn 滚说明  Tab 选文件  Enter 看 diff  o GitHub  y 复制哈希  Esc 回提交列表喵~"
     };
-    let copy_label = icons::label(icons::COPY, "复制哈希");
-    let copy_width = format::text_width(&copy_label) as u16 + 4;
-    let open_label = icons::label(icons::EXTERNAL, "GitHub");
-    let open_width = format::text_width(&open_label) as u16 + 4;
-    let has_open = !commit.html_url.is_empty();
-    let buttons_width = copy_width + if has_open { open_width + 2 } else { 0 };
-    if inner.width > buttons_width + 24 {
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(inner.x, footer_y, copy_width, 1),
-            &copy_label,
-            Action::CopyCommitHash,
-            false,
-        );
-        if has_open {
-            draw_button(
-                frame,
-                app,
-                theme,
-                hits,
-                Rect::new(inner.x + copy_width + 2, footer_y, open_width, 1),
-                &open_label,
-                Action::OpenExternal(commit.html_url.clone()),
-                true,
-            );
-        }
-        let hint_x = inner.x + buttons_width + 2;
-        frame.render_widget(
-            Paragraph::new(hint)
-                .alignment(Alignment::Right)
-                .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(
-                hint_x,
-                footer_y,
-                inner.width.saturating_sub(buttons_width + 2),
-                1,
-            ),
-        );
-    } else {
-        frame.render_widget(
-            Paragraph::new(hint)
-                .alignment(Alignment::Right)
-                .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(inner.x, footer_y, inner.width, 1),
-        );
-    }
+    frame.render_widget(
+        Paragraph::new(format::truncate(hint, inner.width as usize))
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(inner.x, footer_y, inner.width, 1),
+    );
 }
 
 fn draw_commit_file_overlay(
@@ -21784,6 +21794,93 @@ mod tests {
             crossterm::event::KeyModifiers::NONE,
         ));
         assert_eq!(app.overlay, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commit_detail_is_a_fullscreen_page() {
+        let dir = std::env::temp_dir().join(format!("gitx-commit-detail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.page = Page::Commits;
+        app.commit_repo = Some(Repo {
+            name: "demo".to_string(),
+            full_name: "me/demo".to_string(),
+            default_branch: "main".to_string(),
+            ..Default::default()
+        });
+        app.commit_branch = "main".to_string();
+        app.commits = vec![crate::model::Commit {
+            sha: "abcdef1234567890".to_string(),
+            html_url: "https://github.com/me/demo/commit/abcdef1234567890".to_string(),
+            commit: crate::model::CommitInfo {
+                message: "把提交详情变成整屏喵~".to_string(),
+                author: crate::model::CommitAuthor {
+                    name: "璃璃".to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+        app.commit_detail = Some(crate::model::CommitDetail {
+            sha: "abcdef1234567890".to_string(),
+            files: (0..14)
+                .map(|i| crate::model::CommitFile {
+                    filename: format!("src/file{i}.rs"),
+                    status: "modified".to_string(),
+                    additions: 3,
+                    deletions: 1,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        app.commit_detail_for = Some("abcdef1234567890".to_string());
+        app.open_commit_detail_view();
+        assert_eq!(app.page, Page::CommitDetail, "详情要是整屏页面");
+        assert_eq!(app.overlay, None, "不能再是浮窗");
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(130, 40))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("render commit detail page");
+        let compact = buffer_text(terminal.backend().buffer())
+            .split_whitespace()
+            .collect::<String>();
+        assert!(compact.contains("提交详情喵~"));
+        assert!(compact.contains("把提交详情变成整屏喵~"), "说明要显示出来");
+        assert!(compact.contains("me/demo·main"));
+        assert!(compact.contains("14个文件"), "文件数要显示: {compact}");
+        assert!(compact.contains("src/file0.rs"));
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::OpenCommitFile(0)),
+            "文件行要能点开 diff"
+        );
+        // 整屏：没有浮窗边框把内容围起来，内容直接铺在页面上喵~
+        assert_eq!(app.layout.overlay, Rect::default(), "不该再占浮窗区域");
+        // 小终端也别炸，缩起来照样是整屏喵~
+        for (width, height) in [(76, 24), (180, 50)] {
+            app.commit_scroll = 0;
+            let mut small = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("test terminal");
+            small
+                .draw(|frame| draw(frame, &mut app))
+                .expect("render compact commit detail");
+            let compact = buffer_text(small.backend().buffer())
+                .split_whitespace()
+                .collect::<String>();
+            assert!(compact.contains("提交详情"));
+        }
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(app.page, Page::Commits, "Esc 回提交列表");
         let _ = std::fs::remove_dir_all(dir);
     }
 
