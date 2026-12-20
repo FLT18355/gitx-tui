@@ -14,6 +14,7 @@ use crate::model::{
 use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use ratatui::text::Line;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -475,6 +476,8 @@ pub enum Action {
     FocusFileMdSearch,
     FileMdNextMatch,
     FileMdPrevMatch,
+    FocusTreeSearch,
+    OpenTreeSearch(usize),
     ToggleTransparent,
     Ttl(TtlKind, i32),
     ClearCache,
@@ -1228,6 +1231,7 @@ enum Msg {
     },
     Releases {
         name: String,
+        page: u32,
         result: Result<Vec<Release>, String>,
     },
     Tags {
@@ -1255,6 +1259,11 @@ enum Msg {
         name: String,
         branch: String,
         dir: String,
+        result: Result<TreeResponse, String>,
+    },
+    TreeSearch {
+        name: String,
+        branch: String,
         result: Result<TreeResponse, String>,
     },
     Readme {
@@ -1501,6 +1510,24 @@ enum Msg {
     },
 }
 
+/// 文件预览的渲染缓存：语法高亮、markdown 和搜索高亮都不用每帧重算喵~
+#[derive(Debug, Clone, Default)]
+pub struct FileRenderCache {
+    pub path: String,
+    pub sha: String,
+    pub content_len: usize,
+    pub line_count: usize,
+    pub wrap: bool,
+    pub width: usize,
+    pub markdown: bool,
+    pub flavor: String,
+    pub lines: Vec<Line<'static>>,
+    pub widest: usize,
+    pub search: String,
+    pub search_matches: Vec<u16>,
+    pub highlighted: Vec<Line<'static>>,
+}
+
 pub struct App {
     pub paths: Paths,
     pub config: Config,
@@ -1627,6 +1654,7 @@ pub struct App {
     pub file_md_match_index: usize,
     pub file_md_viewport: usize,
     pub file_md_width: usize,
+    pub file_render_cache: Option<FileRenderCache>,
     pub network_login: Option<String>,
     pub network_tab: NetworkTab,
     pub network_users: Vec<User>,
@@ -1719,6 +1747,9 @@ pub struct App {
     pub detail_fetched_at: Option<i64>,
     pub releases: Vec<Release>,
     pub releases_fetched_at: Option<i64>,
+    pub releases_page: u32,
+    pub releases_has_more: bool,
+    pub releases_loading_page: u32,
     pub release_selected: usize,
     pub release_asset_selected: usize,
     pub release_asset_scroll: usize,
@@ -1741,6 +1772,15 @@ pub struct App {
     pub tree_scroll: u16,
     pub tree_scroll_max: u16,
     pub tree_fullscreen: bool,
+    pub tree_search: TextInput,
+    pub tree_search_focus: bool,
+    pub tree_search_entries: Vec<TreeEntry>,
+    pub tree_search_for: Option<(String, String)>,
+    pub tree_search_loading: Option<(String, String)>,
+    pub tree_search_fetched_at: Option<i64>,
+    pub tree_search_selected: usize,
+    pub tree_search_filtered: Vec<usize>,
+    pub tree_search_viewport: usize,
     pub readme: Option<ReadmeContent>,
     pub readme_for: Option<String>,
     pub readme_branch: String,
@@ -2050,6 +2090,7 @@ impl App {
             file_md_match_index: 0,
             file_md_viewport: 0,
             file_md_width: 40,
+            file_render_cache: None,
             network_login: None,
             network_tab: NetworkTab::Followers,
             network_users: Vec::new(),
@@ -2138,6 +2179,9 @@ impl App {
             detail_fetched_at: None,
             releases: Vec::new(),
             releases_fetched_at: None,
+            releases_page: 0,
+            releases_has_more: true,
+            releases_loading_page: 0,
             release_selected: 0,
             release_asset_selected: 0,
             release_asset_scroll: 0,
@@ -2160,6 +2204,15 @@ impl App {
             tree_scroll: 0,
             tree_scroll_max: 0,
             tree_fullscreen: false,
+            tree_search: TextInput::new(""),
+            tree_search_focus: false,
+            tree_search_entries: Vec::new(),
+            tree_search_for: None,
+            tree_search_loading: None,
+            tree_search_fetched_at: None,
+            tree_search_selected: 0,
+            tree_search_filtered: Vec::new(),
+            tree_search_viewport: 0,
             readme: None,
             readme_for: None,
             readme_branch: String::new(),
@@ -2830,22 +2883,40 @@ impl App {
                     }
                 }
             }
-            Msg::Releases { name, result } => {
+            Msg::Releases { name, page, result } => {
                 if self.releases_loading.as_deref() == Some(name.as_str()) {
                     self.releases_loading = None;
+                    self.releases_loading_page = 0;
                 }
                 match result {
                     Ok(releases) => {
-                        let key = format!("releases_{}", key_part(&name));
-                        let _ = self.cache.save(&key, &releases);
-                        self.refresh_cache_stats();
+                        let count = releases.len();
+                        let has_more = count >= 10;
                         if self.matches_current_repo(&name) {
-                            self.releases = releases;
+                            if page <= 1 {
+                                self.releases = releases;
+                            } else {
+                                let known: std::collections::HashSet<u64> =
+                                    self.releases.iter().map(|release| release.id).collect();
+                                self.releases.extend(
+                                    releases
+                                        .into_iter()
+                                        .filter(|release| !known.contains(&release.id)),
+                                );
+                            }
+                            self.releases_page = page;
+                            self.releases_has_more = has_more;
                             self.releases_fetched_at = Some(now_epoch());
                             self.clamp_release_selection();
+                            let key = format!("releases_{}", key_part(&name));
+                            let _ = self.cache.save(&key, &self.releases);
+                            self.refresh_cache_stats();
                         }
                     }
                     Err(error) => {
+                        if page > 1 {
+                            self.releases_has_more = false;
+                        }
                         if self.matches_current_repo(&name) {
                             self.set_status(StatusKind::Error, &error);
                         }
@@ -3011,6 +3082,42 @@ impl App {
                         {
                             self.tree = None;
                             self.tree_fetched_at = None;
+                            self.set_status(StatusKind::Error, &error);
+                        }
+                    }
+                }
+            }
+            Msg::TreeSearch {
+                name,
+                branch,
+                result,
+            } => {
+                if self
+                    .tree_search_loading
+                    .as_ref()
+                    .is_some_and(|(loading_name, loading_branch)| {
+                        loading_name == &name && loading_branch == &branch
+                    })
+                {
+                    self.tree_search_loading = None;
+                }
+                if self.tree_search_for.as_ref() != Some(&(name.clone(), branch.clone())) {
+                    return;
+                }
+                match result {
+                    Ok(tree) => {
+                        let _ = self.cache.save(
+                            &tree_recursive_cache_key(&name, &branch),
+                            &tree,
+                        );
+                        self.tree_search_entries = tree.tree;
+                        self.tree_search_fetched_at = Some(now_epoch());
+                        self.refresh_tree_search_filter();
+                        self.reset_tree_search_selection();
+                        self.refresh_cache_stats();
+                    }
+                    Err(error) => {
+                        if self.page == Page::Repo {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -4556,6 +4663,14 @@ impl App {
             self.tree = None;
             self.tree_dirs.clear();
             self.tree_dir.clear();
+            self.tree_search_entries.clear();
+            self.tree_search_filtered.clear();
+            self.tree_search_for = None;
+            self.tree_search_loading = None;
+            self.tree_search_fetched_at = None;
+            self.tree_search = TextInput::new("");
+            self.tree_search_focus = false;
+            self.tree_search_selected = 0;
             self.readme = None;
             self.commits.clear();
             self.commits_page = 0;
@@ -7760,6 +7875,8 @@ impl App {
         if let Some(cached) = self.cache.load::<Vec<Release>>(&repo.releases_cache_key()) {
             self.releases = cached.data;
             self.releases_fetched_at = Some(cached.fetched_at);
+            self.releases_page = (self.releases.len() / 10).max(1) as u32;
+            self.releases_has_more = self.releases.len() >= 10;
         }
     }
 
@@ -7802,20 +7919,42 @@ impl App {
     }
 
     fn fetch_releases(&mut self, repo: &Repo) {
+        self.request_releases_page(repo, 1);
+    }
+
+    fn request_releases_page(&mut self, repo: &Repo, page: u32) {
         let name = repo.display_full_name();
         if self.releases_loading.as_deref() == Some(name.as_str()) {
             return;
         }
         self.releases_loading = Some(name.clone());
+        self.releases_loading_page = page;
         let tx = self.tx.clone();
         let client = self.client.clone();
         let private = repo.private;
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Releases {
                 name: name.clone(),
-                result: client.releases(&name, private),
+                page,
+                result: client.releases_page(&name, private, page, 10),
             });
         });
+    }
+
+    /// 发行版列表滚到底了就悄悄再接 10 个喵~
+    pub fn maybe_load_more_releases(&mut self) {
+        if self.releases_loading.is_some() || !self.releases_has_more || self.releases.is_empty() {
+            return;
+        }
+        let Some(repo) = self.page_repo.clone().or_else(|| self.selected_repo()) else {
+            return;
+        };
+        let name = repo.display_full_name();
+        if !self.matches_current_repo(&name) {
+            return;
+        }
+        let page = self.releases_page.max(1) + 1;
+        self.request_releases_page(&repo, page);
     }
 
     pub fn open_forks(&mut self) {
@@ -8197,6 +8336,14 @@ impl App {
         self.tree_dir.clear();
         self.tree_scroll = 0;
         self.tree_scroll_max = 0;
+        self.tree_search_entries.clear();
+        self.tree_search_filtered.clear();
+        self.tree_search_for = None;
+        self.tree_search_loading = None;
+        self.tree_search_fetched_at = None;
+        self.tree_search = TextInput::new("");
+        self.tree_search_focus = false;
+        self.tree_search_selected = 0;
         if let Some(cached) = self
             .cache
             .load::<TreeResponse>(&tree_dir_cache_key(&name, &branch, ""))
@@ -8224,6 +8371,151 @@ impl App {
             self.readme = Some(cached.data);
             self.readme_fetched_at = Some(cached.fetched_at);
         }
+    }
+
+    /// 文件树搜索框：在整棵仓库树里找文件名喵~
+    pub fn focus_tree_search(&mut self) {
+        if self.page != Page::Repo || (self.repo_pane != RepoPane::Tree && !self.tree_fullscreen) {
+            self.set_status(StatusKind::Info, "先在文件树面板里按 / 喵~");
+            return;
+        }
+        self.search_focus = false;
+        self.list_filter_focus = false;
+        self.tree_search_focus = true;
+        self.ensure_tree_search();
+    }
+
+    /// 递归文件树按需拉取，带缓存，不用每次搜索都问 GitHub 喵~
+    pub fn ensure_tree_search(&mut self) {
+        let Some(repo) = self.context_repo() else {
+            return;
+        };
+        let name = repo.display_full_name();
+        let branch = self.branch_for(&repo);
+        let scope = (name.clone(), branch.clone());
+        if self.tree_search_for.as_ref() != Some(&scope) {
+            self.tree_search_for = Some(scope.clone());
+            self.tree_search_entries.clear();
+            self.tree_search_filtered.clear();
+            self.tree_search_fetched_at = None;
+            self.tree_search_selected = 0;
+            if let Some(cached) =
+                self.cache
+                    .load::<TreeResponse>(&tree_recursive_cache_key(&name, &branch))
+            {
+                self.tree_search_entries = cached.data.tree;
+                self.tree_search_fetched_at = Some(cached.fetched_at);
+                self.refresh_tree_search_filter();
+            }
+        }
+        let fresh = self
+            .tree_search_fetched_at
+            .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
+            .unwrap_or(false);
+        if fresh || self.tree_search_entries.is_empty() && self.tree_search_loading.is_some() {
+            return;
+        }
+        if !fresh {
+            self.fetch_tree_search(repo);
+        }
+    }
+
+    fn fetch_tree_search(&mut self, repo: Repo) {
+        let name = repo.display_full_name();
+        let branch = self.branch_for(&repo);
+        let key = (name.clone(), branch.clone());
+        if self.tree_search_loading.as_ref() == Some(&key) {
+            return;
+        }
+        self.tree_search_loading = Some(key);
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        let private = repo.private;
+        std::thread::spawn(move || {
+            let result = client.repo_tree(&name, &branch, private);
+            let _ = tx.send(Msg::TreeSearch {
+                name,
+                branch,
+                result,
+            });
+        });
+    }
+
+    pub fn tree_search_indices(&self) -> Vec<usize> {
+        self.tree_search_filtered.clone()
+    }
+
+    /// 关键词或整棵树变化时才重新过滤，画帧的时候直接用缓存喵~
+    pub fn refresh_tree_search_filter(&mut self) {
+        let query = self.tree_search.value.trim().to_lowercase();
+        self.tree_search_filtered.clear();
+        if query.is_empty() {
+            return;
+        }
+        for (index, entry) in self.tree_search_entries.iter().enumerate() {
+            if entry.kind != "commit" && entry.path.to_lowercase().contains(&query) {
+                self.tree_search_filtered.push(index);
+            }
+        }
+    }
+
+    /// 关键词变了以后，选中项要落到第一个命中上，Enter 才不会开错文件喵~
+    pub fn reset_tree_search_selection(&mut self) {
+        self.tree_search_selected = self.tree_search_indices().first().copied().unwrap_or(0);
+    }
+
+    pub fn select_tree_search(&mut self, index: usize) {
+        let indices = self.tree_search_indices();
+        if indices.is_empty() {
+            return;
+        }
+        self.tree_search_selected = if indices.contains(&index) {
+            index
+        } else {
+            indices[0]
+        };
+    }
+
+    pub fn move_tree_search_selection(&mut self, delta: i32) {
+        let indices = self.tree_search_indices();
+        if indices.is_empty() {
+            return;
+        }
+        let current = indices
+            .iter()
+            .position(|index| *index == self.tree_search_selected)
+            .unwrap_or(0);
+        let next = (current as i32 + delta).clamp(0, indices.len() as i32 - 1) as usize;
+        self.tree_search_selected = indices[next];
+    }
+
+    pub fn open_selected_tree_search(&mut self) {
+        let Some(entry) = self
+            .tree_search_entries
+            .get(self.tree_search_selected)
+            .cloned()
+        else {
+            self.set_status(StatusKind::Info, "先挑一个搜索结果嘛喵~");
+            return;
+        };
+        self.tree_search_focus = false;
+        self.open_tree_path(&entry.path, entry.kind == "tree");
+    }
+
+    pub fn open_tree_search_entry(&mut self, index: usize) {
+        let Some(entry) = self.tree_search_entries.get(index).cloned() else {
+            return;
+        };
+        self.tree_search_selected = index;
+        self.tree_search_focus = false;
+        self.open_tree_path(&entry.path, entry.kind == "tree");
+    }
+
+    pub fn clear_tree_search(&mut self) {
+        self.tree_search = TextInput::new("");
+        self.tree_search_filtered.clear();
+        self.tree_search_selected = 0;
+        self.tree_search_focus = false;
     }
 
     fn fetch_tree(&mut self, repo: &Repo, dir: String) {
@@ -8457,6 +8749,14 @@ impl App {
         self.tree_loading = None;
         self.tree_dirs.clear();
         self.tree_dir.clear();
+        self.tree_search_entries.clear();
+        self.tree_search_filtered.clear();
+        self.tree_search_for = None;
+        self.tree_search_loading = None;
+        self.tree_search_fetched_at = None;
+        self.tree_search = TextInput::new("");
+        self.tree_search_focus = false;
+        self.tree_search_selected = 0;
         self.readme = None;
         self.readme_for = None;
         self.readme_fetched_at = None;
@@ -9129,6 +9429,8 @@ impl App {
         self.detail_for = None;
         self.detail = None;
         self.releases.clear();
+        self.releases_page = 0;
+        self.releases_has_more = true;
         self.release_selected = 0;
         self.release_asset_selected = 0;
         self.release_scroll = 0;
@@ -9142,6 +9444,14 @@ impl App {
         self.tree_for = None;
         self.tree_dirs.clear();
         self.tree_dir.clear();
+        self.tree_search_entries.clear();
+        self.tree_search_filtered.clear();
+        self.tree_search_for = None;
+        self.tree_search_loading = None;
+        self.tree_search_fetched_at = None;
+        self.tree_search = TextInput::new("");
+        self.tree_search_focus = false;
+        self.tree_search_selected = 0;
         self.readme_for = None;
         self.tree_fetched_at = None;
         self.readme_fetched_at = None;
@@ -11502,6 +11812,12 @@ impl App {
         }
         let layout = self.layout;
         if self.page == Page::Repo {
+            if self.repo_pane == RepoPane::Tree && !self.tree_search.value.trim().is_empty() {
+                if delta != 0 {
+                    self.move_tree_search_selection(delta.signum());
+                }
+                return;
+            }
             if layout.contains(layout.page_tree, x, y) {
                 self.repo_pane = RepoPane::Tree;
                 let max = self.tree_scroll_max as i32;
@@ -12317,17 +12633,46 @@ impl App {
         };
         let width = self.file_md_width.max(20);
         let theme = self.theme.clone();
-        let lines = crate::ui::markdown_lines(&file.content, width, &theme);
-        for (index, line) in lines.iter().enumerate() {
-            let text: String = line
-                .spans
+        let sha = file.sha.clone();
+        let path = file.path.clone();
+        let matches: Vec<u16> = if let Some(cache) = self.file_render_cache.as_ref().filter(|cache| {
+            cache.markdown
+                && cache.path == path
+                && cache.sha == sha
+                && cache.width == width
+                && cache.flavor == theme.flavor
+        }) {
+            cache
+                .lines
                 .iter()
-                .map(|span| span.content.as_ref())
-                .collect();
-            if text.to_lowercase().contains(&query) {
-                self.file_md_matches.push(index as u16);
-            }
-        }
+                .enumerate()
+                .filter(|(_, line)| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                        .to_lowercase()
+                        .contains(&query)
+                })
+                .map(|(index, _)| index as u16)
+                .collect()
+        } else {
+            let lines = crate::ui::markdown_lines(&file.content, width, &theme);
+            lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                        .to_lowercase()
+                        .contains(&query)
+                })
+                .map(|(index, _)| index as u16)
+                .collect()
+        };
+        self.file_md_matches = matches;
         if self.file_md_match_index >= self.file_md_matches.len() {
             self.file_md_match_index = 0;
         }
@@ -13687,6 +14032,49 @@ impl App {
             self.open_network_tab(NetworkTab::Followers);
             return;
         }
+        if self.tree_search_focus {
+            let mut changed = false;
+            match key.code {
+                KeyCode::Esc => self.clear_tree_search(),
+                KeyCode::Enter => {
+                    self.tree_search_focus = false;
+                    self.select_tree_search(self.tree_search_selected);
+                    self.open_selected_tree_search();
+                }
+                KeyCode::Tab => {
+                    self.tree_search_focus = false;
+                    self.cycle_repo_pane();
+                }
+                KeyCode::Backspace => {
+                    self.tree_search.backspace();
+                    changed = true;
+                }
+                KeyCode::Delete => {
+                    self.tree_search.delete();
+                    changed = true;
+                }
+                KeyCode::Left => self.tree_search.left(),
+                KeyCode::Right => self.tree_search.right(),
+                KeyCode::Home => self.tree_search.home(),
+                KeyCode::End => self.tree_search.end(),
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.tree_search = TextInput::new("");
+                    changed = true;
+                }
+                KeyCode::Char(ch) => {
+                    self.tree_search.insert(ch);
+                    changed = true;
+                }
+                _ => {}
+            }
+            if changed {
+                self.ensure_tree_search();
+                self.refresh_tree_search_filter();
+                self.reset_tree_search_selection();
+            }
+            return;
+        }
+
         if self.releases_fullscreen {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('F') | KeyCode::Char('q') => {
@@ -13710,6 +14098,34 @@ impl App {
             return;
         }
         if self.tree_fullscreen {
+            if !self.tree_search.value.trim().is_empty() {
+                match key.code {
+                    KeyCode::Esc => self.clear_tree_search(),
+                    KeyCode::Char('F') | KeyCode::Char('q') => {
+                        self.tree_fullscreen = false;
+                        self.releases_fullscreen = false;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => self.move_tree_search_selection(-1),
+                    KeyCode::Down | KeyCode::Char('j') => self.move_tree_search_selection(1),
+                    KeyCode::Char('g') | KeyCode::Home => {
+                        self.move_tree_search_selection(-1_000_000)
+                    }
+                    KeyCode::Char('G') | KeyCode::End => {
+                        self.move_tree_search_selection(1_000_000)
+                    }
+                    KeyCode::PageUp => self.move_tree_search_selection(-8),
+                    KeyCode::PageDown => self.move_tree_search_selection(8),
+                    KeyCode::Enter => self.open_selected_tree_search(),
+                    KeyCode::Char('/') => self.focus_tree_search(),
+                    KeyCode::Char('r') => {
+                        self.tree_search_fetched_at = None;
+                        self.ensure_tree_search();
+                        self.refresh_current();
+                    }
+                    _ => {}
+                }
+                return;
+            }
             match key.code {
                 KeyCode::Esc | KeyCode::Char('F') | KeyCode::Char('q') => {
                     self.tree_fullscreen = false;
@@ -13721,6 +14137,7 @@ impl App {
                 KeyCode::Char('G') | KeyCode::End => self.set_repo_pane_scroll(u16::MAX),
                 KeyCode::PageUp => self.scroll_repo_pane(-10),
                 KeyCode::PageDown => self.scroll_repo_pane(10),
+                KeyCode::Char('/') => self.focus_tree_search(),
                 KeyCode::Char('r') => self.refresh_current(),
                 _ => {}
             }
@@ -14246,6 +14663,33 @@ impl App {
             return;
         }
 
+        if self.page == Page::Repo
+            && self.repo_pane == RepoPane::Tree
+            && !self.tree_search.value.trim().is_empty()
+            && !self.tree_search_focus
+        {
+            let mut handled = true;
+            match key.code {
+                KeyCode::Esc => self.clear_tree_search(),
+                KeyCode::Up | KeyCode::Char('k') => self.move_tree_search_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.move_tree_search_selection(1),
+                KeyCode::Char('g') | KeyCode::Home => self.move_tree_search_selection(-1_000_000),
+                KeyCode::Char('G') | KeyCode::End => self.move_tree_search_selection(1_000_000),
+                KeyCode::PageUp => self.move_tree_search_selection(-8),
+                KeyCode::PageDown => self.move_tree_search_selection(8),
+                KeyCode::Enter => self.open_selected_tree_search(),
+                KeyCode::Char('/') => self.focus_tree_search(),
+                KeyCode::Tab => self.cycle_repo_pane(),
+                KeyCode::Char('F') => self.toggle_tree_fullscreen(),
+                KeyCode::Char('r') => self.refresh_current(),
+                KeyCode::Char('q') => self.quit(),
+                _ => handled = false,
+            }
+            if handled {
+                return;
+            }
+        }
+
         if self.page.is_repo_page() {
             match key.code {
                 KeyCode::Char('u') => {
@@ -14350,6 +14794,12 @@ impl App {
             }
             KeyCode::Char('s') if self.page == Page::Profile => self.open_user_stars(),
             KeyCode::Char('S') if self.page == Page::Repo => self.open_stargazers(),
+            KeyCode::Char('/')
+                if self.page == Page::Repo
+                    && (self.repo_pane == RepoPane::Tree || self.tree_fullscreen) =>
+            {
+                self.focus_tree_search()
+            }
             KeyCode::Char('/') | KeyCode::Char('s') => self.focus_search(),
             KeyCode::Char('1') => self.navigate(Page::Repositories),
             KeyCode::Char('0') => self.navigate(Page::Home),
@@ -15522,6 +15972,8 @@ impl App {
             Action::StartLocalClone => self.start_local_clone(),
             Action::StartLocalCloneDirEdit => self.start_local_clone_dir_edit(),
             Action::ToggleFileTree => self.toggle_file_tree(),
+            Action::FocusTreeSearch => self.focus_tree_search(),
+            Action::OpenTreeSearch(index) => self.open_tree_search_entry(index),
             Action::ToggleFileMarkdown => self.toggle_file_markdown(),
             Action::FocusFileMdSearch => self.focus_file_md_search(),
             Action::FileMdNextMatch => self.move_file_md_match(1),
@@ -15897,6 +16349,10 @@ fn back_target(page: Page, return_page: Page, has_repo: bool) -> Option<Page> {
     } else {
         Some(return_page)
     }
+}
+
+fn tree_recursive_cache_key(name: &str, branch: &str) -> String {
+    format!("tree_recursive_{}_{}", key_part(name), key_part(branch))
 }
 
 fn tree_dir_cache_key(name: &str, branch: &str, dir: &str) -> String {

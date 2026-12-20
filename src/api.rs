@@ -195,18 +195,28 @@ impl ApiClient {
         }
     }
 
-    pub fn releases(&self, full_name: &str, private: bool) -> Result<Vec<Release>, String> {
-        self.releases_limit(full_name, private, 10)
-    }
-
     pub fn releases_limit(
         &self,
         full_name: &str,
         private: bool,
         limit: usize,
     ) -> Result<Vec<Release>, String> {
+        self.releases_page(full_name, private, 1, limit)
+    }
+
+    /// 发行版按页取，滚到底再接下一页喵~
+    pub fn releases_page(
+        &self,
+        full_name: &str,
+        private: bool,
+        page: u32,
+        limit: usize,
+    ) -> Result<Vec<Release>, String> {
         let limit = limit.clamp(1, 100);
-        let url = format!("{API}/repos/{full_name}/releases?per_page={limit}");
+        let page = page.max(1);
+        let url = format!(
+            "{API}/repos/{full_name}/releases?per_page={limit}&page={page}"
+        );
         if private {
             self.get_json(&url, true)
         } else {
@@ -1020,6 +1030,27 @@ impl ApiClient {
 
     pub fn branches(&self, full_name: &str, private: bool) -> Result<Vec<Branch>, String> {
         let url = format!("{API}/repos/{full_name}/branches?per_page=100");
+        if private {
+            self.get_json(&url, true)
+        } else {
+            self.get_public_with_fallback(&url)
+        }
+    }
+
+    /// 一次性把整棵文件树（递归）搬回来，搜索的时候才好找喵~
+    pub fn repo_tree(
+        &self,
+        full_name: &str,
+        branch: &str,
+        private: bool,
+    ) -> Result<TreeResponse, String> {
+        let mut url = format!("{API}/repos/{full_name}/git/trees/");
+        if branch.trim().is_empty() {
+            url.push_str("HEAD");
+        } else {
+            url.push_str(&percent_encode(branch));
+        }
+        url.push_str("?recursive=1");
         if private {
             self.get_json(&url, true)
         } else {

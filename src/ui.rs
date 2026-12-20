@@ -10583,7 +10583,8 @@ fn draw_file_tree_panel(
     let inner = block.inner(area);
     let fullscreen_label = icons::label(icons::EXPAND, "全屏");
     let fullscreen_width = format::text_width(&fullscreen_label) as u16 + 4;
-    if inner.height > 0 && inner.width > fullscreen_width + 2 {
+    let show_fullscreen = inner.height > 0 && inner.width > fullscreen_width + 18;
+    if show_fullscreen {
         let rect = Rect::new(
             inner.x + inner.width.saturating_sub(fullscreen_width + 1),
             inner.y,
@@ -10599,6 +10600,24 @@ fn draw_file_tree_panel(
             &fullscreen_label,
             Action::ToggleTreeFullscreen,
             false,
+        );
+    }
+    let search_width = if show_fullscreen {
+        inner.width.saturating_sub(fullscreen_width + 2)
+    } else {
+        inner.width
+    };
+    if search_width > 12 {
+        draw_filter_line(
+            frame,
+            theme,
+            Rect::new(inner.x, inner.y, search_width, 1),
+            hits,
+            &app.tree_search,
+            app.tree_search_focus,
+            app.hover.as_ref() == Some(&Action::FocusTreeSearch),
+            Action::FocusTreeSearch,
+            "按 / 搜全仓库文件喵~",
         );
     }
     let body = Rect::new(
@@ -10620,6 +10639,10 @@ fn draw_file_tree_panel(
         );
         app.tree_scroll = 0;
         app.tree_scroll_max = 0;
+        return;
+    }
+    if !app.tree_search.value.trim().is_empty() {
+        draw_tree_search_results(frame, app, theme, body, hits, 1);
         return;
     }
     if let Some(dir) = loading_dir.as_ref()
@@ -10777,6 +10800,194 @@ fn draw_file_tree_panel(
     );
 }
 
+/// 文件树搜索结果：压平成一条条路径，选中就亮起来喵~
+fn draw_tree_search_results(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+    row_height: u16,
+) {
+    if area.height < row_height || area.width < 10 {
+        return;
+    }
+    app.ensure_tree_search();
+    let query = app.tree_search.value.trim().to_string();
+    if query.is_empty() {
+        return;
+    }
+    let loading = app.tree_search_loading.is_some();
+    if app.tree_search_entries.is_empty() {
+        if loading {
+            draw_center_message(
+                frame,
+                theme,
+                area,
+                "人家正在翻整棵文件树喵~...",
+                "仓库大的话要多等一小会儿哦喵~",
+            );
+        } else {
+            draw_center_message(
+                frame,
+                theme,
+                area,
+                "这棵树空空的喵~",
+                "按 Esc 清空搜索，再去目录里看看嘛喵~",
+            );
+        }
+        return;
+    }
+    let indices = app.tree_search_indices();
+    if indices.is_empty() {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            "没有找到匹配的文件喵~",
+            "换个关键词试试，或者按 Esc 清空搜索喵~",
+        );
+        return;
+    }
+    let rows = (area.height / row_height).max(1) as usize;
+    app.tree_search_viewport = rows;
+    let selected = app
+        .tree_search_selected
+        .min(app.tree_search_entries.len().saturating_sub(1));
+    let selected_pos = indices.iter().position(|index| *index == selected).unwrap_or(0);
+    let start = selected_pos
+        .saturating_sub(rows.saturating_sub(1))
+        .min(indices.len().saturating_sub(rows));
+    let end = (start + rows).min(indices.len());
+    let hovered = app.hover.clone();
+    for (offset, index) in indices[start..end].iter().copied().enumerate() {
+        let entry = &app.tree_search_entries[index];
+        let y = area.y + offset as u16 * row_height;
+        let rect = Rect::new(area.x, y, area.width, row_height);
+        await_search_row(frame, app, theme, hits, rect, entry, index, &hovered, row_height);
+    }
+    if loading {
+        frame.render_widget(
+            Paragraph::new(format!("{} 还在补全整棵文件树喵~", app.spinner()))
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("peach"))),
+            Rect::new(area.x, area.y + area.height.saturating_sub(1), area.width, 1),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn await_search_row(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    hits: &mut Vec<HitBox>,
+    rect: Rect,
+    entry: &TreeEntry,
+    index: usize,
+    hovered: &Option<Action>,
+    row_height: u16,
+) {
+    let action = Action::OpenTreeSearch(index);
+    let selected = app.tree_search_selected == index;
+    let is_hovered = hovered.as_ref() == Some(&action);
+    fill(
+        frame,
+        rect,
+        if selected {
+            theme.color("surface1")
+        } else if is_hovered {
+            theme.color("surface0")
+        } else {
+            theme.color("mantle")
+        },
+    );
+    if selected || is_hovered {
+        fill(
+            frame,
+            Rect::new(rect.x, rect.y, 1, rect.height),
+            theme.color("blue"),
+        );
+    }
+    let directory = entry.kind == "tree";
+    let (parent, name) = entry
+        .path
+        .rsplit_once('/')
+        .map(|(parent, name)| (parent, name))
+        .unwrap_or(("", entry.path.as_str()));
+    let icon = if directory {
+        icons::FOLDER_OPEN
+    } else {
+        file_icon(name)
+    };
+    let size = entry.size.map(format::format_size).unwrap_or_default();
+    let size_width = format::text_width(&size) as u16;
+    let mut title = vec![Span::styled(
+        format!("{icon} "),
+        Style::default().fg(if directory {
+            theme.color("blue")
+        } else {
+            theme.color("overlay1")
+        }),
+    )];
+    if !parent.is_empty() {
+        title.push(Span::styled(
+            format!("{}/", format::clean_text(parent)),
+            Style::default().fg(theme.color("overlay0")),
+        ));
+    }
+    title.push(Span::styled(
+        format::clean_text(name),
+        Style::default()
+            .fg(theme.color("text"))
+            .add_modifier(Modifier::BOLD),
+    ));
+    let title_width = rect
+        .width
+        .saturating_sub(size_width + 4)
+        .max(6) as usize;
+    frame.render_widget(
+        Paragraph::new(Line::from(title)).style(Style::default()),
+        Rect::new(rect.x + 2, rect.y, title_width as u16, 1),
+    );
+    if !size.is_empty() {
+        frame.render_widget(
+            Paragraph::new(size)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(rect.x, rect.y, rect.width.saturating_sub(2), 1),
+        );
+    }
+    if row_height > 1 {
+        let detail = if directory {
+            format!("{} 文件夹 · Enter 进入喵~", icons::FOLDER_OPEN)
+        } else {
+            let ext = name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_uppercase())
+                .unwrap_or_default();
+            if ext.is_empty() {
+                format!("{} 文件 · Enter 预览喵~", icons::FILE)
+            } else {
+                format!(
+                    "{} {} 文件 · Enter 预览喵~",
+                    icons::FILE,
+                    format::truncate(&ext, 10)
+                )
+            }
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &detail,
+                rect.width.saturating_sub(4) as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(rect.x + 2, rect.y + 1, rect.width.saturating_sub(2), 1),
+        );
+    }
+    register(hits, rect, action);
+}
+
 fn draw_plain_button(
     frame: &mut Frame,
     app: &App,
@@ -10844,7 +11055,7 @@ fn draw_tree_fullscreen(
         .unwrap_or((0, 0));
 
     // 顶部信息卡：仓库、分支、路径和操作按钮喵~
-    let header = Rect::new(area.x, area.y, area.width, 5);
+    let header = Rect::new(area.x, area.y, area.width, 6);
     fill(frame, header, theme.color("mantle"));
     frame.render_widget(
         Block::new()
@@ -10937,6 +11148,17 @@ fn draw_tree_fullscreen(
         Rect::new(hx, header.y + 3, hw, 1),
         hits,
     );
+    draw_filter_line(
+        frame,
+        theme,
+        Rect::new(hx, header.y + 4, hw, 1),
+        hits,
+        &app.tree_search,
+        app.tree_search_focus,
+        app.hover.as_ref() == Some(&Action::FocusTreeSearch),
+        Action::FocusTreeSearch,
+        "按 / 搜全仓库文件喵~",
+    );
 
     // 目录列表卡片：每项两行，底色沿用面板背景，悬停才提亮喵~
     let list_rect = Rect::new(
@@ -10962,6 +11184,20 @@ fn draw_tree_fullscreen(
     frame.render_widget(block.clone(), list_rect);
     let body = block.inner(list_rect);
     if body.height < 3 || body.width < 12 {
+        return;
+    }
+    if !app.tree_search.value.trim().is_empty() {
+        let footer = Rect::new(body.x, body.y + body.height - 1, body.width, 1);
+        let rows_area = Rect::new(body.x, body.y, body.width, body.height - 1);
+        draw_tree_search_results(frame, app, theme, rows_area, hits, 2);
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "j/k 挑结果 · Enter 打开 · / 改关键词 · Esc 清空搜索喵~",
+                footer.width as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            footer,
+        );
         return;
     }
     if loading && app.tree.is_none() {
@@ -11336,6 +11572,7 @@ fn draw_releases_panel(
     );
     if let Some(loading) = app.releases_loading.as_ref()
         && loading == &repo.display_full_name()
+        && app.releases_loading_page <= 1
     {
         frame.render_widget(
             Paragraph::new(format!("{} 人家正在取发行版喵~...", app.spinner()))
@@ -11370,6 +11607,9 @@ fn draw_releases_panel(
     app.page_scroll = app.page_scroll.min(app.page_scroll_max);
     let start = app.page_scroll as usize;
     let end = (start + rows).min(indices.len());
+    if end >= indices.len() {
+        app.maybe_load_more_releases();
+    }
     for (offset, position) in (start..end).enumerate() {
         let index = indices[position];
         let release = &app.releases[index];
@@ -11557,7 +11797,11 @@ fn draw_releases_fullscreen(
         .filter(|name| name.as_str() == repo.display_full_name())
     {
         let _ = loading;
-        stats.push_str(&format!("  ·  {} 刷新中", app.spinner()));
+        if app.releases_loading_page > 1 {
+            stats.push_str(&format!("  ·  {} 接下一批", app.spinner()));
+        } else {
+            stats.push_str(&format!("  ·  {} 刷新中", app.spinner()));
+        }
     }
     stats.push_str(&format!(
         "  ·  {} 保存到 {}",
@@ -11628,6 +11872,9 @@ fn draw_releases_fullscreen(
     app.page_scroll = start as u16;
     app.page_scroll_max = indices.len().saturating_sub(rows) as u16;
     let end = (start + rows).min(indices.len());
+    if end >= indices.len() {
+        app.maybe_load_more_releases();
+    }
     for (offset, index) in indices[start..end].iter().copied().enumerate() {
         let release = &app.releases[index];
         let y = body.y + offset as u16 * stride;
@@ -20508,6 +20755,97 @@ fn draw_compare_detail(
     );
 }
 
+/// 文件预览缓存：内容、宽度、换行和主题都没变就不重新解析喵~
+fn ensure_file_render_cache(
+    app: &mut App,
+    theme: &Theme,
+    width: usize,
+    markdown: bool,
+) {
+    let Some(file) = app.file_view.as_ref() else {
+        return;
+    };
+    let content_len = file.content.len();
+    let fresh = app.file_render_cache.as_ref().is_some_and(|cache| {
+        cache.path == file.path
+            && cache.sha == file.sha
+            && cache.content_len == content_len
+            && cache.wrap == app.file_wrap
+            && cache.width == width
+            && cache.markdown == markdown
+            && cache.flavor == theme.flavor
+    });
+    if fresh {
+        return;
+    }
+    // 只有真的需要重算时才把文件内容搬出来，平时一帧都不复制喵~
+    let path = file.path.clone();
+    let sha = file.sha.clone();
+    let name = file.name.clone();
+    let line_count = file.line_count();
+    let content = file.content.clone();
+    let mut widest = 0usize;
+    let lines: Vec<Line<'static>> = if markdown {
+        markdown_lines(&content, width.max(20), theme)
+    } else {
+        let number_width = line_count.to_string().len().max(3);
+        let lang = name
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mut lines = Vec::new();
+        for (index, source) in content.lines().enumerate() {
+            let prefix = format!("{:>width$} ", index + 1, width = number_width);
+            widest = widest.max(format::text_width(source));
+            if app.file_wrap {
+                let segments = code_segments(source, &lang, theme);
+                let wrapped = prefixed_lines(
+                    &[Span::styled(
+                        prefix,
+                        Style::default().fg(theme.color("overlay0")),
+                    )],
+                    &segments,
+                    width,
+                    usize::MAX,
+                );
+                lines.extend(wrapped);
+            } else {
+                let mut spans = vec![Span::styled(
+                    prefix,
+                    Style::default().fg(theme.color("overlay0")),
+                )];
+                for (text, style) in code_segments(source, &lang, theme) {
+                    spans.push(Span::styled(text, style));
+                }
+                lines.push(Line::from(spans));
+            }
+        }
+        if content.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "（空文件喵~）",
+                Style::default().fg(theme.color("overlay0")),
+            )));
+        }
+        lines
+    };
+    app.file_render_cache = Some(crate::app::FileRenderCache {
+        path,
+        sha,
+        content_len,
+        line_count,
+        wrap: app.file_wrap,
+        width,
+        markdown,
+        flavor: theme.flavor.clone(),
+        lines,
+        widest,
+        search: String::new(),
+        search_matches: Vec::new(),
+        highlighted: Vec::new(),
+    });
+}
+
 fn draw_file_page(
     frame: &mut Frame,
     app: &mut App,
@@ -20676,7 +21014,7 @@ fn draw_file_page(
         );
         return;
     }
-    let Some(file) = app.file_view.as_ref() else {
+    if app.file_view.is_none() {
         draw_center_message(
             frame,
             theme,
@@ -20687,65 +21025,45 @@ fn draw_file_page(
                 .unwrap_or("按 r 再读一次，或者按 o 去浏览器喵~"),
         );
         return;
-    };
+    }
     if markdown {
-        let content = file.content.clone();
-        draw_markdown_file_view(frame, app, theme, body, hits, &content);
+        draw_markdown_file_view(frame, app, theme, body, hits);
         return;
     }
 
-    // 源码模式：行号 + 语法颜色，需要时自动换行喵~
-    let number_width = file.line_count().to_string().len().max(3) as u16;
+    // 源码模式：缓存住高亮结果，只把当前可见的几行拿出来画喵~
+    ensure_file_render_cache(app, theme, body.width as usize, false);
+    let line_count = app
+        .file_render_cache
+        .as_ref()
+        .map(|cache| cache.line_count)
+        .unwrap_or(0);
+    let number_width = line_count.to_string().len().max(3) as u16;
     let code_width = body.width.saturating_sub(number_width + 2).max(8) as usize;
-    let lang = file
-        .name
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut widest = 0usize;
-    for (index, source) in file.content.lines().enumerate() {
-        let prefix = format!("{:>width$} ", index + 1, width = number_width as usize);
-        widest = widest.max(format::text_width(source));
-        if app.file_wrap {
-            let segments = code_segments(source, &lang, theme);
-            let wrapped = prefixed_lines(
-                &[Span::styled(
-                    prefix,
-                    Style::default().fg(theme.color("overlay0")),
-                )],
-                &segments,
-                body.width as usize,
-                usize::MAX,
-            );
-            lines.extend(wrapped);
-        } else {
-            let mut spans = vec![Span::styled(
-                prefix,
-                Style::default().fg(theme.color("overlay0")),
-            )];
-            for (text, style) in code_segments(source, &lang, theme) {
-                spans.push(Span::styled(text, style));
-            }
-            lines.push(Line::from(spans));
-        }
-    }
-    if file.content.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "（空文件喵~）",
-            Style::default().fg(theme.color("overlay0")),
-        )));
-    }
-    app.file_scroll_max = lines.len().saturating_sub(body.height as usize) as u16;
+    let (total, widest) = app
+        .file_render_cache
+        .as_ref()
+        .map(|cache| (cache.lines.len(), cache.widest))
+        .unwrap_or((0, 0));
+    app.file_scroll_max = total.saturating_sub(body.height as usize) as u16;
     app.file_scroll = app.file_scroll.min(app.file_scroll_max);
     app.file_h_max = widest.saturating_sub(code_width).min(u16::MAX as usize) as u16;
     app.file_h_scroll = app.file_h_scroll.min(app.file_h_max);
-    let horizontal = if app.file_wrap { 0 } else { app.file_h_scroll };
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)).scroll((app.file_scroll, horizontal)),
-        body,
-    );
+    let start = app.file_scroll as usize;
+    let visible: Vec<Line<'static>> = app
+        .file_render_cache
+        .as_ref()
+        .map(|cache| {
+            cache
+                .lines
+                .iter()
+                .skip(start)
+                .take(body.height as usize)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    frame.render_widget(Paragraph::new(Text::from(visible)), body);
     if !app.file_wrap && app.file_h_max > 0 {
         frame.render_widget(
             Paragraph::new(format!(
@@ -20765,13 +21083,46 @@ fn draw_file_page(
 }
 
 /// Markdown 阅读模式：搜索行 + 圆角阅读卡片，正文命中词会亮起来喵~
+/// markdown 搜索高亮也只算一次，换关键词才重来喵~
+fn update_markdown_search_cache(cache: &mut crate::app::FileRenderCache, query: &str, theme: &Theme) {
+    if cache.search == query {
+        return;
+    }
+    cache.search = query.to_string();
+    cache.search_matches.clear();
+    cache.highlighted.clear();
+    if query.is_empty() {
+        return;
+    }
+    let needle = query.to_lowercase();
+    cache.search_matches = cache
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+                .to_lowercase()
+                .contains(&needle)
+        })
+        .map(|(index, _)| index as u16)
+        .collect();
+    cache.highlighted = cache
+        .lines
+        .iter()
+        .cloned()
+        .map(|line| highlight_search_line(line, query, theme))
+        .collect();
+}
+
 fn draw_markdown_file_view(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     body: Rect,
     hits: &mut Vec<HitBox>,
-    content: &str,
 ) {
     let query = app.file_md_search.value.trim().to_string();
     let label = if query.is_empty() {
@@ -20853,40 +21204,45 @@ fn draw_markdown_file_view(
     app.file_md_width = text_rect.width as usize;
     app.file_md_viewport = text_rect.height as usize;
 
-    let mut lines = markdown_lines(content, text_rect.width as usize, theme);
-    if !query.is_empty() {
-        let needle = query.to_lowercase();
-        let matches: Vec<u16> = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-                    .to_lowercase()
-                    .contains(&needle)
-            })
-            .map(|(index, _)| index as u16)
-            .collect();
-        app.file_md_matches = matches;
-        if app.file_md_match_index >= app.file_md_matches.len() {
-            app.file_md_match_index = 0;
-        }
-        lines = lines
-            .into_iter()
-            .map(|line| highlight_search_line(line, &query, theme))
-            .collect();
-    } else {
-        app.file_md_matches.clear();
+    ensure_file_render_cache(app, theme, text_rect.width as usize, true);
+    let matches = app
+        .file_render_cache
+        .as_mut()
+        .map(|cache| {
+            update_markdown_search_cache(cache, &query, theme);
+            cache.search_matches.clone()
+        })
+        .unwrap_or_default();
+    app.file_md_matches = matches;
+    if app.file_md_match_index >= app.file_md_matches.len() {
         app.file_md_match_index = 0;
     }
-    app.file_scroll_max = lines.len().saturating_sub(text_rect.height as usize) as u16;
+    let total = app
+        .file_render_cache
+        .as_ref()
+        .map(|cache| cache.lines.len())
+        .unwrap_or(0);
+    app.file_scroll_max = total.saturating_sub(text_rect.height as usize) as u16;
     app.file_scroll = app.file_scroll.min(app.file_scroll_max);
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)).scroll((app.file_scroll, 0)),
-        text_rect,
-    );
+    let start = app.file_scroll as usize;
+    let visible: Vec<Line<'static>> = app
+        .file_render_cache
+        .as_ref()
+        .map(|cache| {
+            let source = if query.is_empty() {
+                &cache.lines
+            } else {
+                &cache.highlighted
+            };
+            source
+                .iter()
+                .skip(start)
+                .take(text_rect.height as usize)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    frame.render_widget(Paragraph::new(Text::from(visible)), text_rect);
     // 底部小抄：搜索和渲染快捷键都写在这里喵~
     if inner.height > 1 {
         frame.render_widget(
