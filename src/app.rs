@@ -484,6 +484,7 @@ pub enum Action {
     OpenReleaseDetail(usize),
     OpenTreePath { path: String, directory: bool },
     ToggleTreeFullscreen,
+    ToggleReleasesFullscreen,
     FocusRepoPane(RepoPane),
     OpenExternal(String),
     CopyCommitHash,
@@ -1214,6 +1215,10 @@ enum Msg {
         name: String,
         result: Result<Vec<Tag>, String>,
     },
+    CommitTags {
+        name: String,
+        result: Result<Vec<Tag>, String>,
+    },
     Forks {
         name: String,
         page: u32,
@@ -1710,6 +1715,7 @@ pub struct App {
     pub readme_scroll: u16,
     pub readme_scroll_max: u16,
     pub readme_fullscreen: bool,
+    pub releases_fullscreen: bool,
 
     pub branches: Vec<Branch>,
     pub branches_loading: Option<String>,
@@ -1734,6 +1740,9 @@ pub struct App {
     pub commit_scroll: u16,
     pub commit_scroll_max: u16,
     pub commit_statuses: HashMap<String, String>,
+    pub commit_tags: HashMap<String, Vec<String>>,
+    pub commit_tags_loading: Option<String>,
+    pub commit_tags_fetched_at: Option<i64>,
     pub commit_detail_focus_files: bool,
     pub commit_detail: Option<CommitDetail>,
     pub commit_detail_for: Option<String>,
@@ -2102,6 +2111,7 @@ impl App {
             readme_scroll: 0,
             readme_scroll_max: 0,
             readme_fullscreen: false,
+            releases_fullscreen: false,
             branches: Vec::new(),
             branches_loading: None,
             branches_fetched_at: None,
@@ -2124,6 +2134,9 @@ impl App {
             commit_scroll: 0,
             commit_scroll_max: 0,
             commit_statuses: HashMap::new(),
+            commit_tags: HashMap::new(),
+            commit_tags_loading: None,
+            commit_tags_fetched_at: None,
             commit_detail_focus_files: false,
             commit_detail: None,
             commit_detail_for: None,
@@ -2560,13 +2573,11 @@ impl App {
                 page,
                 result,
             } => {
-                if self
-                    .commits_loading
-                    .as_ref()
-                    .is_some_and(|(loading_name, loading_branch, loading_page)| {
+                if self.commits_loading.as_ref().is_some_and(
+                    |(loading_name, loading_branch, loading_page)| {
                         loading_name == &name && loading_branch == &branch && *loading_page == page
-                    })
-                {
+                    },
+                ) {
                     self.commits_loading = None;
                 }
                 let current = self.commit_repo.as_ref().map(Repo::display_full_name);
@@ -2581,8 +2592,11 @@ impl App {
                             self.commits = items;
                         } else {
                             // 下一页接在后面，重复的提交只留一份喵~
-                            let known: std::collections::HashSet<String> =
-                                self.commits.iter().map(|commit| commit.sha.clone()).collect();
+                            let known: std::collections::HashSet<String> = self
+                                .commits
+                                .iter()
+                                .map(|commit| commit.sha.clone())
+                                .collect();
                             self.commits.extend(
                                 items
                                     .into_iter()
@@ -2602,7 +2616,10 @@ impl App {
                         self.commit_scroll_max = 0;
                         self.refresh_cache_stats();
                         self.fetch_commit_statuses();
-                        if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
+                        if matches!(
+                            self.page,
+                            Page::Commits | Page::CommitDetail | Page::CommitFile
+                        ) {
                             self.schedule_commit_detail(false);
                             if page <= 1 {
                                 self.set_status(
@@ -2619,7 +2636,10 @@ impl App {
                     }
                     Err(error) => {
                         self.commits_has_more = false;
-                        if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
+                        if matches!(
+                            self.page,
+                            Page::Commits | Page::CommitDetail | Page::CommitFile
+                        ) {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -2733,6 +2753,27 @@ impl App {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
+                }
+            }
+            Msg::CommitTags { name, result } => {
+                if self.commit_tags_loading.as_deref() == Some(name.as_str()) {
+                    self.commit_tags_loading = None;
+                }
+                if self
+                    .commit_repo
+                    .as_ref()
+                    .map(|repo| repo.display_full_name())
+                    .as_deref()
+                    != Some(name.as_str())
+                {
+                    return;
+                }
+                if let Ok(tags) = result {
+                    if let Some(repo) = self.commit_repo.clone() {
+                        let _ = self.cache.save(&repo.tags_cache_key(), &tags);
+                    }
+                    self.commit_tags = build_tag_map(&tags);
+                    self.commit_tags_fetched_at = Some(now_epoch());
                 }
             }
             Msg::Forks { name, page, result } => {
@@ -3403,7 +3444,10 @@ impl App {
                             self.commit_detail = None;
                             self.commit_detail_for = None;
                         }
-                        if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
+                        if matches!(
+                            self.page,
+                            Page::Commits | Page::CommitDetail | Page::CommitFile
+                        ) {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -3960,8 +4004,7 @@ impl App {
                             // 每 5 个一批慢慢补资料，一批到手就先画上去喵~
                             std::thread::spawn(move || {
                                 for chunk in logins.chunks(SOCIAL_DETAIL_CHUNK) {
-                                    let result =
-                                        client.user_summaries(chunk, SOCIAL_DETAIL_CHUNK);
+                                    let result = client.user_summaries(chunk, SOCIAL_DETAIL_CHUNK);
                                     let failed = result.is_err();
                                     let _ = tx.send(Msg::NetworkUserDetails {
                                         login: login.clone(),
@@ -4387,7 +4430,10 @@ impl App {
             if self.page == Page::Repo {
                 self.schedule_repo_extras(&repo, true);
             }
-            if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
+            if matches!(
+                self.page,
+                Page::Commits | Page::CommitDetail | Page::CommitFile
+            ) {
                 self.fetch_commits(true);
             }
         }
@@ -6348,10 +6394,7 @@ impl App {
 
     /// 通用弹窗开启动效进度：0 是刚开，1 是完全展开喵~
     pub fn overlay_progress(&self) -> f32 {
-        if matches!(
-            self.overlay,
-            Some(Overlay::Languages)
-        ) {
+        if matches!(self.overlay, Some(Overlay::Languages)) {
             return 1.0;
         }
         (self.overlay_since.elapsed().as_millis() as f32 / OVERLAY_ANIM_MS).clamp(0.0, 1.0)
@@ -6424,7 +6467,10 @@ impl App {
             return Some("人家正在翻找用户喵~...");
         }
         if self.commits_loading.is_some()
-            && matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile)
+            && matches!(
+                self.page,
+                Page::Commits | Page::CommitDetail | Page::CommitFile
+            )
         {
             return Some("人家正在翻提交记录喵~...");
         }
@@ -7981,7 +8027,10 @@ impl App {
         self.commit_scroll = 0;
         self.set_status(StatusKind::Ok, &format!("切到 {branch} 分支啦喵~"));
         self.schedule_repo_extras(&repo, true);
-        if matches!(self.page, Page::Commits | Page::CommitDetail | Page::CommitFile) {
+        if matches!(
+            self.page,
+            Page::Commits | Page::CommitDetail | Page::CommitFile
+        ) {
             self.fetch_commits(true);
         }
     }
@@ -8017,6 +8066,9 @@ impl App {
             self.commit_scroll = 0;
             self.commit_scroll_max = 0;
             self.commit_statuses.clear();
+            self.commit_tags.clear();
+            self.commit_tags_loading = None;
+            self.commit_tags_fetched_at = None;
             self.commit_detail = None;
             self.commit_detail_for = None;
             self.commit_detail_loading = None;
@@ -8036,8 +8088,58 @@ impl App {
         self.return_page = return_page_when_opening(self.page, self.return_page);
         self.page = Page::Commits;
         self.clamp_commit_selection();
+        self.ensure_commit_tags();
         self.schedule_commit_detail(false);
         self.fetch_commits(false);
+    }
+
+    /// 提交页也想知道哪些提交被打了标签喵~
+    fn ensure_commit_tags(&mut self) {
+        let Some(repo) = self.commit_repo.clone() else {
+            return;
+        };
+        if self.commit_tags_fetched_at.is_none() {
+            if let Some(cached) = self.cache.load::<Vec<Tag>>(&repo.tags_cache_key()) {
+                self.commit_tags = build_tag_map(&cached.data);
+                self.commit_tags_fetched_at = Some(cached.fetched_at);
+            }
+        }
+        self.fetch_commit_tags(false);
+    }
+
+    pub fn refresh_commit_tags(&mut self) {
+        self.fetch_commit_tags(true);
+    }
+
+    fn fetch_commit_tags(&mut self, force: bool) {
+        let Some(repo) = self.commit_repo.clone() else {
+            return;
+        };
+        let name = repo.display_full_name();
+        if self.commit_tags_loading.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        let fresh = self
+            .commit_tags_fetched_at
+            .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
+            .unwrap_or(false);
+        if !force && fresh {
+            return;
+        }
+        self.commit_tags_loading = Some(name.clone());
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::CommitTags {
+                name: name.clone(),
+                result: client.tags(&name, repo.private),
+            });
+        });
+    }
+
+    /// 某个提交身上的标签，没标签就空着喵~
+    pub fn commit_tags_for(&self, sha: &str) -> &[String] {
+        self.commit_tags.get(sha).map(Vec::as_slice).unwrap_or(&[])
     }
 
     fn fetch_commits(&mut self, force: bool) {
@@ -8379,10 +8481,12 @@ impl App {
             Page::Issues => self.fetch_issues(true),
             Page::Commits => {
                 self.refresh_commits();
+                self.refresh_commit_tags();
                 self.schedule_commit_detail(true);
             }
             Page::CommitDetail | Page::CommitFile => {
                 self.fetch_commits(true);
+                self.refresh_commit_tags();
                 self.schedule_commit_detail(true);
             }
             Page::ReleaseDetail => {
@@ -8471,6 +8575,7 @@ impl App {
         self.release_asset_filter_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         self.list_offset = 0;
         self.pending_detail = None;
         if page == Page::Settings {
@@ -8568,6 +8673,7 @@ impl App {
         self.search_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         self.detail_scroll_reset = true;
         self.detail_for = None;
         self.detail = None;
@@ -9161,6 +9267,7 @@ impl App {
         self.search_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         if target == Page::Repo {
             self.page = Page::Repo;
             return;
@@ -9416,6 +9523,7 @@ impl App {
         self.readme_fullscreen = !self.readme_fullscreen;
         if self.readme_fullscreen {
             self.tree_fullscreen = false;
+            self.releases_fullscreen = false;
         }
         self.readme_scroll = 0;
         self.list_filter_focus = false;
@@ -9433,6 +9541,22 @@ impl App {
             self.readme_fullscreen = false;
         }
         self.tree_scroll = 0;
+        self.list_filter_focus = false;
+        self.release_filter_focus = false;
+    }
+
+    pub fn toggle_releases_fullscreen(&mut self) {
+        if self.page != Page::Repo {
+            self.set_status(StatusKind::Info, "仓库页里才能把发行版铺满喵~");
+            return;
+        }
+        self.releases_fullscreen = !self.releases_fullscreen;
+        if self.releases_fullscreen {
+            self.repo_pane = RepoPane::Releases;
+            self.tree_fullscreen = false;
+            self.readme_fullscreen = false;
+        }
+        self.page_scroll = 0;
         self.list_filter_focus = false;
         self.release_filter_focus = false;
     }
@@ -9491,6 +9615,7 @@ impl App {
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         self.overlay = None;
         self.pending_detail = None;
         self.list_offset = 0;
@@ -9542,6 +9667,7 @@ impl App {
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         self.list_offset = 0;
         if Self::is_list_page(target) {
             self.follow_selection();
@@ -9763,6 +9889,30 @@ impl App {
         }
     }
 
+    /// 发行版全屏里用 j/k 挑发行版喵~
+    pub fn move_release_selection(&mut self, delta: i32) {
+        let visible = self.visible_release_indices();
+        if visible.is_empty() {
+            return;
+        }
+        let current = visible
+            .iter()
+            .position(|index| *index == self.release_selected)
+            .unwrap_or(0);
+        let next = (current as i32 + delta).clamp(0, visible.len() as i32 - 1) as usize;
+        self.release_selected = visible[next];
+    }
+
+    /// g/G 直接跳到第一个/最后一个发行版喵~
+    pub fn select_release_visible(&mut self, position: usize) {
+        let visible = self.visible_release_indices();
+        if visible.is_empty() {
+            return;
+        }
+        let position = position.min(visible.len() - 1);
+        self.release_selected = visible[position];
+    }
+
     pub fn move_release_asset_selection(&mut self, delta: i32) {
         let indices = self.release_asset_indices();
         if indices.is_empty() {
@@ -9920,6 +10070,7 @@ impl App {
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         self.clamp_download_selection();
     }
 
@@ -10159,6 +10310,7 @@ impl App {
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         self.local_clone_error = None;
         self.refresh_local_clones(true);
     }
@@ -11002,6 +11154,7 @@ impl App {
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         if let Some(cached) = self.cache.load::<Vec<Gist>>("gists") {
             self.gists = cached.data;
             self.gists_fetched_at = Some(cached.fetched_at);
@@ -11273,6 +11426,7 @@ impl App {
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         if changed {
             self.compare_base = repo.default_branch.clone();
             self.compare_head =
@@ -11593,6 +11747,7 @@ impl App {
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         self.fetch_file_content();
     }
 
@@ -12008,6 +12163,7 @@ impl App {
         self.release_filter_focus = false;
         self.readme_fullscreen = false;
         self.tree_fullscreen = false;
+        self.releases_fullscreen = false;
         self.issue_open_number = Some(issue.number);
         self.issue_open = Some(issue.clone());
         self.issue_comments.clear();
@@ -12911,10 +13067,33 @@ impl App {
             self.open_network_tab(NetworkTab::Followers);
             return;
         }
+        if self.releases_fullscreen {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('F') | KeyCode::Char('q') => {
+                    self.releases_fullscreen = false;
+                }
+                KeyCode::Up | KeyCode::Char('k') => self.move_release_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.move_release_selection(1),
+                KeyCode::PageUp => self.move_release_selection(-8),
+                KeyCode::PageDown => self.move_release_selection(8),
+                KeyCode::Char('g') | KeyCode::Home => self.select_release_visible(0),
+                KeyCode::Char('G') | KeyCode::End => self.select_release_visible(usize::MAX),
+                KeyCode::Enter => {
+                    self.releases_fullscreen = false;
+                    self.open_release_detail(self.release_selected);
+                }
+                KeyCode::Char('/') => self.focus_release_filter(),
+                KeyCode::Char('o') => self.open_release_page(self.release_selected),
+                KeyCode::Char('r') => self.refresh_current(),
+                _ => {}
+            }
+            return;
+        }
         if self.tree_fullscreen {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('F') | KeyCode::Char('q') => {
                     self.tree_fullscreen = false;
+                    self.releases_fullscreen = false;
                 }
                 KeyCode::Up | KeyCode::Char('k') => self.scroll_repo_pane(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.scroll_repo_pane(1),
@@ -12932,6 +13111,7 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('F') | KeyCode::Char('q') => {
                     self.readme_fullscreen = false;
                     self.tree_fullscreen = false;
+                    self.releases_fullscreen = false;
                 }
                 KeyCode::Up | KeyCode::Char('k') => self.scroll_repo_pane(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.scroll_repo_pane(1),
@@ -13245,10 +13425,7 @@ impl App {
                 KeyCode::Char('g') | KeyCode::Home => self.repo_language_offset = 0,
                 KeyCode::Char('G') | KeyCode::End => {
                     let viewport = self.repo_language_viewport.max(1);
-                    self.repo_language_offset = self
-                        .repo_languages
-                        .len()
-                        .saturating_sub(viewport);
+                    self.repo_language_offset = self.repo_languages.len().saturating_sub(viewport);
                 }
                 KeyCode::Char('o') => {
                     if let Some(repo) = self.page_repo.clone() {
@@ -13497,7 +13674,9 @@ impl App {
                 self.set_trending_period(self.trending_period.next())
             }
             KeyCode::Char('F') if self.page == Page::Repo => {
-                if self.tree_fullscreen || self.repo_pane == RepoPane::Tree {
+                if self.releases_fullscreen || self.repo_pane == RepoPane::Releases {
+                    self.toggle_releases_fullscreen();
+                } else if self.tree_fullscreen || self.repo_pane == RepoPane::Tree {
                     self.toggle_tree_fullscreen();
                 } else {
                     self.toggle_readme_fullscreen();
@@ -14130,6 +14309,7 @@ impl App {
         }
         if !self.config.show_file_tree {
             self.tree_fullscreen = false;
+            self.releases_fullscreen = false;
         }
         if self.config.show_file_tree
             && self.page == Page::Repo
@@ -14685,6 +14865,7 @@ impl App {
             Action::OpenReleaseDetail(index) => self.open_release_detail(index),
             Action::OpenTreePath { path, directory } => self.open_tree_path(&path, directory),
             Action::ToggleTreeFullscreen => self.toggle_tree_fullscreen(),
+            Action::ToggleReleasesFullscreen => self.toggle_releases_fullscreen(),
             Action::FocusRepoPane(pane) => self.set_repo_pane(pane),
             Action::OpenExternal(url) => self.open_external_url(&url),
             Action::CopyCommitHash => self.copy_commit_sha(),
@@ -15264,6 +15445,25 @@ fn open_external(url: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("没能调起浏览器：{error}喵~"))
+}
+
+/// 标签列表变成 sha -> 标签名 的小字典，提交页一眼就知道哪个提交被打了 tag 喵~
+fn build_tag_map(tags: &[Tag]) -> HashMap<String, Vec<String>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for tag in tags {
+        let sha = tag.commit.sha.trim();
+        if sha.is_empty() || tag.name.trim().is_empty() {
+            continue;
+        }
+        map.entry(sha.to_string())
+            .or_default()
+            .push(tag.name.clone());
+    }
+    for names in map.values_mut() {
+        names.sort();
+        names.dedup();
+    }
+    map
 }
 
 #[cfg(test)]

@@ -508,6 +508,9 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, _hits: &
 }
 
 fn hints_for(app: &App) -> &'static str {
+    if app.releases_fullscreen && app.page == Page::Repo {
+        return "j/k 挑发行版  g/G 首尾  Enter 看详情  o GitHub  / 筛选  F/Esc 退出全屏喵~";
+    }
     if app.tree_fullscreen && app.page == Page::Repo {
         return "j/k 滚动    g/G 首尾    PgUp/PgDn 翻页    F/Esc 退出全屏喵~";
     }
@@ -556,9 +559,7 @@ fn hints_for(app: &App) -> &'static str {
         Page::CommitDetail => {
             "j/k 滚说明  Tab 选文件  Enter 看 diff  o GitHub  y 复制哈希  r 刷新  Esc 回提交列表喵~"
         }
-        Page::CommitFile => {
-            "j/k 滚动 diff  PgUp/PgDn 翻页  g/G 首尾  o GitHub  Esc 返回喵~"
-        }
+        Page::CommitFile => "j/k 滚动 diff  PgUp/PgDn 翻页  g/G 首尾  o GitHub  Esc 返回喵~",
         Page::ReleaseDetail => {
             "j/k 挑文件  Enter 下载  y 复制链接  e 编辑  D 删附件  o GitHub  PgUp/PgDn 说明喵~"
         }
@@ -4614,6 +4615,12 @@ fn draw_repo_page(
     app.layout.page_releases = Rect::default();
     app.layout.page_readme = Rect::default();
 
+    if app.releases_fullscreen {
+        app.layout.page_releases = inner;
+        draw_releases_fullscreen(frame, app, theme, &repo, inner, hits);
+        return;
+    }
+
     if app.tree_fullscreen {
         app.layout.page_tree = inner;
         draw_file_tree_panel(frame, app, theme, &repo, inner, hits);
@@ -5699,7 +5706,7 @@ fn draw_release_page(
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.height < 10 {
+    if inner.height < 12 || inner.width < 36 {
         draw_center_message(
             frame,
             theme,
@@ -5710,6 +5717,7 @@ fn draw_release_page(
         return;
     }
 
+    // 顶栏：返回、标题、刷新，和别的小页面保持一致喵~
     let back_label = icons::label(icons::BACK, "返回喵~");
     let back_width = format::text_width(&back_label) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
@@ -5756,63 +5764,67 @@ fn draw_release_page(
     } else {
         theme.color("blue")
     };
-    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 3);
-    fill(frame, hero, theme.color("mantle"));
-    fill(frame, Rect::new(hero.x, hero.y, 1, hero.height), accent);
-    let hero_x = inner.x + 2;
-    let hero_width = inner.width.saturating_sub(3);
-
-    let tag_text = format::truncate(&release.tag_name, (inner.width / 3).max(6) as usize);
-    let pill = release_tag_pill(theme, &tag_text, accent);
-    let tag_width = format::text_width(&tag_text) as u16 + 2;
-    let title = format::truncate(
-        release.title(),
-        hero_width.saturating_sub(tag_width + 2) as usize,
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            pill,
-            Span::styled("  ", Style::default()),
-            Span::styled(
-                title,
-                Style::default()
-                    .fg(theme.color("text"))
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ])),
-        Rect::new(hero_x, inner.y + 1, hero_width, 1),
-    );
-
     let total_downloads: u64 = release
         .assets
         .iter()
         .map(|asset| asset.download_count)
         .sum();
-    let mut stats = Vec::new();
+
+    // 发行版名片：圆角卡片 + 左侧亮色小竖条，标签和标题排排坐喵~
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 6);
+    fill(frame, hero, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
+    );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+    let tag_max = (hero_width / 4).max(6) as usize;
+    let tag_text = format::truncate(&release.tag_name, tag_max);
+    let tag_width = format::text_width(&tag_text) as u16 + 3;
+    let mut heading = vec![
+        release_tag_pill(theme, &tag_text, accent),
+        Span::styled("  ", Style::default()),
+        Span::styled(
+            format::truncate(
+                &format::clean_text(release.title()),
+                hero_width.saturating_sub(tag_width + 22) as usize,
+            ),
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+    ];
     if app.release_selected == 0 {
-        stats.push(release_badge(icons::SPARKLE, "最新", theme.color("green")));
+        heading.push(release_badge(icons::SPARKLE, "最新", theme.color("green")));
     }
     if release.prerelease {
-        stats.push(release_badge(icons::CLOCK, "预发布", theme.color("peach")));
+        heading.push(release_badge(icons::CLOCK, "预发布", theme.color("peach")));
     }
     if release.draft {
-        stats.push(release_badge(icons::WARNING, "草稿", theme.color("red")));
+        heading.push(release_badge(icons::WARNING, "草稿", theme.color("red")));
     }
-    stats.push(Span::styled(
-        format!(
-            "  {} {}  ·  {} {} 个附件  ·  {} 总下载 {}",
-            icons::CLOCK,
-            format::relative_time(release.date()),
-            icons::ARCHIVE,
-            release.assets.len(),
-            icons::DOWNLOAD,
-            total_downloads
-        ),
-        Style::default().fg(theme.color("subtext0")),
-    ));
     frame.render_widget(
-        Paragraph::new(Line::from(stats)),
-        Rect::new(hero_x, inner.y + 2, hero_width, 1),
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+    let stats = format!(
+        "{} {}  ·  {} {} 个附件  ·  {} {} 次下载",
+        icons::CLOCK,
+        format::relative_time(release.date()),
+        icons::ARCHIVE,
+        release.assets.len(),
+        icons::DOWNLOAD,
+        format::human_count(total_downloads)
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(&stats, hero_width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
     );
 
     let mut button_x = hero_x;
@@ -5823,7 +5835,7 @@ fn draw_release_page(
         app,
         theme,
         hits,
-        Rect::new(button_x, inner.y + 3, open_width, 1),
+        Rect::new(button_x, hero.y + 3, open_width, 1),
         &open_label,
         Action::OpenReleasePage(app.release_selected),
         false,
@@ -5837,7 +5849,7 @@ fn draw_release_page(
             app,
             theme,
             hits,
-            Rect::new(button_x, inner.y + 3, source_width, 1),
+            Rect::new(button_x, hero.y + 3, source_width, 1),
             &source_label,
             Action::DownloadSource,
             false,
@@ -5853,26 +5865,38 @@ fn draw_release_page(
                 app,
                 theme,
                 hits,
-                Rect::new(button_x, inner.y + 3, edit_width, 1),
+                Rect::new(button_x, hero.y + 3, edit_width, 1),
                 &edit_label,
                 Action::EditRelease,
                 true,
             );
         }
     }
-    fill(
-        frame,
-        Rect::new(inner.x, inner.y + 4, inner.width, 1),
-        theme.color("surface0"),
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!(
+                "{} Enter 下载选中附件  ·  / 搜附件  ·  y 复制链接{}",
+                icons::INFO,
+                if own {
+                    "  ·  e 编辑  ·  D 删附件"
+                } else {
+                    ""
+                }
+            ),
+            hero_width as usize,
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 4, hero_width, 1),
     );
 
+    let content_top = hero.y + hero.height + 1;
     let content = Rect::new(
         inner.x,
-        inner.y + 5,
+        content_top,
         inner.width,
-        inner.height.saturating_sub(5),
+        (inner.y + inner.height).saturating_sub(content_top),
     );
-    if content.height < 3 {
+    if content.height < 4 {
         return;
     }
     let left_width = if content.width >= 90 {
@@ -5888,20 +5912,31 @@ fn draw_release_page(
         content.height,
     );
 
+    // 发行说明：圆角面板，底部留一行小抄喵~
     app.layout.detail = left;
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::BOOK, "发行说明喵~")).style(
-            Style::default()
-                .fg(theme.color("overlay0"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(left.x, left.y, left.width, 1),
-    );
+    let notes_block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::BOOK),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "发行说明喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    frame.render_widget(notes_block.clone(), left);
+    let notes_inner = notes_block.inner(left);
     let body_rect = Rect::new(
-        left.x,
-        left.y + 2,
-        left.width,
-        left.height.saturating_sub(2),
+        notes_inner.x + 1,
+        notes_inner.y,
+        notes_inner.width.saturating_sub(2),
+        notes_inner.height.saturating_sub(1),
     );
     let body_text = release
         .body
@@ -5916,70 +5951,64 @@ fn draw_release_page(
         Paragraph::new(Text::from(lines)).scroll((app.release_scroll, 0)),
         body_rect,
     );
-
-    if right.width < 10 {
-        return;
-    }
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::DOWNLOAD, "附带文件喵~")).style(
-            Style::default()
-                .fg(theme.color("overlay0"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(right.x, right.y, right.width.saturating_sub(22), 1),
-    );
-    frame.render_widget(
-        Paragraph::new(format!(
-            "{} 个 · {} 次下载",
-            release.assets.len(),
-            total_downloads
-        ))
-        .alignment(Alignment::Right)
-        .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(right.x, right.y, right.width, 1),
-    );
-    let asset_indices = app.release_asset_indices();
-    let has_asset = !asset_indices.is_empty();
-    let mut button_right = right.x + right.width;
-    if own && has_asset {
-        let delete_label = icons::label(icons::TRASH, "删附件 D");
-        let delete_width = format::text_width(&delete_label) as u16 + 4;
-        if button_right >= right.x + delete_width + 2 {
-            button_right -= delete_width;
-            draw_button(
-                frame,
-                app,
-                theme,
-                hits,
-                Rect::new(button_right, right.y + 2, delete_width, 1),
-                &delete_label,
-                Action::DeleteReleaseAsset,
-                false,
-            );
-            button_right = button_right.saturating_sub(3);
-        }
-    }
-    let copy_label = icons::label(icons::COPY, "复制链接 y");
-    let copy_width = format::text_width(&copy_label) as u16 + 4;
-    if has_asset && button_right >= right.x + copy_width {
-        button_right -= copy_width;
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(button_right, right.y + 2, copy_width, 1),
-            &copy_label,
-            Action::CopyAssetUrl {
-                asset: app.release_asset_selected,
-            },
-            false,
+    if notes_inner.height > 0 {
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "j/k 滚动说明  ·  PgUp/PgDn 翻页喵~",
+                notes_inner.width as usize,
+            ))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(
+                notes_inner.x,
+                notes_inner.y + notes_inner.height.saturating_sub(1),
+                notes_inner.width,
+                1,
+            ),
         );
     }
+
+    if right.width < 12 {
+        return;
+    }
+    let asset_indices = app.release_asset_indices();
+    let has_asset = !asset_indices.is_empty();
+    let assets_block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::DOWNLOAD),
+                Style::default().fg(theme.color("blue")),
+            ),
+            Span::styled(
+                "附带文件喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    " {} 个 · {} 次下载 ",
+                    release.assets.len(),
+                    format::human_count(total_downloads)
+                ),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(assets_block.clone(), right);
+    let asset_inner = assets_block.inner(right);
+    let filter_rect = Rect::new(
+        asset_inner.x + 1,
+        asset_inner.y,
+        asset_inner.width.saturating_sub(2),
+        1,
+    );
     draw_filter_line(
         frame,
         theme,
-        Rect::new(right.x, right.y + 1, right.width, 1),
+        filter_rect,
         hits,
         &app.release_asset_filter,
         app.release_asset_filter_focus,
@@ -5987,11 +6016,54 @@ fn draw_release_page(
         Action::ReleaseAssetFilterFocus,
         "搜附件名喵~",
     );
+    let mut button_right = filter_rect.x + filter_rect.width;
+    if asset_inner.height >= 3 {
+        if own && has_asset {
+            let delete_label = icons::label(icons::TRASH, "删附件 D");
+            let delete_width = format::text_width(&delete_label) as u16 + 4;
+            if button_right >= filter_rect.x + delete_width + 2 {
+                button_right -= delete_width;
+                draw_button(
+                    frame,
+                    app,
+                    theme,
+                    hits,
+                    Rect::new(button_right, filter_rect.y + 1, delete_width, 1),
+                    &delete_label,
+                    Action::DeleteReleaseAsset,
+                    false,
+                );
+                button_right = button_right.saturating_sub(3);
+            }
+        }
+        let copy_label = icons::label(icons::COPY, "复制链接 y");
+        let copy_width = format::text_width(&copy_label) as u16 + 4;
+        if has_asset && button_right >= filter_rect.x + copy_width {
+            button_right -= copy_width;
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(button_right, filter_rect.y + 1, copy_width, 1),
+                &copy_label,
+                Action::CopyAssetUrl {
+                    asset: app.release_asset_selected,
+                },
+                false,
+            );
+        }
+    }
+    let assets_top = filter_rect.y + 2;
     let assets_rect = Rect::new(
-        right.x,
-        right.y + 3,
-        right.width,
-        right.height.saturating_sub(4),
+        filter_rect.x,
+        assets_top,
+        filter_rect.width,
+        asset_inner
+            .y
+            .saturating_add(asset_inner.height)
+            .saturating_sub(assets_top)
+            .saturating_sub(1),
     );
     app.layout.page_releases = assets_rect;
     if release.assets.is_empty() {
@@ -6049,10 +6121,16 @@ fn draw_release_page(
                 theme.color("surface0")
             },
         );
-        if selected {
-            fill(frame, Rect::new(rect.x, rect.y, 1, 2), theme.color("blue"));
-        }
-        let name_width = rect.width.saturating_sub(16) as usize;
+        fill(
+            frame,
+            Rect::new(rect.x, rect.y, 1, 2),
+            if selected {
+                theme.color("blue")
+            } else {
+                theme.color("surface2")
+            },
+        );
+        let name_width = rect.width.saturating_sub(18) as usize;
         let clean_name = format::clean_text(&asset.name);
         let name = if selected {
             format::marquee(&clean_name, name_width, app.release_asset_scroll)
@@ -6067,13 +6145,13 @@ fn draw_release_page(
                 ),
                 Span::styled(name, Style::default().fg(theme.color("text"))),
             ])),
-            Rect::new(rect.x + 2, y, rect.width.saturating_sub(2), 1),
+            Rect::new(rect.x + 2, y, rect.width.saturating_sub(3), 1),
         );
         frame.render_widget(
             Paragraph::new(format!("{} 次", asset.download_count))
                 .alignment(Alignment::Right)
                 .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(rect.x, y, rect.width.saturating_sub(1), 1),
+            Rect::new(rect.x, y, rect.width.saturating_sub(2), 1),
         );
         let kind = release_asset_kind(asset);
         frame.render_widget(
@@ -6084,7 +6162,7 @@ fn draw_release_page(
                 format::format_size(asset.size)
             ))
             .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(rect.x + 2, y + 1, rect.width.saturating_sub(2), 1),
+            Rect::new(rect.x + 2, y + 1, rect.width.saturating_sub(3), 1),
         );
         register(hits, rect, action);
     }
@@ -6102,12 +6180,12 @@ fn draw_release_page(
     }
     footer.push_str("喵~");
     frame.render_widget(
-        Paragraph::new(format::truncate(&footer, right.width as usize))
+        Paragraph::new(format::truncate(&footer, asset_inner.width as usize))
             .style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(
-            right.x,
-            right.y + right.height.saturating_sub(1),
-            right.width,
+            asset_inner.x,
+            asset_inner.y + asset_inner.height.saturating_sub(1),
+            asset_inner.width,
             1,
         ),
     );
@@ -7153,6 +7231,28 @@ fn ci_ball(status: Option<&String>, theme: &Theme) -> Span<'static> {
     Span::styled(" \u{25cf} ", Style::default().fg(theme.color(color)))
 }
 
+/// 提交身上的标签小胶囊：浅浅的底色配紫色字，乖乖排在作者时间后面喵~
+fn commit_tag_spans(theme: &Theme, tags: &[String], budget: u16) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut used = 0u16;
+    for tag in tags.iter().take(4) {
+        let label = format!("{}{} ", icons::TAG, tag);
+        let width = format::text_width(&label) as u16;
+        if used + width > budget {
+            break;
+        }
+        used += width + 1;
+        spans.push(Span::styled(
+            format!(" {label}"),
+            Style::default()
+                .fg(theme.color("mauve"))
+                .bg(theme.color("surface1")),
+        ));
+        spans.push(Span::raw(" "));
+    }
+    spans
+}
+
 fn draw_commit_list(
     frame: &mut Frame,
     app: &mut App,
@@ -7256,7 +7356,7 @@ fn draw_commit_list(
             Rect::new(body.x + 1, y, body.width.saturating_sub(1), 1),
         );
         let meta = format!(
-            "   {} · {}",
+            "   {} · {}  ",
             if commit.author_name().is_empty() {
                 "未知"
             } else {
@@ -7264,21 +7364,28 @@ fn draw_commit_list(
             },
             format::relative_time(commit.date())
         );
+        let row_width = body.width.saturating_sub(1);
+        let meta_width = format::text_width(&meta) as u16;
+        let mut meta_spans = vec![Span::styled(
+            format::truncate(&meta, row_width as usize),
+            Style::default().fg(theme.color("overlay0")),
+        )];
+        if meta_width < row_width {
+            meta_spans.extend(commit_tag_spans(
+                theme,
+                app.commit_tags_for(&commit.sha),
+                row_width - meta_width,
+            ));
+        }
         frame.render_widget(
-            Paragraph::new(format::truncate(&meta, body.width as usize))
-                .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(body.x + 1, y + 1, body.width.saturating_sub(1), 1),
+            Paragraph::new(Line::from(meta_spans)),
+            Rect::new(body.x + 1, y + 1, row_width, 1),
         );
         register(hits, rect, Action::SelectCommit(position));
     }
     if status_height > 0 {
         let page_size = app.config.commit_limit.clamp(10, 100);
-        let status = Rect::new(
-            body.x,
-            body.y + body.height - status_height,
-            body.width,
-            1,
-        );
+        let status = Rect::new(body.x, body.y + body.height - status_height, body.width, 1);
         let (text, color) = if app
             .commits_loading
             .as_ref()
@@ -7340,16 +7447,23 @@ fn draw_commit_detail(
         );
         return;
     };
+    let mut head = vec![
+        ci_ball(app.commit_statuses.get(&commit.sha), theme),
+        Span::styled(
+            format!("{} {}", icons::COMMIT, commit.short_sha()),
+            Style::default()
+                .fg(theme.color("peach"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+    ];
+    head.extend(commit_tag_spans(
+        theme,
+        app.commit_tags_for(&commit.sha),
+        inner.width.saturating_sub(18),
+    ));
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            ci_ball(app.commit_statuses.get(&commit.sha), theme),
-            Span::styled(
-                format!("{} {}", icons::COMMIT, commit.short_sha()),
-                Style::default()
-                    .fg(theme.color("peach"))
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ])),
+        Paragraph::new(Line::from(head)),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     let mut y = inner.y + 1;
@@ -7683,6 +7797,23 @@ fn draw_commit_detail_page(
         Paragraph::new(Line::from(meta)),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
+    // 有标签就单独占一行，标签名字长也不怕挤到别的信息喵~
+    let commit_tags = app.commit_tags_for(&commit.sha);
+    if !commit_tags.is_empty() {
+        let mut tag_line = vec![Span::styled(
+            format!("{} 标签 ", icons::TAG),
+            Style::default().fg(theme.color("overlay0")),
+        )];
+        tag_line.extend(commit_tag_spans(
+            theme,
+            commit_tags,
+            inner.width.saturating_sub(8),
+        ));
+        frame.render_widget(
+            Paragraph::new(Line::from(tag_line)),
+            Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        );
+    }
 
     let bottom = inner.y + inner.height;
     let content_top = inner.y + 3;
@@ -7793,8 +7924,11 @@ fn draw_commit_detail_page(
         app.layout.detail = msg_list;
         if message.is_empty() {
             frame.render_widget(
-                Paragraph::new(format::truncate("这条提交没有写说明喵~", msg_list.width as usize))
-                    .style(Style::default().fg(theme.color("overlay0"))),
+                Paragraph::new(format::truncate(
+                    "这条提交没有写说明喵~",
+                    msg_list.width as usize,
+                ))
+                .style(Style::default().fg(theme.color("overlay0"))),
                 Rect::new(msg_list.x, msg_list.y, msg_list.width, 1),
             );
         } else {
@@ -8260,7 +8394,8 @@ fn draw_commit_file_page(
             bottom.saturating_sub(content_top),
         )
     };
-    let diff_lines: Vec<(String, Color)> = match patch.as_deref().filter(|patch| !patch.is_empty()) {
+    let diff_lines: Vec<(String, Color)> = match patch.as_deref().filter(|patch| !patch.is_empty())
+    {
         Some(patch) => patch
             .lines()
             .map(|line| {
@@ -11113,32 +11248,43 @@ fn draw_releases_panel(
     if inner.height == 0 {
         return;
     }
-    let publish = icons::label(icons::TAG, "发布喵~");
-    let publish_width = format::text_width(&publish) as u16 + 4;
-    let show_publish =
-        app.is_own_repo(repo) && inner.width > publish_width + 16 && inner.height >= 2;
-    if show_publish {
+    let mut right = inner.x + inner.width;
+    let full = icons::label(icons::EXPAND, "全屏喵~");
+    let full_width = format::text_width(&full) as u16 + 4;
+    let show_full = inner.width > full_width + 20 && inner.height >= 2;
+    if show_full {
+        right = right.saturating_sub(full_width);
         draw_button(
             frame,
             app,
             theme,
             hits,
-            Rect::new(
-                inner.x + inner.width.saturating_sub(publish_width),
-                inner.y,
-                publish_width,
-                1,
-            ),
+            Rect::new(right, inner.y, full_width, 1),
+            &full,
+            Action::ToggleReleasesFullscreen,
+            false,
+        );
+        right = right.saturating_sub(1);
+    }
+    let publish = icons::label(icons::TAG, "发布喵~");
+    let publish_width = format::text_width(&publish) as u16 + 4;
+    let show_publish =
+        app.is_own_repo(repo) && inner.width > publish_width + 20 && inner.height >= 2;
+    if show_publish && right > inner.x + publish_width {
+        right = right.saturating_sub(publish_width);
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(right, inner.y, publish_width, 1),
             &publish,
             Action::OpenPublishRelease,
             false,
         );
+        right = right.saturating_sub(1);
     }
-    let filter_width = if show_publish {
-        inner.width.saturating_sub(publish_width + 1)
-    } else {
-        inner.width
-    };
+    let filter_width = right.saturating_sub(inner.x);
     draw_filter_line(
         frame,
         theme,
@@ -11259,6 +11405,308 @@ fn draw_releases_panel(
             Rect::new(rect.x, rect.y, rect.width.saturating_sub(1), 1),
         );
         register(hits, rect, action);
+    }
+}
+
+/// 发行版面板的全屏小天地：顶部一张信息卡，下面一排软乎乎的发行版卡片喵~
+fn draw_releases_fullscreen(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    repo: &Repo,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    fill(frame, area, theme.color("base"));
+    register(hits, area, Action::FocusRepoPane(RepoPane::Releases));
+    if area.width < 36 || area.height < 11 {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            "这里有点挤喵~",
+            "把终端拉大一点，全屏发行版才摆得开喵~",
+        );
+        return;
+    }
+
+    let total_assets: usize = app
+        .releases
+        .iter()
+        .map(|release| release.assets.len())
+        .sum();
+    let total_downloads: u64 = app
+        .releases
+        .iter()
+        .flat_map(|release| release.assets.iter())
+        .map(|asset| asset.download_count)
+        .sum();
+
+    // 顶部信息卡：标题、按钮、统计和筛选都在这里喵~
+    let header = Rect::new(area.x, area.y, area.width, 5);
+    fill(frame, header, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("surface1"))),
+        header,
+    );
+    let hx = header.x + 2;
+    let hw = header.width.saturating_sub(4);
+    let exit_label = icons::label(icons::BACK, "退出全屏");
+    let exit_width = format::text_width(&exit_label) as u16 + 4;
+    let exit_x = header.x + header.width.saturating_sub(exit_width + 2);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(exit_x, header.y + 1, exit_width, 1),
+        &exit_label,
+        Action::ToggleReleasesFullscreen,
+        true,
+    );
+    let mut right = exit_x.saturating_sub(1);
+    let refresh_label = icons::label(icons::REFRESH, "刷新");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 2;
+    if right > hx + 28 {
+        let refresh_x = right.saturating_sub(refresh_width);
+        draw_plain_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(refresh_x, header.y + 1, refresh_width, 1),
+            &refresh_label,
+            Action::Refresh,
+        );
+        right = refresh_x.saturating_sub(1);
+    }
+    if app.is_own_repo(repo) {
+        let publish = icons::label(icons::TAG, "发布");
+        let publish_width = format::text_width(&publish) as u16 + 4;
+        if right > hx + publish_width + 20 {
+            let publish_x = right.saturating_sub(publish_width);
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(publish_x, header.y + 1, publish_width, 1),
+                &publish,
+                Action::OpenPublishRelease,
+                false,
+            );
+            right = publish_x.saturating_sub(1);
+        }
+    }
+    let title_width = right.saturating_sub(hx + 1);
+    if title_width > 8 {
+        let title = format!("{} 发行版全屏  ·  {}", icons::TAG, repo.display_full_name());
+        frame.render_widget(
+            Paragraph::new(format::truncate(&title, title_width as usize)).style(
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Rect::new(hx, header.y + 1, title_width, 1),
+        );
+    }
+    let mut stats = format!(
+        "{} 个发行版  ·  {} 个附件  ·  {} 次下载",
+        app.releases.len(),
+        total_assets,
+        format::human_count(total_downloads)
+    );
+    if let Some(loading) = app
+        .releases_loading
+        .as_ref()
+        .filter(|name| name.as_str() == repo.display_full_name())
+    {
+        let _ = loading;
+        stats.push_str(&format!("  ·  {} 刷新中", app.spinner()));
+    }
+    stats.push_str(&format!(
+        "  ·  {} 保存到 {}",
+        icons::DOWNLOAD,
+        app.download_path_label()
+    ));
+    frame.render_widget(
+        Paragraph::new(format::truncate(&stats, hw as usize))
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hx, header.y + 2, hw, 1),
+    );
+    draw_filter_line(
+        frame,
+        theme,
+        Rect::new(hx, header.y + 3, hw, 1),
+        hits,
+        &app.release_filter,
+        app.release_filter_focus,
+        app.hover.as_ref() == Some(&Action::ReleaseFilterFocus),
+        Action::ReleaseFilterFocus,
+        "按 / 搜发行版喵~",
+    );
+
+    let body = Rect::new(
+        area.x,
+        header.y + 6,
+        area.width,
+        area.height.saturating_sub(6),
+    );
+    if body.height < 3 || body.width < 20 {
+        return;
+    }
+    if app.releases.is_empty() {
+        draw_center_message(
+            frame,
+            theme,
+            body,
+            "还没有发行版喵~",
+            "等作者发一个，或者按 r 再刷新一下嘛喵~",
+        );
+        return;
+    }
+    let indices = app.visible_release_indices();
+    if indices.is_empty() {
+        draw_center_message(
+            frame,
+            theme,
+            body,
+            "没找到发行版喵~",
+            "按 / 改改关键词，或者按 Esc 离开筛选喵~",
+        );
+        return;
+    }
+
+    // 每张卡片两行，再空一行留呼吸感喵~
+    let stride = 3u16;
+    let rows = (body.height / stride).max(1) as usize;
+    let selected_pos = indices
+        .iter()
+        .position(|index| *index == app.release_selected)
+        .unwrap_or(0);
+    let mut start = (app.page_scroll as usize).min(indices.len().saturating_sub(rows));
+    if selected_pos < start {
+        start = selected_pos;
+    } else if selected_pos >= start + rows {
+        start = selected_pos + 1 - rows;
+    }
+    app.page_scroll = start as u16;
+    app.page_scroll_max = indices.len().saturating_sub(rows) as u16;
+    let end = (start + rows).min(indices.len());
+    for (offset, index) in indices[start..end].iter().copied().enumerate() {
+        let release = &app.releases[index];
+        let y = body.y + offset as u16 * stride;
+        let card = Rect::new(body.x, y, body.width, 2);
+        let action = Action::OpenReleaseDetail(index);
+        let selected = index == app.release_selected;
+        let hovered = app.hover.as_ref() == Some(&action);
+        let accent = if release.draft {
+            theme.color("red")
+        } else if release.prerelease {
+            theme.color("mauve")
+        } else {
+            theme.color("blue")
+        };
+        fill(
+            frame,
+            card,
+            if selected {
+                theme.color("surface1")
+            } else if hovered {
+                theme.color("surface0")
+            } else {
+                theme.color("mantle")
+            },
+        );
+        fill(
+            frame,
+            Rect::new(card.x, card.y, 1, card.height),
+            if selected || hovered {
+                accent
+            } else {
+                theme.color("surface1")
+            },
+        );
+        let tag_max = (card.width / 4).max(6) as usize;
+        let tag_text = format::truncate(&release.tag_name, tag_max);
+        let mut title = vec![
+            Span::styled(
+                format!("{} ", icons::TAG),
+                Style::default().fg(theme.color("peach")),
+            ),
+            release_tag_pill(theme, &tag_text, accent),
+            Span::styled("  ", Style::default()),
+        ];
+        if index == 0 {
+            title.push(release_badge(icons::SPARKLE, "最新", theme.color("green")));
+        }
+        if release.prerelease {
+            title.push(release_badge(icons::CLOCK, "预发布", theme.color("peach")));
+        }
+        if release.draft {
+            title.push(release_badge(icons::WARNING, "草稿", theme.color("red")));
+        }
+        let badge_width = if index == 0 { 11 } else { 0 }
+            + if release.prerelease { 13 } else { 0 }
+            + if release.draft { 11 } else { 0 };
+        let name_max = card
+            .width
+            .saturating_sub(tag_max as u16 + badge_width + 22)
+            .max(6) as usize;
+        title.push(Span::styled(
+            format::truncate(&format::clean_text(release.title()), name_max),
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ));
+        frame.render_widget(
+            Paragraph::new(Line::from(title)),
+            Rect::new(card.x + 2, card.y, card.width.saturating_sub(16), 1),
+        );
+        frame.render_widget(
+            Paragraph::new(format::relative_time(release.date()))
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(card.x, card.y, card.width.saturating_sub(3), 1),
+        );
+
+        let downloads: u64 = release
+            .assets
+            .iter()
+            .map(|asset| asset.download_count)
+            .sum();
+        let summary = release
+            .body
+            .as_deref()
+            .map(format::clean_text)
+            .map(|body| body.trim().to_string())
+            .filter(|body| !body.is_empty())
+            .unwrap_or_else(|| "没有写发行说明喵~".to_string());
+        let meta = format!(
+            "{} {} 个附件 · {} 次下载",
+            icons::ARCHIVE,
+            release.assets.len(),
+            format::human_count(downloads)
+        );
+        let meta_width = format::text_width(&meta) as u16;
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &summary,
+                card.width.saturating_sub(meta_width + 5) as usize,
+            ))
+            .style(Style::default().fg(theme.color("subtext0"))),
+            Rect::new(card.x + 2, card.y + 1, card.width.saturating_sub(2), 1),
+        );
+        frame.render_widget(
+            Paragraph::new(meta)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(card.x, card.y + 1, card.width.saturating_sub(3), 1),
+        );
+        register(hits, card, action);
     }
 }
 
@@ -13946,7 +14394,11 @@ fn draw_repo_stats_page(
         ));
     }
     meta.push(Span::styled(
-        format!("{} {}", icons::CLOCK, format::relative_time(&repo.updated_at)),
+        format!(
+            "{} {}",
+            icons::CLOCK,
+            format::relative_time(&repo.updated_at)
+        ),
         Style::default().fg(theme.color("overlay0")),
     ));
     frame.render_widget(
@@ -14167,7 +14619,11 @@ fn draw_repo_language_panel(frame: &mut Frame, app: &mut App, theme: &Theme, are
             .border_style(Style::default().fg(theme.color("surface1"))),
         area,
     );
-    let total: u64 = app.repo_languages.iter().map(|language| language.bytes).sum();
+    let total: u64 = app
+        .repo_languages
+        .iter()
+        .map(|language| language.bytes)
+        .sum();
     let busy = app.repo_languages_loading.is_some();
     let note = if busy {
         format!(
@@ -14263,13 +14719,7 @@ fn draw_repo_language_panel(frame: &mut Frame, app: &mut App, theme: &Theme, are
     }
 }
 
-fn draw_repo_fact_panel(
-    frame: &mut Frame,
-    app: &App,
-    theme: &Theme,
-    area: Rect,
-    repo: &Repo,
-) {
+fn draw_repo_fact_panel(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, repo: &Repo) {
     if area.height < 4 || area.width < 20 {
         return;
     }
@@ -14303,7 +14753,11 @@ fn draw_repo_fact_panel(
         .unwrap_or_else(|| "未标注喵~".to_string());
     let rows: [(&str, &str, String, Color); 6] = [
         (
-            if repo.private { icons::LOCK } else { icons::GLOBE },
+            if repo.private {
+                icons::LOCK
+            } else {
+                icons::GLOBE
+            },
             "可见性",
             if repo.private {
                 "私有".to_string()
@@ -14397,12 +14851,7 @@ fn draw_repo_fact_panel(
         draw_topic_chips(
             frame,
             theme,
-            Rect::new(
-                area.x + 2,
-                block_y + 1,
-                area.width.saturating_sub(4),
-                1,
-            ),
+            Rect::new(area.x + 2, block_y + 1, area.width.saturating_sub(4), 1),
             &repo.topics,
         );
         block_y += 2;
@@ -14416,10 +14865,7 @@ fn draw_repo_fact_panel(
                     format!("{} ", icons::PALETTE),
                     Style::default().fg(theme.color("sapphire")),
                 ),
-                Span::styled(
-                    "语言色带喵~",
-                    Style::default().fg(theme.color("overlay0")),
-                ),
+                Span::styled("语言色带喵~", Style::default().fg(theme.color("overlay0"))),
             ])),
             Rect::new(area.x + 2, block_y, area.width.saturating_sub(4), 1),
         );
@@ -14427,12 +14873,7 @@ fn draw_repo_fact_panel(
             frame,
             app,
             theme,
-            Rect::new(
-                area.x + 2,
-                block_y + 1,
-                area.width.saturating_sub(4),
-                1,
-            ),
+            Rect::new(area.x + 2, block_y + 1, area.width.saturating_sub(4), 1),
         );
     }
 }
@@ -14461,7 +14902,11 @@ fn draw_language_strip(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) 
     if area.width < 8 || area.height == 0 {
         return;
     }
-    let total: u64 = app.repo_languages.iter().map(|language| language.bytes).sum();
+    let total: u64 = app
+        .repo_languages
+        .iter()
+        .map(|language| language.bytes)
+        .sum();
     if total == 0 {
         return;
     }
@@ -21737,7 +22182,10 @@ mod tests {
         assert!(compact.contains("仓库总统计"), "要有总统计标题");
         assert!(compact.contains("me/demo"), "要显示仓库全名");
         assert!(compact.contains("语言占比"), "要保留语言占比面板");
-        assert!(compact.contains("Rust") && compact.contains("90.0%"), "语言条要有百分比");
+        assert!(
+            compact.contains("Rust") && compact.contains("90.0%"),
+            "语言条要有百分比"
+        );
         assert!(compact.contains("仓库档案"), "右边要摆仓库档案");
         assert!(compact.contains("1.2k"), "星标卡片要有数字");
         assert!(
@@ -21750,7 +22198,11 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let strip_row = buffer_text(buffer)
             .lines()
-            .position(|line| line.split_whitespace().collect::<String>().contains("语言色带喵~"))
+            .position(|line| {
+                line.split_whitespace()
+                    .collect::<String>()
+                    .contains("语言色带喵~")
+            })
             .expect("language strip title");
         let colors: std::collections::HashSet<_> = (0..buffer.area.width)
             .filter_map(|x| buffer.cell((x, strip_row as u16 + 1)).map(|cell| cell.bg))
@@ -21759,8 +22211,9 @@ mod tests {
 
         // 窄一点的终端也不要炸，卡片会让位给面板喵~
         for (width, height) in [(78, 22), (160, 44)] {
-            let mut small = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
-                .expect("test terminal");
+            let mut small =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                    .expect("test terminal");
             small
                 .draw(|frame| draw(frame, &mut app))
                 .expect("render compact repo stats");
@@ -22189,9 +22642,8 @@ mod tests {
         app.handle_action(hit.action);
         assert_eq!(app.page, Page::CommitFile, "diff 要是整屏页面");
         assert_eq!(app.overlay, None, "不该再是浮窗");
-        let mut diff_terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))
-                .expect("test terminal");
+        let mut diff_terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))
+            .expect("test terminal");
         diff_terminal
             .draw(|frame| draw(frame, &mut app))
             .expect("render diff page");
@@ -22311,8 +22763,9 @@ mod tests {
         // 小终端也别炸，缩起来照样是整屏喵~
         for (width, height) in [(76, 24), (180, 50)] {
             app.commit_scroll = 0;
-            let mut small = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
-                .expect("test terminal");
+            let mut small =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                    .expect("test terminal");
             small
                 .draw(|frame| draw(frame, &mut app))
                 .expect("render compact commit detail");
