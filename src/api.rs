@@ -116,6 +116,21 @@ impl ApiClient {
         self.get_public_with_fallback(&url)
     }
 
+    /// 看某个用户公开的星标仓库，别人的也能悄悄瞄一眼喵~
+    pub fn user_starred(&self, login: &str) -> Result<Vec<Repo>, String> {
+        let url = format!(
+            "{API}/users/{}/starred?per_page=100&sort=created&direction=desc",
+            percent_encode(login)
+        );
+        self.get_public_pages(&url)
+    }
+
+    /// 仓库的星标者名单，GitHub 一次最多给 100 位喵~
+    pub fn stargazers(&self, full_name: &str) -> Result<Vec<User>, String> {
+        let url = format!("{API}/repos/{full_name}/stargazers?per_page=100");
+        self.get_public_with_fallback(&url)
+    }
+
     pub fn user_repositories(&self, login: &str) -> Result<Vec<Repo>, String> {
         let login = percent_encode(login);
         let mut all = Vec::new();

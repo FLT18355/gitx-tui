@@ -54,6 +54,10 @@ pub enum Page {
     Files,
     Network,
     Forks,
+    /// 某个用户的星标仓库：整屏慢慢逛喵~
+    UserStars,
+    /// 仓库星标者名单：整屏看谁点了星星喵~
+    Stargazers,
     /// 仓库总统计：全屏看一个仓库的语言占比和一堆小数字喵~
     RepoStats,
     LocalClones,
@@ -88,6 +92,8 @@ impl Page {
             | Self::Files
             | Self::Network
             | Self::Forks
+            | Self::UserStars
+            | Self::Stargazers
             | Self::RepoStats
             | Self::Settings
             | Self::Insights => None,
@@ -136,6 +142,8 @@ impl Page {
             Self::Files => "文件预览喵~",
             Self::Network => "社交网络喵~",
             Self::Forks => "Fork 喵~",
+            Self::UserStars => "用户的星标仓库喵~",
+            Self::Stargazers => "星标者名单喵~",
             Self::RepoStats => "仓库总统计喵~",
             Self::LocalClones => "本地克隆喵~",
             Self::Downloads => "下载历史喵~",
@@ -158,6 +166,7 @@ impl Page {
                 | Self::Compare
                 | Self::Files
                 | Self::Forks
+                | Self::Stargazers
                 | Self::RepoStats
         )
     }
@@ -529,6 +538,12 @@ pub enum Action {
     SelectTag(usize),
     CopyTagName,
     OpenForks,
+    OpenUserStars,
+    OpenStargazers,
+    SelectUserStar(usize),
+    SelectStargazer(usize),
+    FocusUserStarFilter,
+    FocusStargazerFilter,
     SelectFork(usize),
     OpenFork,
     OpenForkBrowser,
@@ -1224,6 +1239,14 @@ enum Msg {
         page: u32,
         result: Result<Vec<Repo>, String>,
     },
+    UserStars {
+        login: String,
+        result: Result<Vec<Repo>, String>,
+    },
+    Stargazers {
+        name: String,
+        result: Result<Vec<User>, String>,
+    },
     Tree {
         name: String,
         branch: String,
@@ -1795,6 +1818,22 @@ pub struct App {
     pub topics_scroll: u16,
     pub topics_scroll_max: u16,
 
+    pub user_stars_login: Option<String>,
+    pub user_stars: Vec<Repo>,
+    pub user_stars_loading: Option<String>,
+    pub user_stars_fetched_at: Option<i64>,
+    pub user_stars_selected: usize,
+    pub user_stars_filter: TextInput,
+    pub user_stars_filter_focus: bool,
+
+    pub stargazers_repo: Option<Repo>,
+    pub stargazers: Vec<User>,
+    pub stargazers_loading: Option<String>,
+    pub stargazers_fetched_at: Option<i64>,
+    pub stargazers_selected: usize,
+    pub stargazers_filter: TextInput,
+    pub stargazers_filter_focus: bool,
+
     pub user_loading: bool,
     pub repos_loading: bool,
     pub starred_loading: bool,
@@ -2187,6 +2226,20 @@ impl App {
             repo_language_viewport: 12,
             topics_scroll: 0,
             topics_scroll_max: 0,
+            user_stars_login: None,
+            user_stars: Vec::new(),
+            user_stars_loading: None,
+            user_stars_fetched_at: None,
+            user_stars_selected: 0,
+            user_stars_filter: TextInput::new(""),
+            user_stars_filter_focus: false,
+            stargazers_repo: None,
+            stargazers: Vec::new(),
+            stargazers_loading: None,
+            stargazers_fetched_at: None,
+            stargazers_selected: 0,
+            stargazers_filter: TextInput::new(""),
+            stargazers_filter_focus: false,
             user_loading: false,
             repos_loading: false,
             starred_loading: false,
@@ -2692,6 +2745,68 @@ impl App {
                     }
                     Err(error) => {
                         if self.matches_current_repo(&name) {
+                            self.set_status(StatusKind::Error, &error);
+                        }
+                    }
+                }
+            }
+            Msg::UserStars { login, result } => {
+                if self.user_stars_loading.as_deref() == Some(login.as_str()) {
+                    self.user_stars_loading = None;
+                }
+                if self.user_stars_login.as_deref() != Some(login.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(repos) => {
+                        let _ = self.cache.save(&user_stars_cache_key(&login), &repos);
+                        self.user_stars = repos;
+                        self.user_stars_fetched_at = Some(now_epoch());
+                        self.clamp_user_star_selection();
+                        self.refresh_cache_stats();
+                        if self.page == Page::UserStars {
+                            self.set_status(
+                                StatusKind::Ok,
+                                &format!("星标仓库拿来啦，一共 {} 个喵~", self.user_stars.len()),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        if self.page == Page::UserStars {
+                            self.set_status(StatusKind::Error, &error);
+                        }
+                    }
+                }
+            }
+            Msg::Stargazers { name, result } => {
+                if self.stargazers_loading.as_deref() == Some(name.as_str()) {
+                    self.stargazers_loading = None;
+                }
+                if self
+                    .stargazers_repo
+                    .as_ref()
+                    .map(|repo| repo.display_full_name())
+                    .as_deref()
+                    != Some(name.as_str())
+                {
+                    return;
+                }
+                match result {
+                    Ok(users) => {
+                        let _ = self.cache.save(&stargazers_cache_key(&name), &users);
+                        self.stargazers = users;
+                        self.stargazers_fetched_at = Some(now_epoch());
+                        self.clamp_stargazer_selection();
+                        self.refresh_cache_stats();
+                        if self.page == Page::Stargazers {
+                            self.set_status(
+                                StatusKind::Ok,
+                                &format!("找到 {} 位星标者喵~", self.stargazers.len()),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        if self.page == Page::Stargazers {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -5520,6 +5635,299 @@ impl App {
         self.fetch_repo_languages(false);
     }
 
+    /// 打开某个用户的星标仓库：从主页点进来，整屏慢慢逛喵~
+    pub fn open_user_stars(&mut self) {
+        let login = self
+            .profile_login
+            .clone()
+            .or_else(|| self.user.as_ref().map(|user| user.login.clone()))
+            .unwrap_or_default();
+        let login = login.trim().to_string();
+        if login.is_empty() {
+            self.set_status(StatusKind::Info, "先打开一个用户主页嘛喵~");
+            return;
+        }
+        let changed = self.user_stars_login.as_deref() != Some(login.as_str());
+        if changed {
+            self.user_stars.clear();
+            self.user_stars_selected = 0;
+            self.user_stars_fetched_at = None;
+        }
+        self.user_stars_login = Some(login.clone());
+        self.user_stars_filter = TextInput::new("");
+        self.user_stars_filter_focus = false;
+        self.return_page = return_page_when_opening(self.page, self.return_page);
+        self.page = Page::UserStars;
+        self.search_focus = false;
+        self.list_filter_focus = false;
+        if changed {
+            self.load_user_stars_cache();
+        }
+        self.fetch_user_stars(false);
+    }
+
+    fn load_user_stars_cache(&mut self) {
+        let Some(login) = self.user_stars_login.clone() else {
+            return;
+        };
+        match self.cache.load::<Vec<Repo>>(&user_stars_cache_key(&login)) {
+            Some(cached) => {
+                self.user_stars = cached.data;
+                self.user_stars_fetched_at = Some(cached.fetched_at);
+            }
+            None => {
+                self.user_stars.clear();
+                self.user_stars_fetched_at = None;
+            }
+        }
+        self.clamp_user_star_selection();
+    }
+
+    fn fetch_user_stars(&mut self, force: bool) {
+        let Some(login) = self.user_stars_login.clone() else {
+            return;
+        };
+        if self.user_stars_loading.as_deref() == Some(login.as_str()) {
+            return;
+        }
+        let fresh = self
+            .user_stars_fetched_at
+            .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
+            .unwrap_or(false);
+        if !force && fresh {
+            return;
+        }
+        self.user_stars_loading = Some(login.clone());
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::UserStars {
+                login: login.clone(),
+                result: client.user_starred(&login),
+            });
+        });
+    }
+
+    pub fn user_star_indices(&self) -> Vec<usize> {
+        let query = self.user_stars_filter.value.trim().to_lowercase();
+        self.user_stars
+            .iter()
+            .enumerate()
+            .filter(|(_, repo)| {
+                query.is_empty()
+                    || format!(
+                        "{} {} {} {}",
+                        repo.display_full_name(),
+                        repo.description_text(),
+                        repo.language_label(),
+                        repo.topics.join(" ")
+                    )
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn clamp_user_star_selection(&mut self) {
+        self.user_stars_selected = self
+            .user_stars_selected
+            .min(self.user_stars.len().saturating_sub(1));
+    }
+
+    pub fn select_user_star(&mut self, index: usize) {
+        let indices = self.user_star_indices();
+        if indices.is_empty() {
+            return;
+        }
+        self.user_stars_selected = if indices.contains(&index) {
+            index
+        } else {
+            indices[0]
+        };
+    }
+
+    pub fn move_user_star_selection(&mut self, delta: i32) {
+        let indices = self.user_star_indices();
+        if indices.is_empty() {
+            return;
+        }
+        let current = indices
+            .iter()
+            .position(|index| *index == self.user_stars_selected)
+            .unwrap_or(0);
+        let next = (current as i32 + delta).clamp(0, indices.len() as i32 - 1) as usize;
+        self.user_stars_selected = indices[next];
+    }
+
+    pub fn open_selected_user_star(&mut self) {
+        let Some(repo) = self.user_stars.get(self.user_stars_selected).cloned() else {
+            self.set_status(StatusKind::Info, "先挑一个星标仓库嘛喵~");
+            return;
+        };
+        self.open_repo(repo);
+    }
+
+    pub fn open_selected_user_star_page(&mut self) {
+        let Some(repo) = self.user_stars.get(self.user_stars_selected).cloned() else {
+            self.set_status(StatusKind::Info, "先挑一个星标仓库嘛喵~");
+            return;
+        };
+        let url = if repo.html_url.trim().is_empty() {
+            format!("https://github.com/{}", repo.display_full_name())
+        } else {
+            repo.html_url
+        };
+        self.open_url(&url);
+    }
+
+    /// 打开当前仓库的星标者名单，整屏看谁偷偷点了星星喵~
+    pub fn open_stargazers(&mut self) {
+        let Some(repo) = self.context_repo() else {
+            self.set_status(StatusKind::Info, "先挑一个仓库嘛喵~");
+            return;
+        };
+        let name = repo.display_full_name();
+        let changed = self
+            .stargazers_repo
+            .as_ref()
+            .map(|current| current.display_full_name() != name)
+            .unwrap_or(true);
+        if changed {
+            self.stargazers.clear();
+            self.stargazers_selected = 0;
+            self.stargazers_fetched_at = None;
+        }
+        self.stargazers_repo = Some(repo.clone());
+        self.stargazers_filter = TextInput::new("");
+        self.stargazers_filter_focus = false;
+        self.return_page = return_page_when_opening(self.page, self.return_page);
+        self.page = Page::Stargazers;
+        self.page_repo = Some(repo);
+        self.search_focus = false;
+        self.list_filter_focus = false;
+        if changed {
+            self.load_stargazers_cache();
+        }
+        self.fetch_stargazers(false);
+    }
+
+    fn load_stargazers_cache(&mut self) {
+        let Some(repo) = self.stargazers_repo.clone() else {
+            return;
+        };
+        let name = repo.display_full_name();
+        match self.cache.load::<Vec<User>>(&stargazers_cache_key(&name)) {
+            Some(cached) => {
+                self.stargazers = cached.data;
+                self.stargazers_fetched_at = Some(cached.fetched_at);
+            }
+            None => {
+                self.stargazers.clear();
+                self.stargazers_fetched_at = None;
+            }
+        }
+        self.clamp_stargazer_selection();
+    }
+
+    fn fetch_stargazers(&mut self, force: bool) {
+        let Some(repo) = self.stargazers_repo.clone() else {
+            return;
+        };
+        let name = repo.display_full_name();
+        if self.stargazers_loading.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        let fresh = self
+            .stargazers_fetched_at
+            .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
+            .unwrap_or(false);
+        if !force && fresh {
+            return;
+        }
+        self.stargazers_loading = Some(name.clone());
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Stargazers {
+                name: name.clone(),
+                result: client.stargazers(&name),
+            });
+        });
+    }
+
+    pub fn stargazer_indices(&self) -> Vec<usize> {
+        let query = self.stargazers_filter.value.trim().to_lowercase();
+        self.stargazers
+            .iter()
+            .enumerate()
+            .filter(|(_, user)| {
+                query.is_empty()
+                    || format!(
+                        "{} {} {}",
+                        user.login,
+                        user.display_name(),
+                        user.bio.as_deref().unwrap_or("")
+                    )
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn clamp_stargazer_selection(&mut self) {
+        self.stargazers_selected = self
+            .stargazers_selected
+            .min(self.stargazers.len().saturating_sub(1));
+    }
+
+    pub fn select_stargazer(&mut self, index: usize) {
+        let indices = self.stargazer_indices();
+        if indices.is_empty() {
+            return;
+        }
+        self.stargazers_selected = if indices.contains(&index) {
+            index
+        } else {
+            indices[0]
+        };
+    }
+
+    pub fn move_stargazer_selection(&mut self, delta: i32) {
+        let indices = self.stargazer_indices();
+        if indices.is_empty() {
+            return;
+        }
+        let current = indices
+            .iter()
+            .position(|index| *index == self.stargazers_selected)
+            .unwrap_or(0);
+        let next = (current as i32 + delta).clamp(0, indices.len() as i32 - 1) as usize;
+        self.stargazers_selected = indices[next];
+    }
+
+    pub fn open_selected_stargazer(&mut self) {
+        let Some(user) = self.stargazers.get(self.stargazers_selected).cloned() else {
+            self.set_status(StatusKind::Info, "先挑一位星标者嘛喵~");
+            return;
+        };
+        self.open_user_profile(user.login);
+    }
+
+    pub fn open_selected_stargazer_page(&mut self) {
+        let Some(user) = self.stargazers.get(self.stargazers_selected).cloned() else {
+            self.set_status(StatusKind::Info, "先挑一位星标者嘛喵~");
+            return;
+        };
+        let url = if user.html_url.trim().is_empty() {
+            format!("https://github.com/{}", user.login)
+        } else {
+            user.html_url
+        };
+        self.open_url(&url);
+    }
+
     fn fetch_repo_languages(&mut self, force: bool) {
         let Some(repo) = self.context_repo() else {
             return;
@@ -6651,6 +7059,24 @@ impl App {
         }
         self.search_focus = false;
         self.list_filter_focus = true;
+    }
+
+    pub fn focus_user_star_filter(&mut self) {
+        if self.page != Page::UserStars {
+            return;
+        }
+        self.search_focus = false;
+        self.list_filter_focus = false;
+        self.user_stars_filter_focus = true;
+    }
+
+    pub fn focus_stargazer_filter(&mut self) {
+        if self.page != Page::Stargazers {
+            return;
+        }
+        self.search_focus = false;
+        self.list_filter_focus = false;
+        self.stargazers_filter_focus = true;
     }
 
     pub fn focus_release_filter(&mut self) {
@@ -8497,6 +8923,8 @@ impl App {
             Page::Tags => self.fetch_tags(true),
             Page::Branches => self.fetch_branches(true),
             Page::Forks => self.refresh_forks(),
+            Page::UserStars => self.fetch_user_stars(true),
+            Page::Stargazers => self.fetch_stargazers(true),
             Page::RepoStats => self.fetch_repo_languages(true),
             Page::IssueDetail => self.refresh_issue_detail(),
             Page::Gists => self.fetch_gists(true),
@@ -9089,6 +9517,16 @@ impl App {
                 action: Action::OpenForks,
             },
             PaletteItem {
+                label: "用户的星标仓库".to_string(),
+                hint: "s · 看用户收藏了哪些仓库，整屏逛".to_string(),
+                action: Action::OpenUserStars,
+            },
+            PaletteItem {
+                label: "仓库星标者".to_string(),
+                hint: "S · 谁给仓库点了星星，整屏看".to_string(),
+                action: Action::OpenStargazers,
+            },
+            PaletteItem {
                 label: "仓库总统计".to_string(),
                 hint: "L · 语言占比 + 星标 / Fork / 体积小卡片".to_string(),
                 action: Action::OpenRepoStats,
@@ -9258,6 +9696,11 @@ impl App {
             if let Some(index) = target.nav_index() {
                 self.nav_offset = index;
             }
+            return;
+        }
+        if self.page == Page::UserStars {
+            self.page = Page::Profile;
+            self.user_stars_filter_focus = false;
             return;
         }
         let Some(target) = back_target(self.page, self.return_page, self.page_repo.is_some())
@@ -10972,6 +11415,18 @@ impl App {
     }
 
     pub fn scroll(&mut self, x: u16, y: u16, delta: i32) {
+        if self.page == Page::UserStars {
+            if delta != 0 {
+                self.move_user_star_selection(delta.signum());
+            }
+            return;
+        }
+        if self.page == Page::Stargazers {
+            if delta != 0 {
+                self.move_stargazer_selection(delta.signum());
+            }
+            return;
+        }
         if self.page == Page::CommitFile {
             self.commit_file_scroll_by(3 * delta);
             return;
@@ -13286,6 +13741,44 @@ impl App {
             return;
         }
 
+        if self.user_stars_filter_focus {
+            match key.code {
+                KeyCode::Enter | KeyCode::Esc => self.user_stars_filter_focus = false,
+                KeyCode::Backspace => self.user_stars_filter.backspace(),
+                KeyCode::Delete => self.user_stars_filter.delete(),
+                KeyCode::Left => self.user_stars_filter.left(),
+                KeyCode::Right => self.user_stars_filter.right(),
+                KeyCode::Home => self.user_stars_filter.home(),
+                KeyCode::End => self.user_stars_filter.end(),
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.user_stars_filter = TextInput::new("");
+                }
+                KeyCode::Char(ch) => self.user_stars_filter.insert(ch),
+                _ => {}
+            }
+            self.user_stars_selected = self.user_star_indices().first().copied().unwrap_or(0);
+            return;
+        }
+
+        if self.stargazers_filter_focus {
+            match key.code {
+                KeyCode::Enter | KeyCode::Esc => self.stargazers_filter_focus = false,
+                KeyCode::Backspace => self.stargazers_filter.backspace(),
+                KeyCode::Delete => self.stargazers_filter.delete(),
+                KeyCode::Left => self.stargazers_filter.left(),
+                KeyCode::Right => self.stargazers_filter.right(),
+                KeyCode::Home => self.stargazers_filter.home(),
+                KeyCode::End => self.stargazers_filter.end(),
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.stargazers_filter = TextInput::new("");
+                }
+                KeyCode::Char(ch) => self.stargazers_filter.insert(ch),
+                _ => {}
+            }
+            self.stargazers_selected = self.stargazer_indices().first().copied().unwrap_or(0);
+            return;
+        }
+
         if self.issue_filter_focus {
             match key.code {
                 KeyCode::Enter | KeyCode::Esc => self.issue_filter_focus = false,
@@ -13552,6 +14045,42 @@ impl App {
                 _ => {}
             }
         }
+        if self.page == Page::UserStars {
+            match key.code {
+                KeyCode::Esc => self.go_back(),
+                KeyCode::Up | KeyCode::Char('k') => self.move_user_star_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.move_user_star_selection(1),
+                KeyCode::PageUp => self.move_user_star_selection(-6),
+                KeyCode::PageDown => self.move_user_star_selection(6),
+                KeyCode::Char('g') | KeyCode::Home => self.move_user_star_selection(-1_000_000),
+                KeyCode::Char('G') | KeyCode::End => self.move_user_star_selection(1_000_000),
+                KeyCode::Enter => self.open_selected_user_star(),
+                KeyCode::Char('o') => self.open_selected_user_star_page(),
+                KeyCode::Char('/') | KeyCode::Char('s') => self.focus_user_star_filter(),
+                KeyCode::Char('r') => self.fetch_user_stars(true),
+                _ => {}
+            }
+            return;
+        }
+
+        if self.page == Page::Stargazers {
+            match key.code {
+                KeyCode::Esc => self.go_back(),
+                KeyCode::Up | KeyCode::Char('k') => self.move_stargazer_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.move_stargazer_selection(1),
+                KeyCode::PageUp => self.move_stargazer_selection(-6),
+                KeyCode::PageDown => self.move_stargazer_selection(6),
+                KeyCode::Char('g') | KeyCode::Home => self.move_stargazer_selection(-1_000_000),
+                KeyCode::Char('G') | KeyCode::End => self.move_stargazer_selection(1_000_000),
+                KeyCode::Enter => self.open_selected_stargazer(),
+                KeyCode::Char('o') => self.open_selected_stargazer_page(),
+                KeyCode::Char('/') | KeyCode::Char('s') => self.focus_stargazer_filter(),
+                KeyCode::Char('r') => self.fetch_stargazers(true),
+                _ => {}
+            }
+            return;
+        }
+
         if self.page.is_repo_page() {
             match key.code {
                 KeyCode::Char('u') => {
@@ -13654,6 +14183,8 @@ impl App {
             KeyCode::Char('/') | KeyCode::Char('s') if self.page == Page::ReleaseDetail => {
                 self.focus_release_asset_filter()
             }
+            KeyCode::Char('s') if self.page == Page::Profile => self.open_user_stars(),
+            KeyCode::Char('S') if self.page == Page::Repo => self.open_stargazers(),
             KeyCode::Char('/') | KeyCode::Char('s') => self.focus_search(),
             KeyCode::Char('1') => self.navigate(Page::Repositories),
             KeyCode::Char('0') => self.navigate(Page::Home),
@@ -15075,6 +15606,12 @@ impl App {
             Action::OpenTopics => self.open_topics(),
             Action::OpenTags => self.open_tags(),
             Action::OpenForks => self.open_forks(),
+            Action::OpenUserStars => self.open_user_stars(),
+            Action::OpenStargazers => self.open_stargazers(),
+            Action::SelectUserStar(index) => self.select_user_star(index),
+            Action::SelectStargazer(index) => self.select_stargazer(index),
+            Action::FocusUserStarFilter => self.focus_user_star_filter(),
+            Action::FocusStargazerFilter => self.focus_stargazer_filter(),
             Action::SelectFork(index) => self.select_fork(index),
             Action::OpenFork => self.open_selected_fork(),
             Action::OpenForkBrowser => self.open_fork_browser(),
@@ -15224,6 +15761,14 @@ fn action_jobs_cache_key(run_id: u64) -> String {
 
 fn workflows_cache_key(name: &str) -> String {
     format!("actions_workflows_{}", key_part(name))
+}
+
+fn user_stars_cache_key(login: &str) -> String {
+    format!("user_stars_{}", key_part(login))
+}
+
+fn stargazers_cache_key(name: &str) -> String {
+    format!("stargazers_{}", key_part(name))
 }
 
 fn languages_cache_key(name: &str) -> String {
