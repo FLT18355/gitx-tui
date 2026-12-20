@@ -680,16 +680,9 @@ impl ApiClient {
                 self.send_json_auth("post", &format!("{API}/graphql"), &payload, "读取用户资料")?;
             let value: serde_json::Value = serde_json::from_str(&body)
                 .map_err(|error| format!("用户资料格式不对：{error}喵~"))?;
-            if let Some(message) = value
-                .get("errors")
-                .and_then(|errors| errors.as_array())
-                .and_then(|errors| errors.first())
-                .and_then(|error| error.get("message"))
-                .and_then(|message| message.as_str())
-            {
-                return Err(format!("GitHub 没有给出用户资料：{message}喵~"));
-            }
-            let Some(data) = value.get("data") else {
+            // GraphQL 里个别用户（比如组织账号 github）会报 Could not resolve，
+            // 但同一批其他用户的数据还是好的，所以这里不整批失败，拿到谁算谁喵~
+            let Some(data) = value.get("data").filter(|data| !data.is_null()) else {
                 continue;
             };
             for (index, fallback) in chunk.iter().enumerate() {

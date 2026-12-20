@@ -20757,6 +20757,8 @@ fn draw_network_page(
         );
         return;
     }
+
+    // 顶栏：返回、标题、关注开关、刷新喵~
     let back = icons::label(icons::BACK, "返回喵~");
     let back_width = format::text_width(&back) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
@@ -20771,25 +20773,6 @@ fn draw_network_page(
         back_rect,
     );
     register(hits, back_rect, Action::Back);
-    let login = app.network_login.as_deref().unwrap_or("?");
-    let title = format!("{} @{login} 的社交圈喵~", icons::NETWORK);
-    frame.render_widget(
-        Paragraph::new(format::truncate(
-            &title,
-            inner.width.saturating_sub(back_width + 26) as usize,
-        ))
-        .style(
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(
-            inner.x + back_width + 2,
-            inner.y,
-            inner.width.saturating_sub(back_width + 2),
-            1,
-        ),
-    );
     let refresh = icons::label(icons::REFRESH, "刷新喵~");
     let refresh_width = format::text_width(&refresh) as u16 + 4;
     let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
@@ -20803,39 +20786,93 @@ fn draw_network_page(
         Action::Refresh,
         false,
     );
+    let mut right = refresh_x.saturating_sub(1);
     if app.network_tab != NetworkTab::Orgs {
         let follow_label = match app.network_following {
             Some(true) => icons::label(icons::X_CIRCLE, "取关喵~"),
             Some(false) => icons::label(icons::USER, "关注喵~"),
-            None => icons::label(icons::USER, "关注/取关喵~"),
+            None => icons::label(icons::USER, "关注喵~"),
         };
         let follow_width = format::text_width(&follow_label) as u16 + 4;
-        let follow_x = refresh_x.saturating_sub(follow_width + 1);
-        if follow_x > inner.x + back_width + 14 {
+        if right > inner.x + back_width + follow_width + 16 {
+            right = right.saturating_sub(follow_width);
             draw_button(
                 frame,
                 app,
                 theme,
                 hits,
-                Rect::new(follow_x, inner.y, follow_width, 1),
+                Rect::new(right, inner.y, follow_width, 1),
                 &follow_label,
                 Action::ToggleFollow,
                 false,
             );
         }
     }
+    let login = app.network_login.as_deref().unwrap_or("?");
+    let title = format!("{} @{login} 的社交圈喵~", icons::NETWORK);
+    let title_width = right.saturating_sub(inner.x + back_width + 3);
     frame.render_widget(
-        Paragraph::new("Tab 换页 · j/k 挑 · Enter 主页 · f 关注 · o 浏览器喵~")
-            .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        Paragraph::new(format::truncate(&title, title_width as usize)).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
     );
+
+    // 圈子小卡：当前页、名单规模和一排标签页喵~
+    let header = Rect::new(inner.x, inner.y + 1, inner.width, 4);
+    fill(frame, header, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("surface1"))),
+        header,
+    );
+    let hx = header.x + 2;
+    let hw = header.width.saturating_sub(4);
+    let count = app.network_row_count();
+    let mut summary = format!(
+        "{} {} {} 位",
+        icons::NETWORK,
+        app.network_tab.label(),
+        count
+    );
+    if app.network_loading == Some(app.network_tab) {
+        summary.push_str(&format!("  ·  {} 刷新中", app.spinner()));
+    }
+    if app.network_tab != NetworkTab::Orgs && !app.network_known_following.is_empty() {
+        summary.push_str(&format!(
+            "  ·  {} 位已在关注名单里",
+            app.network_known_following.len()
+        ));
+    }
+    let hint = "Enter 主页 · f 关注 · o 浏览器";
+    let hint_width = format::text_width(hint) as u16;
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &summary,
+            hw.saturating_sub(hint_width + 2) as usize,
+        ))
+        .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(hx, header.y + 1, hw.saturating_sub(hint_width + 1), 1),
+    );
+    if hw > hint_width + 10 {
+        frame.render_widget(
+            Paragraph::new(hint)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(hx, header.y + 1, hw, 1),
+        );
+    }
     draw_sort_chips(
         frame,
         app,
         theme,
         hits,
-        Rect::new(inner.x, inner.y + 2, inner.width, 1),
-        &icons::label(icons::NETWORK, "圈子喵~"),
+        Rect::new(hx, header.y + 2, hw, 1),
+        &icons::label(icons::NETWORK, "翻页喵~"),
         &[
             (
                 NetworkTab::Followers.label(),
@@ -20854,51 +20891,89 @@ fn draw_network_page(
             ),
         ],
     );
+
+    let body_top = header.y + header.height + 1;
     let body = Rect::new(
         inner.x,
-        inner.y + 4,
+        body_top,
         inner.width,
-        inner.height.saturating_sub(4),
+        (inner.y + inner.height).saturating_sub(body_top),
     );
-    if body.height < 3 {
+    if body.height < 4 {
         return;
     }
-    if app.network_loading == Some(app.network_tab) {
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{} 人家正在翻 {} 喵~...",
-                app.spinner(),
-                app.network_tab.label()
-            ))
-            .style(Style::default().fg(theme.color("peach"))),
-            Rect::new(body.x, body.y, body.width, 1),
-        );
-        return;
-    }
-    let count = app.network_row_count();
     if count == 0 {
-        draw_center_message(
-            frame,
-            theme,
-            body,
-            "这个圈子空空的喵~",
-            "按 r 刷新，或者按 Tab 看看别的页喵~",
-        );
+        if app.network_loading == Some(app.network_tab) {
+            draw_center_message(
+                frame,
+                theme,
+                body,
+                &format!("人家正在翻 {} 喵~...", app.network_tab.label()),
+                "网络慢一点就再等一会儿哦喵~",
+            );
+        } else {
+            draw_center_message(
+                frame,
+                theme,
+                body,
+                "这个圈子空空的喵~",
+                "按 r 刷新，或者按 Tab 看看别的页喵~",
+            );
+        }
         return;
     }
-    let rows = (body.height / 2).max(1) as usize;
+
+    // 宽屏的时候右边再放一张小档案卡，选中谁就看谁喵~
+    let detail_width = if body.width >= 92 {
+        (body.width * 44 / 100).max(34)
+    } else {
+        0
+    };
+    let list_width = body.width.saturating_sub(detail_width + u16::from(detail_width > 0) * 2);
+    let list = Rect::new(body.x, body.y, list_width, body.height);
+    app.layout.list = list;
     let selected = app.network_selected.min(count - 1);
+    let rows = (list.height / 3).max(1) as usize;
     let start = selected.saturating_sub(rows - 1);
     let end = (start + rows).min(count);
+    let hovered = app.hover.clone();
     for (offset, index) in (start..end).enumerate() {
-        let y = body.y + offset as u16 * 2;
-        if y + 1 >= body.y + body.height {
+        let card = Rect::new(
+            list.x,
+            list.y + offset as u16 * 3,
+            list.width.saturating_sub(1),
+            2,
+        );
+        if card.y + card.height > list.y + list.height {
             break;
         }
-        let rect = Rect::new(body.x, y, body.width, 2);
-        if index == selected {
-            fill(frame, rect, theme.color("surface0"));
-        }
+        let action = Action::SelectNetwork(index);
+        let is_selected = index == selected;
+        let is_hovered = hovered.as_ref() == Some(&action);
+        fill(
+            frame,
+            card,
+            if is_selected {
+                theme.color("surface1")
+            } else if is_hovered {
+                theme.color("surface0")
+            } else {
+                theme.color("mantle")
+            },
+        );
+        let accent = match app.network_tab {
+            NetworkTab::Orgs => theme.color("mauve"),
+            _ => theme.color("blue"),
+        };
+        fill(
+            frame,
+            Rect::new(card.x, card.y, 1, 2),
+            if is_selected || is_hovered {
+                accent
+            } else {
+                theme.color("surface2")
+            },
+        );
         match app.network_tab {
             NetworkTab::Orgs => {
                 let org = &app.network_orgs[index];
@@ -20909,82 +20984,387 @@ fn draw_network_page(
                             Style::default().fg(theme.color("mauve")),
                         ),
                         Span::styled(
-                            format!("@{}", org.login),
+                            format!("@{}", format::clean_text(&org.login)),
                             Style::default()
                                 .fg(theme.color("text"))
                                 .add_modifier(Modifier::BOLD),
                         ),
+                        Span::styled("  组织喵~", Style::default().fg(theme.color("overlay0"))),
                     ])),
-                    Rect::new(body.x + 1, y, body.width.saturating_sub(1), 1),
+                    Rect::new(card.x + 2, card.y, card.width.saturating_sub(2), 1),
                 );
                 frame.render_widget(
                     Paragraph::new(format::truncate(
-                        org.description
+                        &org.description
                             .as_deref()
+                            .map(format::clean_text)
                             .filter(|text| !text.trim().is_empty())
-                            .unwrap_or("（没有写简介喵~）"),
-                        body.width.saturating_sub(3) as usize,
+                            .unwrap_or_else(|| "（没有写简介喵~）".to_string()),
+                        card.width.saturating_sub(4) as usize,
                     ))
                     .style(Style::default().fg(theme.color("overlay0"))),
-                    Rect::new(body.x + 1, y + 1, body.width.saturating_sub(1), 1),
+                    Rect::new(card.x + 2, card.y + 1, card.width.saturating_sub(2), 1),
                 );
             }
             _ => {
                 let user = &app.network_users[index];
+                let known = app.network_details.contains(&user.login);
                 let following = app.network_known_following.contains(&user.login);
-                let badge = if following { "已关注" } else { "" };
+                let is_me = app.login.as_deref() == Some(user.login.as_str());
+                let mut title = vec![
+                    Span::styled(
+                        format!("{} ", icons::USER),
+                        Style::default().fg(theme.color("blue")),
+                    ),
+                    Span::styled(
+                        format!("@{}", format::clean_text(&user.login)),
+                        Style::default()
+                            .fg(theme.color("text"))
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ];
+                let display_name = user.display_name();
+                if display_name != user.login {
+                    title.push(Span::styled(
+                        format!("  {}", format::clean_text(display_name)),
+                        Style::default().fg(theme.color("subtext0")),
+                    ));
+                }
+                if is_me {
+                    title.push(Span::styled(
+                        "  · 自己喵~",
+                        Style::default().fg(theme.color("peach")),
+                    ));
+                } else if following {
+                    title.push(Span::styled(
+                        "  · 已关注",
+                        Style::default().fg(theme.color("green")),
+                    ));
+                }
                 frame.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(
-                            format!("{} ", icons::USER),
-                            Style::default().fg(theme.color("blue")),
-                        ),
-                        Span::styled(
-                            format!("@{}", user.login),
-                            Style::default()
-                                .fg(theme.color("text"))
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            format!("  {}", user.display_name()),
-                            Style::default().fg(theme.color("subtext0")),
-                        ),
-                        Span::styled(
-                            if badge.is_empty() {
-                                String::new()
-                            } else {
-                                format!("  · {badge}")
-                            },
-                            Style::default().fg(theme.color("green")),
-                        ),
-                    ])),
-                    Rect::new(body.x + 1, y, body.width.saturating_sub(1), 1),
+                    Paragraph::new(Line::from(title)),
+                    Rect::new(card.x + 2, card.y, card.width.saturating_sub(2), 1),
                 );
-                let meta = app.network_details.contains(&user.login).then(|| {
-                    format!(
-                        "   {} 粉丝 · {} 关注 · {}{}",
+                if known {
+                    let meta = format!(
+                        "{} 粉丝  ·  {} 关注  ·  {} 仓库",
                         format::human_count(user.followers),
                         format::human_count(user.following),
-                        user.public_repos,
-                        user.bio
-                            .as_deref()
-                            .filter(|bio| !bio.trim().is_empty())
-                            .map(|bio| format!(" · {}", format::truncate(bio, 40)))
-                            .unwrap_or_default()
-                    )
-                });
-                if let Some(meta) = meta {
+                        format::human_count(user.public_repos)
+                    );
+                    let meta_width = format::text_width(&meta) as u16;
+                    let bio = user
+                        .bio
+                        .as_deref()
+                        .map(format::clean_text)
+                        .map(|bio| bio.trim().to_string())
+                        .filter(|bio| !bio.is_empty())
+                        .unwrap_or_else(|| "（没有写简介喵~）".to_string());
                     frame.render_widget(
-                        Paragraph::new(format::truncate(&meta, body.width as usize))
+                        Paragraph::new(format::truncate(
+                            &bio,
+                            card.width.saturating_sub(meta_width + 5) as usize,
+                        ))
+                        .style(Style::default().fg(theme.color("overlay0"))),
+                        Rect::new(card.x + 2, card.y + 1, card.width.saturating_sub(2), 1),
+                    );
+                    frame.render_widget(
+                        Paragraph::new(meta)
+                            .alignment(Alignment::Right)
                             .style(Style::default().fg(theme.color("overlay0"))),
-                        Rect::new(body.x + 1, y + 1, body.width.saturating_sub(1), 1),
+                        Rect::new(card.x, card.y + 1, card.width.saturating_sub(3), 1),
+                    );
+                } else {
+                    // 组织号或别的解析不到的用户就轻轻跳过，不拖累整批资料喵~
+                    frame.render_widget(
+                        Paragraph::new(format!(
+                            "{} 资料暂时拿不到喵~ 可能是个组织号，点 Enter 去主页看看嘛~",
+                            icons::INFO
+                        ))
+                        .style(Style::default().fg(theme.color("peach"))),
+                        Rect::new(card.x + 2, card.y + 1, card.width.saturating_sub(2), 1),
                     );
                 }
             }
         }
-        register(hits, rect, Action::SelectNetwork(index));
+        register(hits, card, action);
+    }
+
+    if detail_width > 0 {
+        let detail = Rect::new(
+            list.x + list.width + 2,
+            body.y,
+            detail_width,
+            body.height,
+        );
+        draw_network_detail_panel(frame, app, theme, detail, selected, hits);
     }
 }
+
+/// 社交圈右侧的小档案卡：头像用图案代替，数字排排坐喵~
+fn draw_network_detail_panel(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    area: Rect,
+    index: usize,
+    hits: &mut Vec<HitBox>,
+) {
+    if area.width < 20 || area.height < 6 {
+        return;
+    }
+    fill(frame, area, theme.color("mantle"));
+    let is_org = app.network_tab == NetworkTab::Orgs;
+    let accent = if is_org {
+        theme.color("mauve")
+    } else {
+        theme.color("blue")
+    };
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(accent))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", if is_org { icons::NETWORK } else { icons::USER }),
+                Style::default().fg(accent),
+            ),
+            Span::styled(
+                "小档案喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let x = inner.x + 1;
+    let width = inner.width.saturating_sub(2);
+    if width < 10 || inner.height < 3 {
+        return;
+    }
+    let bottom = inner.y + inner.height;
+    let button_row = bottom.saturating_sub(1);
+    let mut y = inner.y;
+
+    if is_org {
+        let Some(org) = app.network_orgs.get(index) else {
+            return;
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{} ", icons::NETWORK),
+                    Style::default().fg(theme.color("mauve")),
+                ),
+                Span::styled(
+                    format!("@{}", format::clean_text(&org.login)),
+                    Style::default()
+                        .fg(theme.color("text"))
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ])),
+            Rect::new(x, y, width, 1),
+        );
+        y += 1;
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "组织账号 · 没有跟着关注按钮喵~",
+                width as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(x, y, width, 1),
+        );
+        y += 1;
+        let description = org
+            .description
+            .as_deref()
+            .map(format::clean_text)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "这个组织还没有写简介喵~".to_string());
+        let lines = format::wrap_text(
+            &description,
+            width as usize,
+            button_row.saturating_sub(y + 1).max(1) as usize,
+        );
+        for line in lines {
+            if y >= button_row {
+                break;
+            }
+            frame.render_widget(
+                Paragraph::new(line).style(Style::default().fg(theme.color("subtext0"))),
+                Rect::new(x, y, width, 1),
+            );
+            y += 1;
+        }
+        if button_row > inner.y {
+            let label = icons::label(icons::EXTERNAL, "GitHub 组织页喵~");
+            let label_width = format::text_width(&label) as u16 + 4;
+            if label_width <= width {
+                let url = if org.html_url.trim().is_empty() {
+                    format!("https://github.com/{}", org.login)
+                } else {
+                    org.html_url.clone()
+                };
+                draw_button(
+                    frame,
+                    app,
+                    theme,
+                    hits,
+                    Rect::new(x, button_row, label_width, 1),
+                    &label,
+                    Action::OpenExternal(url),
+                    true,
+                );
+            }
+        }
+        return;
+    }
+
+    let Some(user) = app.network_users.get(index) else {
+        return;
+    };
+    let known = app.network_details.contains(&user.login);
+    let following = app.network_known_following.contains(&user.login);
+    let is_me = app.login.as_deref() == Some(user.login.as_str());
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::USER),
+                Style::default().fg(theme.color("blue")),
+            ),
+            Span::styled(
+                format!("@{}", format::clean_text(&user.login)),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect::new(x, y, width, 1),
+    );
+    if is_me {
+        frame.render_widget(
+            Paragraph::new("自己喵~")
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("peach"))),
+            Rect::new(x, y, width, 1),
+        );
+    } else if following {
+        frame.render_widget(
+            Paragraph::new("已关注")
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("green"))),
+            Rect::new(x, y, width, 1),
+        );
+    }
+    y += 1;
+    let display_name = user.display_name();
+    if display_name != user.login && y < button_row {
+        frame.render_widget(
+            Paragraph::new(format::truncate(display_name, width as usize))
+                .style(Style::default().fg(theme.color("subtext1"))),
+            Rect::new(x, y, width, 1),
+        );
+        y += 1;
+    }
+    if y < button_row {
+        let stats = if known {
+            format!(
+                "{} {} 粉丝   {} {} 关注   {} {} 仓库",
+                icons::USER,
+                format::human_count(user.followers),
+                icons::NETWORK,
+                format::human_count(user.following),
+                icons::REPO,
+                format::human_count(user.public_repos)
+            )
+        } else {
+            "资料还在路上喵~".to_string()
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(&stats, width as usize))
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(x, y, width, 1),
+        );
+        y += 1;
+    }
+    if y < button_row {
+        let bio = user
+            .bio
+            .as_deref()
+            .map(format::clean_text)
+            .map(|bio| bio.trim().to_string())
+            .filter(|bio| !bio.is_empty())
+            .unwrap_or_else(|| {
+                if known {
+                    "这位用户还没有写简介喵~".to_string()
+                } else {
+                    "GitHub 暂时没给出资料，可能是个组织号，人家先跳过啦喵~".to_string()
+                }
+            });
+        let lines = format::wrap_text(
+            &bio,
+            width as usize,
+            button_row.saturating_sub(y).max(1) as usize,
+        );
+        for line in lines {
+            if y >= button_row {
+                break;
+            }
+            frame.render_widget(
+                Paragraph::new(line).style(Style::default().fg(theme.color("subtext0"))),
+                Rect::new(x, y, width, 1),
+            );
+            y += 1;
+        }
+    }
+    if button_row > inner.y {
+        let profile = icons::label(icons::USER, "主页喵~");
+        let profile_width = format::text_width(&profile) as u16 + 4;
+        let browser = icons::label(icons::EXTERNAL, "浏览器");
+        let browser_width = format::text_width(&browser) as u16 + 4;
+        if profile_width + browser_width + 1 <= width {
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(x, button_row, profile_width, 1),
+                &profile,
+                Action::OpenProfile(user.login.clone()),
+                true,
+            );
+            let url = if user.html_url.trim().is_empty() {
+                format!("https://github.com/{}", user.login)
+            } else {
+                user.html_url.clone()
+            };
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(x + profile_width + 1, button_row, browser_width, 1),
+                &browser,
+                Action::OpenExternal(url),
+                false,
+            );
+        } else if profile_width <= width {
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(x, button_row, profile_width, 1),
+                &profile,
+                Action::OpenProfile(user.login.clone()),
+                true,
+            );
+        }
+    }
+}
+
 
 fn overlay_panel(
     frame: &mut Frame,
