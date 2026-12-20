@@ -471,6 +471,10 @@ pub enum Action {
     StartLocalCloneDirEdit,
     ToggleFileTree,
     ToggleReadme,
+    ToggleFileMarkdown,
+    FocusFileMdSearch,
+    FileMdNextMatch,
+    FileMdPrevMatch,
     ToggleTransparent,
     Ttl(TtlKind, i32),
     ClearCache,
@@ -1616,6 +1620,13 @@ pub struct App {
     pub file_scroll_max: u16,
     pub file_h_scroll: u16,
     pub file_h_max: u16,
+    pub file_markdown: bool,
+    pub file_md_search: TextInput,
+    pub file_md_search_focus: bool,
+    pub file_md_matches: Vec<u16>,
+    pub file_md_match_index: usize,
+    pub file_md_viewport: usize,
+    pub file_md_width: usize,
     pub network_login: Option<String>,
     pub network_tab: NetworkTab,
     pub network_users: Vec<User>,
@@ -2032,6 +2043,13 @@ impl App {
             file_scroll_max: 0,
             file_h_scroll: 0,
             file_h_max: 0,
+            file_markdown: false,
+            file_md_search: TextInput::new(""),
+            file_md_search_focus: false,
+            file_md_matches: Vec::new(),
+            file_md_match_index: 0,
+            file_md_viewport: 0,
+            file_md_width: 40,
             network_login: None,
             network_tab: NetworkTab::Followers,
             network_users: Vec::new(),
@@ -4081,6 +4099,11 @@ impl App {
                         self.file_view = Some(file);
                         self.file_scroll = 0;
                         self.file_h_scroll = 0;
+                        self.file_md_matches.clear();
+                        self.file_md_match_index = 0;
+                        if self.file_path_is_markdown() {
+                            self.file_markdown = true;
+                        }
                         self.set_status(StatusKind::Ok, "文件读出来啦喵~");
                     }
                     Err(error) => {
@@ -12196,6 +12219,11 @@ impl App {
         self.file_loading = None;
         self.file_scroll = 0;
         self.file_h_scroll = 0;
+        self.file_markdown = self.file_path_is_markdown();
+        self.file_md_search = TextInput::new("");
+        self.file_md_search_focus = false;
+        self.file_md_matches.clear();
+        self.file_md_match_index = 0;
         self.page = Page::Files;
         self.search_focus = false;
         self.list_filter_focus = false;
@@ -12238,6 +12266,93 @@ impl App {
 
     pub fn refresh_file(&mut self) {
         self.fetch_file_content();
+    }
+
+    /// 路径是不是 markdown 小本本喵~
+    pub fn file_path_is_markdown(&self) -> bool {
+        let lower = self.file_path.to_ascii_lowercase();
+        lower.ends_with(".md") || lower.ends_with(".markdown")
+    }
+
+    pub fn toggle_file_markdown(&mut self) {
+        if !self.file_path_is_markdown() {
+            self.set_status(StatusKind::Info, "只有 .md / .markdown 才能渲染喵~");
+            return;
+        }
+        self.file_markdown = !self.file_markdown;
+        self.file_scroll = 0;
+        self.file_h_scroll = 0;
+        self.file_md_matches.clear();
+        self.file_md_match_index = 0;
+        self.set_status(
+            StatusKind::Info,
+            if self.file_markdown {
+                "渲染模式打开啦，按 / 可以搜正文喵~"
+            } else {
+                "切回源码模式啦喵~"
+            },
+        );
+    }
+
+    pub fn focus_file_md_search(&mut self) {
+        if !self.file_markdown || !self.file_path_is_markdown() {
+            self.set_status(StatusKind::Info, "先让 markdown 用渲染模式打开喵~");
+            return;
+        }
+        self.search_focus = false;
+        self.list_filter_focus = false;
+        self.file_md_search_focus = true;
+    }
+
+    /// 重新数一数正文里哪些行命中搜索词喵~
+    pub fn recompute_file_md_matches(&mut self) {
+        self.file_md_matches.clear();
+        let query = self.file_md_search.value.trim().to_lowercase();
+        if query.is_empty() {
+            self.file_md_match_index = 0;
+            return;
+        }
+        let Some(file) = self.file_view.as_ref() else {
+            return;
+        };
+        let width = self.file_md_width.max(20);
+        let theme = self.theme.clone();
+        let lines = crate::ui::markdown_lines(&file.content, width, &theme);
+        for (index, line) in lines.iter().enumerate() {
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            if text.to_lowercase().contains(&query) {
+                self.file_md_matches.push(index as u16);
+            }
+        }
+        if self.file_md_match_index >= self.file_md_matches.len() {
+            self.file_md_match_index = 0;
+        }
+    }
+
+    pub fn move_file_md_match(&mut self, delta: i32) {
+        if self.file_md_matches.is_empty() {
+            if !self.file_md_search.value.trim().is_empty() {
+                self.set_status(StatusKind::Info, "没有找到匹配的内容喵~");
+            }
+            return;
+        }
+        let len = self.file_md_matches.len() as i32;
+        let next = (self.file_md_match_index as i32 + delta).rem_euclid(len);
+        self.file_md_match_index = next as usize;
+        self.scroll_to_file_md_match();
+    }
+
+    fn scroll_to_file_md_match(&mut self) {
+        let Some(line) = self.file_md_matches.get(self.file_md_match_index).copied() else {
+            return;
+        };
+        let viewport = self.file_md_viewport.max(1);
+        self.file_scroll = line.saturating_sub((viewport / 2) as u16);
+        self.file_scroll = self.file_scroll.min(self.file_scroll_max);
     }
 
     pub fn file_scroll_by(&mut self, delta: i32) {
@@ -13472,8 +13587,58 @@ impl App {
                 _ => {}
             }
         }
+        if self.file_md_search_focus {
+            let mut changed = false;
+            match key.code {
+                KeyCode::Esc => self.file_md_search_focus = false,
+                KeyCode::Enter => self.move_file_md_match(1),
+                KeyCode::Backspace => {
+                    self.file_md_search.backspace();
+                    changed = true;
+                }
+                KeyCode::Delete => {
+                    self.file_md_search.delete();
+                    changed = true;
+                }
+                KeyCode::Left => self.file_md_search.left(),
+                KeyCode::Right => self.file_md_search.right(),
+                KeyCode::Home => self.file_md_search.home(),
+                KeyCode::End => self.file_md_search.end(),
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.file_md_search = TextInput::new("");
+                    changed = true;
+                }
+                KeyCode::Char(ch) => {
+                    self.file_md_search.insert(ch);
+                    changed = true;
+                }
+                _ => {}
+            }
+            if changed {
+                self.recompute_file_md_matches();
+                self.scroll_to_file_md_match();
+            }
+            return;
+        }
+
         if self.page == Page::Files {
             match key.code {
+                KeyCode::Char('m') => {
+                    self.toggle_file_markdown();
+                    return;
+                }
+                KeyCode::Char('/') | KeyCode::Char('s') => {
+                    self.focus_file_md_search();
+                    return;
+                }
+                KeyCode::Char('n') => {
+                    self.move_file_md_match(1);
+                    return;
+                }
+                KeyCode::Char('N') => {
+                    self.move_file_md_match(-1);
+                    return;
+                }
                 KeyCode::Char('w') => {
                     self.toggle_file_wrap();
                     return;
@@ -15357,6 +15522,10 @@ impl App {
             Action::StartLocalClone => self.start_local_clone(),
             Action::StartLocalCloneDirEdit => self.start_local_clone_dir_edit(),
             Action::ToggleFileTree => self.toggle_file_tree(),
+            Action::ToggleFileMarkdown => self.toggle_file_markdown(),
+            Action::FocusFileMdSearch => self.focus_file_md_search(),
+            Action::FileMdNextMatch => self.move_file_md_match(1),
+            Action::FileMdPrevMatch => self.move_file_md_match(-1),
             Action::ToggleReadme => self.toggle_readme(),
             Action::ToggleTransparent => self.toggle_transparent(),
             Action::ToggleLanguageIcons => self.toggle_language_icons(),

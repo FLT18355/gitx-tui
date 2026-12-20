@@ -584,7 +584,13 @@ fn hints_for(app: &App) -> &'static str {
         Page::IssueDetail => "j/k 滚正文  c 评论  x 开关  M 合并  o 浏览器  r 刷新  Esc 返回喵~",
         Page::Gists => "j/k 挑 Gist  Tab 换文件  n 新建  D 删除  y 复制  o 浏览器  r 刷新喵~",
         Page::Compare => "j/k 挑  Tab 换 base/head  b 选分支  v 提交/文件  n 建 PR  r 对比喵~",
-        Page::Files => "j/k 滚动  h/l 横移  w 换行  y 复制路径  d 下载  o 浏览器  r 重读喵~",
+        Page::Files => {
+            if app.file_markdown && app.file_path_is_markdown() {
+                "j/k 滚动  g/G 首尾  n/N 匹配  / 搜正文  m 源码  y 复制路径  o 浏览器喵~"
+            } else {
+                "j/k 滚动  h/l 横移  w 换行  m 渲染  y 复制路径  d 下载  o 浏览器  r 重读喵~"
+            }
+        }
         Page::Network => "j/k 挑  Tab 换页  Enter 主页  f 关注/取关  o 浏览器  r 刷新  Esc 返回喵~",
         Page::LocalClones => {
             "j/k 挑  Enter 进入  p Pull  u 检查  b 分支  y 复制路径  O 浏览器  d 删除  o 目录喵~"
@@ -20526,6 +20532,7 @@ fn draw_file_page(
         );
         return;
     }
+    let markdown = app.file_markdown && app.file_path_is_markdown();
     let back = icons::label(icons::BACK, "返回喵~");
     let back_width = format::text_width(&back) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
@@ -20541,12 +20548,13 @@ fn draw_file_page(
     );
     register(hits, back_rect, Action::Back);
     let title = format!(
-        "{} {}喵~",
+        "{} {}{}喵~",
         file_icon(&app.file_path),
         format::truncate(
             &app.file_path,
-            inner.width.saturating_sub(back_width + 24) as usize
-        )
+            inner.width.saturating_sub(back_width + 30) as usize
+        ),
+        if markdown { " · 渲染" } else { "" }
     );
     frame.render_widget(
         Paragraph::new(title).style(
@@ -20614,6 +20622,34 @@ fn draw_file_page(
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
     let tools_y = inner.y + 2;
+    let mut chips = vec![(
+        if markdown {
+            "渲染：开喵~"
+        } else {
+            "渲染：关喵~"
+        },
+        Action::ToggleFileMarkdown,
+        markdown,
+    )];
+    if markdown {
+        chips.push(("搜正文喵~", Action::FocusFileMdSearch, false));
+        if !app.file_md_search.value.trim().is_empty() {
+            chips.push(("上一处喵~", Action::FileMdPrevMatch, false));
+            chips.push(("下一处喵~", Action::FileMdNextMatch, false));
+        }
+    } else {
+        chips.push((
+            if app.file_wrap {
+                "换行：开喵~"
+            } else {
+                "换行：关喵~"
+            },
+            Action::ToggleFileWrap,
+            app.file_wrap,
+        ));
+    }
+    chips.push(("复制路径喵~", Action::CopyFilePath, false));
+    chips.push(("下载喵~", Action::DownloadFile, false));
     draw_sort_chips(
         frame,
         app,
@@ -20621,19 +20657,7 @@ fn draw_file_page(
         hits,
         Rect::new(inner.x, tools_y, inner.width, 1),
         &icons::label(icons::CODE, "工具喵~"),
-        &[
-            (
-                if app.file_wrap {
-                    "换行：开喵~"
-                } else {
-                    "换行：关喵~"
-                },
-                Action::ToggleFileWrap,
-                app.file_wrap,
-            ),
-            ("复制路径喵~", Action::CopyFilePath, false),
-            ("下载喵~", Action::DownloadFile, false),
-        ],
+        &chips,
     );
     let body = Rect::new(
         inner.x,
@@ -20664,6 +20688,13 @@ fn draw_file_page(
         );
         return;
     };
+    if markdown {
+        let content = file.content.clone();
+        draw_markdown_file_view(frame, app, theme, body, hits, &content);
+        return;
+    }
+
+    // 源码模式：行号 + 语法颜色，需要时自动换行喵~
     let number_width = file.line_count().to_string().len().max(3) as u16;
     let code_width = body.width.saturating_sub(number_width + 2).max(8) as usize;
     let lang = file
@@ -20732,6 +20763,214 @@ fn draw_file_page(
         );
     }
 }
+
+/// Markdown 阅读模式：搜索行 + 圆角阅读卡片，正文命中词会亮起来喵~
+fn draw_markdown_file_view(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    body: Rect,
+    hits: &mut Vec<HitBox>,
+    content: &str,
+) {
+    let query = app.file_md_search.value.trim().to_string();
+    let label = if query.is_empty() {
+        String::new()
+    } else if app.file_md_matches.is_empty() {
+        "没有匹配喵~".to_string()
+    } else {
+        format!(
+            "第 {}/{} 处 · n/N 跳喵~",
+            app.file_md_match_index + 1,
+            app.file_md_matches.len()
+        )
+    };
+    let label_width = format::text_width(&label) as u16;
+    let search_width = body.width.saturating_sub(label_width + if label.is_empty() { 0 } else { 2 });
+    draw_filter_line(
+        frame,
+        theme,
+        Rect::new(body.x, body.y, search_width, 1),
+        hits,
+        &app.file_md_search,
+        app.file_md_search_focus,
+        app.hover.as_ref() == Some(&Action::FocusFileMdSearch),
+        Action::FocusFileMdSearch,
+        "按 / 搜正文喵~",
+    );
+    if !label.is_empty() {
+        frame.render_widget(
+            Paragraph::new(label)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(if app.file_md_matches.is_empty() {
+                    theme.color("peach")
+                } else {
+                    theme.color("yellow")
+                })),
+            Rect::new(body.x, body.y, body.width, 1),
+        );
+    }
+    let card = Rect::new(
+        body.x,
+        body.y + 2,
+        body.width,
+        body.height.saturating_sub(2),
+    );
+    if card.height < 4 {
+        return;
+    }
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(if app.file_md_search_focus {
+            theme.color("mauve")
+        } else {
+            theme.color("surface1")
+        }))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::BOOK),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "Markdown 阅读喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    frame.render_widget(block.clone(), card);
+    let inner = block.inner(card);
+    let text_rect = Rect::new(
+        inner.x + 2,
+        inner.y,
+        inner.width.saturating_sub(4),
+        inner.height.saturating_sub(1),
+    );
+    if text_rect.width < 10 || text_rect.height == 0 {
+        return;
+    }
+    app.file_md_width = text_rect.width as usize;
+    app.file_md_viewport = text_rect.height as usize;
+
+    let mut lines = markdown_lines(content, text_rect.width as usize, theme);
+    if !query.is_empty() {
+        let needle = query.to_lowercase();
+        let matches: Vec<u16> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+                    .to_lowercase()
+                    .contains(&needle)
+            })
+            .map(|(index, _)| index as u16)
+            .collect();
+        app.file_md_matches = matches;
+        if app.file_md_match_index >= app.file_md_matches.len() {
+            app.file_md_match_index = 0;
+        }
+        lines = lines
+            .into_iter()
+            .map(|line| highlight_search_line(line, &query, theme))
+            .collect();
+    } else {
+        app.file_md_matches.clear();
+        app.file_md_match_index = 0;
+    }
+    app.file_scroll_max = lines.len().saturating_sub(text_rect.height as usize) as u16;
+    app.file_scroll = app.file_scroll.min(app.file_scroll_max);
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).scroll((app.file_scroll, 0)),
+        text_rect,
+    );
+    // 底部小抄：搜索和渲染快捷键都写在这里喵~
+    if inner.height > 1 {
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "j/k 滚动 · g/G 首尾 · n/N 匹配 · / 搜索 · m 源码喵~",
+                inner.width as usize,
+            ))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(
+                inner.x,
+                inner.y + inner.height - 1,
+                inner.width,
+                1,
+            ),
+        );
+    }
+}
+
+/// 在渲染好的行里把搜索词染成亮黄色，看得清清楚楚喵~
+fn highlight_search_line(line: Line<'static>, query: &str, theme: &Theme) -> Line<'static> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return line;
+    }
+    let line_style = line.style;
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for span in line.spans {
+        let text = span.content.into_owned();
+        let base = span.style;
+        let mut rest = text.as_str();
+        loop {
+            let Some(offset) = find_text_ci(rest, needle) else {
+                if !rest.is_empty() {
+                    spans.push(Span::styled(rest.to_string(), base));
+                }
+                break;
+            };
+            let end = offset + needle.len();
+            if offset > 0 {
+                spans.push(Span::styled(rest[..offset].to_string(), base));
+            }
+            if let Some(chunk) = rest.get(offset..end) {
+                spans.push(Span::styled(
+                    chunk.to_string(),
+                    Style::default()
+                        .fg(theme.on_accent())
+                        .bg(theme.color("yellow"))
+                        .add_modifier(Modifier::BOLD),
+                ));
+                rest = &rest[end..];
+            } else {
+                spans.push(Span::styled(rest.to_string(), base));
+                break;
+            }
+        }
+    }
+    Line::from(spans).style(line_style)
+}
+
+/// 大小写不敏感地找子串，返回字节位置；找不到就 None 喵~
+fn find_text_ci(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    let hay: Vec<(usize, char)> = haystack.char_indices().collect();
+    let want: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if want.is_empty() || want.len() > hay.len() {
+        return None;
+    }
+    for start in 0..=hay.len() - want.len() {
+        let matched = want.iter().enumerate().all(|(offset, want_ch)| {
+            hay[start + offset]
+                .1
+                .to_lowercase()
+                .eq(std::iter::once(*want_ch))
+        });
+        if matched {
+            return Some(hay[start].0);
+        }
+    }
+    None
+}
+
 
 fn draw_network_page(
     frame: &mut Frame,
