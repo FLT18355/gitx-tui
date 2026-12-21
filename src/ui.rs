@@ -17955,18 +17955,25 @@ fn help_section_color(theme: &Theme, index: usize) -> Color {
     palette[index % palette.len()]
 }
 
+fn help_spans_width(spans: &[Span]) -> usize {
+    spans
+        .iter()
+        .map(|span| format::text_width(&span.content))
+        .sum()
+}
+
 fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: &mut Vec<HitBox>) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    // 帮助页吃掉整个内容区，左右留一点呼吸感喵~
+    // 帮助页占满整个内容区，用发行版详情同款圆角卡片布局喵~
     frame.render_widget(Clear, area);
     fill(frame, area, theme.color("base"));
     let inner = Rect::new(
-        area.x + 3,
-        area.y,
-        area.width.saturating_sub(6),
-        area.height,
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
     );
     if inner.width < 56 || inner.height < 10 {
         draw_center_message(
@@ -17979,7 +17986,21 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         return;
     }
 
-    let total_items: usize = HELP_SECTIONS.iter().map(|section| section.items.len()).sum();
+    // ── 顶栏：标题 + 关掉按钮喵~ ───────────────────────────
+    let close_label = "关掉喵~";
+    let close_width = format::text_width(close_label) as u16 + 4;
+    let close_x = inner.x + inner.width.saturating_sub(close_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(close_x, inner.y, close_width, 1),
+        close_label,
+        Action::CloseOverlay,
+        false,
+    );
+    let title_width = close_x.saturating_sub(inner.x + 2);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
@@ -17987,67 +18008,199 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
                 Style::default().fg(theme.color("mauve")),
             ),
             Span::styled(
-                "人家能帮你做什么喵~",
+                "帮助喵~",
                 Style::default()
-                    .fg(theme.color("lavender"))
+                    .fg(theme.color("text"))
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                "   随手翻翻，总有能帮上忙的小键喵~",
-                Style::default().fg(theme.color("overlay0")),
-            ),
-            Span::styled("   ", Style::default()),
-            Span::styled(
-                format!("{}", HELP_SECTIONS.len()),
-                Style::default()
-                    .fg(theme.color("mauve"))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" 分类 · ", Style::default().fg(theme.color("overlay0"))),
-            Span::styled(
-                format!("{total_items}"),
-                Style::default()
-                    .fg(theme.color("green"))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" 条小抄", Style::default().fg(theme.color("overlay0"))),
         ])),
-        Rect::new(inner.x, inner.y, inner.width.saturating_sub(12), 1),
-    );
-    // 关掉按钮挂在右上角，底部就干净了喵~
-    draw_button(
-        frame,
-        app,
-        theme,
-        hits,
-        Rect::new(inner.x + inner.width.saturating_sub(10), inner.y, 10, 1),
-        "关掉喵~",
-        Action::CloseOverlay,
-        false,
-    );
-    fill(
-        frame,
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
-        theme.color("surface1"),
+        Rect::new(inner.x, inner.y, title_width, 1),
     );
 
-    let body = Rect::new(
-        inner.x,
-        inner.y + 2,
-        inner.width,
-        inner.height.saturating_sub(2),
+    // ── Hero 圆角卡片：标题、副标题、统计和快捷键提示喵~ ────
+    let total_items: usize = HELP_SECTIONS.iter().map(|section| section.items.len()).sum();
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 4);
+    fill(frame, hero, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("mauve"))),
+        hero,
     );
-    let sidebar_width = (body.width / 3).clamp(14, 24);
-    let columns = Layout::horizontal([
-        Constraint::Length(sidebar_width),
-        Constraint::Length(3),
-        Constraint::Min(24),
-    ])
-    .split(body);
-    // 左栏垫一层浅底色，像一块单独的小面板喵~
-    fill(frame, columns[0], theme.color("mantle"));
-    draw_help_categories(frame, app, theme, columns[0], hits);
-    draw_help_items(frame, app, theme, columns[2]);
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+    let stats_spans = vec![
+        Span::styled(
+            format!("{}", HELP_SECTIONS.len()),
+            Style::default()
+                .fg(theme.color("mauve"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" 分类 · ", Style::default().fg(theme.color("overlay0"))),
+        Span::styled(
+            format!("{total_items}"),
+            Style::default()
+                .fg(theme.color("green"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" 条小抄", Style::default().fg(theme.color("overlay0"))),
+    ];
+    let stats_width = help_spans_width(&stats_spans);
+    let mut heading = vec![
+        Span::styled(
+            format!("{} ", icons::SPARKLE),
+            Style::default().fg(theme.color("mauve")),
+        ),
+        Span::styled(
+            "人家能帮你做什么喵~",
+            Style::default()
+                .fg(theme.color("lavender"))
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let heading_width = help_spans_width(&heading);
+    let subtitle_budget = (hero_width as usize).saturating_sub(heading_width + stats_width + 4);
+    if subtitle_budget >= 8 {
+        heading.push(Span::raw("  "));
+        heading.push(Span::styled(
+            format::truncate("随手翻翻，总有能帮上忙的小键喵~", subtitle_budget),
+            Style::default().fg(theme.color("overlay0")),
+        ));
+    }
+    let pad = (hero_width as usize).saturating_sub(help_spans_width(&heading) + stats_width);
+    heading.push(Span::raw(" ".repeat(pad)));
+    heading.extend(stats_spans);
+    frame.render_widget(
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+    let hint = format!(
+        "{} 左边挑分类，右边翻小抄；点分类也能换喵~",
+        icons::INFO
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(&hint, hero_width as usize))
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
+    );
+
+    // ── 左右圆角面板：分类喵~ + 小抄喵~ ────────────────────
+    let content_top = hero.y + hero.height + 1;
+    let content = Rect::new(
+        inner.x,
+        content_top,
+        inner.width,
+        (inner.y + inner.height).saturating_sub(content_top),
+    );
+    if content.height < 4 {
+        app.layout.overlay = area;
+        return;
+    }
+    let sidebar_width = (content.width / 4).clamp(16, 24);
+    let left = Rect::new(content.x, content.y, sidebar_width, content.height);
+    let right = Rect::new(
+        content.x + sidebar_width + 2,
+        content.y,
+        content.width.saturating_sub(sidebar_width + 2),
+        content.height,
+    );
+
+    let categories_block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::BOOK),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "分类喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} 个 ", HELP_SECTIONS.len()),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(categories_block.clone(), left);
+    let categories_inner = categories_block.inner(left);
+    if categories_inner.height >= 2 {
+        let footer_y = categories_inner.y + categories_inner.height - 1;
+        let list_area = Rect::new(
+            categories_inner.x,
+            categories_inner.y,
+            categories_inner.width,
+            categories_inner.height - 1,
+        );
+        draw_help_categories(frame, app, theme, list_area, hits);
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "点分类也能换喵~",
+                categories_inner.width as usize,
+            ))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(categories_inner.x, footer_y, categories_inner.width, 1),
+        );
+    } else {
+        draw_help_categories(frame, app, theme, categories_inner, hits);
+    }
+
+    if right.width >= 16 && right.height >= 3 {
+        let index = app.help_category.min(HELP_SECTIONS.len().saturating_sub(1));
+        let section = &HELP_SECTIONS[index];
+        let color = help_section_color(theme, index);
+        let count_part = format!(" {} 条 · ", section.items.len());
+        let prefix_width = 3 + format::text_width(section.title);
+        let hint_budget = (right.width as usize)
+            .saturating_sub(prefix_width + format::text_width(&count_part) + 4);
+        let mut section_title = vec![
+            Span::styled(format!(" {} ", section.icon), Style::default().fg(color)),
+            Span::styled(
+                section.title.to_string(),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(count_part, Style::default().fg(theme.color("overlay0"))),
+        ];
+        if hint_budget >= 4 {
+            section_title.push(Span::styled(
+                format::truncate(section.hint, hint_budget),
+                Style::default().fg(theme.color("overlay0")),
+            ));
+            section_title.push(Span::raw(" "));
+        }
+        let items_block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme.color("surface1")))
+            .title(Line::from(section_title));
+        frame.render_widget(items_block.clone(), right);
+        let items_inner = items_block.inner(right);
+        if items_inner.height >= 2 {
+            let footer_y = items_inner.y + items_inner.height - 1;
+            let items_area = Rect::new(
+                items_inner.x,
+                items_inner.y,
+                items_inner.width,
+                items_inner.height - 1,
+            );
+            draw_help_items(frame, app, theme, items_area);
+            frame.render_widget(
+                Paragraph::new(format::truncate(
+                    "下载、克隆、本地操作都在 9 键后台面板跑喵~",
+                    items_inner.width as usize,
+                ))
+                .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(items_inner.x, footer_y, items_inner.width, 1),
+            );
+        } else {
+            draw_help_items(frame, app, theme, items_inner);
+        }
+    }
 
     app.layout.overlay = area;
 }
@@ -18109,59 +18262,31 @@ fn draw_help_categories(
 }
 
 fn draw_help_items(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    if area.width < 20 || area.height < 4 {
+    if area.width < 20 || area.height < 1 {
         return;
     }
     let index = app.help_category.min(HELP_SECTIONS.len().saturating_sub(1));
     let section = &HELP_SECTIONS[index];
     let color = help_section_color(theme, index);
-    let used = format::text_width(section.title) as u16 + 3;
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!("{} ", section.icon),
-                Style::default().fg(color),
-            ),
-            Span::styled(
-                section.title.to_string(),
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ),
-        ])),
-        Rect::new(area.x, area.y, area.width.saturating_sub(used), 1),
-    );
-    frame.render_widget(
-        Paragraph::new(section.hint.to_string())
-            .alignment(Alignment::Right)
-            .style(Style::default().fg(color)),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
-    fill(
-        frame,
-        Rect::new(area.x, area.y + 1, area.width, 1),
-        theme.color("surface1"),
-    );
 
     let gap: u16 = 3;
     let column_width = area.width.saturating_sub(gap) / 2;
     let per_column = section.items.len().div_ceil(2).max(1);
-    // 条目也一行一空隙，别挤成一坨喵~
-    let step: u16 = if area.height.saturating_sub(2) as usize >= per_column * 2 {
+    // 条目也隔行留空，别挤成一坨喵~
+    let step: u16 = if area.height as usize >= per_column * 2 {
         2
     } else {
         1
     };
-    let rows = (area.height.saturating_sub(2) / step) as usize;
-    for (index, (key, description)) in section.items.iter().enumerate() {
-        let column = index / per_column;
-        let row = index % per_column;
-        if column >= 2 {
-            break;
-        }
-        if row >= rows {
+    let rows = (area.height / step) as usize;
+    for (item_index, (key, description)) in section.items.iter().enumerate() {
+        let column = item_index / per_column;
+        let row = item_index % per_column;
+        if column >= 2 || row >= rows {
             continue;
         }
         let x = area.x + column as u16 * (column_width + gap);
-        let y = area.y + 2 + row as u16 * step;
+        let y = area.y + row as u16 * step;
         let column_items = &section.items[column * per_column
             ..((column + 1) * per_column).min(section.items.len())];
         let key_width = column_items
@@ -18182,15 +18307,13 @@ fn draw_help_items(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         let key_span = format!(" {key:<key_width$} ");
         let key_span_width = format::text_width(&key_span) as u16;
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    key_span,
-                    Style::default()
-                        .fg(color)
-                        .bg(theme.color("surface1"))
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ])),
+            Paragraph::new(Line::from(vec![Span::styled(
+                key_span,
+                Style::default()
+                    .fg(color)
+                    .bg(theme.color("surface1"))
+                    .add_modifier(Modifier::BOLD),
+            )])),
             Rect::new(x, y, key_span_width.min(column_width), 1),
         );
         let detail_x = x + key_span_width.min(column_width) + 1;
@@ -18203,38 +18326,7 @@ fn draw_help_items(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             );
         }
     }
-
-    // 条目下面还有空地的话，放一张软软的小贴士卡喵~
-    let used_rows = per_column.min(rows) as u16;
-    let tips_y = (area.y + area.height).saturating_sub(3);
-    if used_rows < rows as u16 && tips_y >= area.y + 2 + used_rows * step + 1 {
-        let tips = Rect::new(area.x, tips_y, area.width, 3);
-        fill(frame, tips, theme.color("mantle"));
-        fill(frame, Rect::new(tips.x, tips.y, 1, 3), color);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!("{} ", icons::SPARKLE),
-                    Style::default().fg(color),
-                ),
-                Span::styled(
-                    "小贴士：按 ? 随时回到这里，按 9 打开全屏后台面板喵~",
-                    Style::default().fg(theme.color("subtext1")),
-                ),
-            ])),
-            Rect::new(tips.x + 2, tips.y, tips.width.saturating_sub(2), 1),
-        );
-        frame.render_widget(
-            Paragraph::new(format::truncate(
-                "下载、克隆和本地操作都在后台跑，主界面可以照常逛喵~",
-                tips.width.saturating_sub(2) as usize,
-            ))
-            .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(tips.x + 2, tips.y + 1, tips.width.saturating_sub(2), 1),
-        );
-    }
 }
-
 
 fn draw_issue_thread_page(
     frame: &mut Frame,
