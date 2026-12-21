@@ -443,7 +443,20 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, _hits: &
     fill(frame, area, theme.color("crust"));
     let busy_color = theme.color("peach");
     let status_rect = Rect::new(area.x + 2, area.y, area.width.saturating_sub(26), 1);
-    let (text, color) = if let Some(download) = app.download_summary() {
+    let (text, color) = if app.overlay == Some(Overlay::Help) {
+        let section = HELP_SECTIONS
+            .get(app.help_category)
+            .unwrap_or(&HELP_SECTIONS[0]);
+        (
+            format!(
+                "{} 帮助喵~ · {} · {} 条小抄",
+                icons::INFO,
+                section.title,
+                section.items.len()
+            ),
+            theme.color("mauve"),
+        )
+    } else if let Some(download) = app.download_summary() {
         (format!("{}  {}", app.spinner(), download), busy_color)
     } else if let Some(busy) = app.busy_text() {
         (format!("{}  {}", app.spinner(), busy), busy_color)
@@ -17285,9 +17298,9 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
     frame.render_widget(Clear, area);
     fill(frame, area, theme.color("base"));
     let inner = Rect::new(
-        area.x + 2,
+        area.x + 3,
         area.y,
-        area.width.saturating_sub(4),
+        area.width.saturating_sub(6),
         area.height,
     );
     if inner.width < 56 || inner.height < 10 {
@@ -17318,28 +17331,34 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
                 "   随手翻翻，总有能帮上忙的小键喵~",
                 Style::default().fg(theme.color("overlay0")),
             ),
-        ])),
-        Rect::new(inner.x, inner.y, inner.width.saturating_sub(28), 1),
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
+            Span::styled("   ", Style::default()),
             Span::styled(
                 format!("{}", HELP_SECTIONS.len()),
                 Style::default()
                     .fg(theme.color("mauve"))
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" 个分类 · ", Style::default().fg(theme.color("overlay0"))),
+            Span::styled(" 分类 · ", Style::default().fg(theme.color("overlay0"))),
             Span::styled(
                 format!("{total_items}"),
                 Style::default()
                     .fg(theme.color("green"))
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" 条小抄 ", Style::default().fg(theme.color("overlay0"))),
-        ]))
-        .alignment(Alignment::Right),
-        Rect::new(inner.x, inner.y, inner.width, 1),
+            Span::styled(" 条小抄", Style::default().fg(theme.color("overlay0"))),
+        ])),
+        Rect::new(inner.x, inner.y, inner.width.saturating_sub(12), 1),
+    );
+    // 关掉按钮挂在右上角，底部就干净了喵~
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(inner.x + inner.width.saturating_sub(10), inner.y, 10, 1),
+        "关掉喵~",
+        Action::CloseOverlay,
+        false,
     );
     fill(
         frame,
@@ -17351,12 +17370,12 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         inner.x,
         inner.y + 2,
         inner.width,
-        inner.height.saturating_sub(3),
+        inner.height.saturating_sub(2),
     );
     let sidebar_width = (body.width / 3).clamp(14, 24);
     let columns = Layout::horizontal([
         Constraint::Length(sidebar_width),
-        Constraint::Length(2),
+        Constraint::Length(3),
         Constraint::Min(24),
     ])
     .split(body);
@@ -17365,25 +17384,6 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
     draw_help_categories(frame, app, theme, columns[0], hits);
     draw_help_items(frame, app, theme, columns[2]);
 
-    // 底部一条软绵绵的提示，右边挂个关掉按钮喵~
-    let hint_y = inner.y + inner.height.saturating_sub(1);
-    let hint = "j/k 换分类  g/G 首尾  Tab 下一个  Esc/? 关掉喵~";
-    frame.render_widget(
-        Paragraph::new(format::truncate(hint, inner.width.saturating_sub(14) as usize))
-            .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(inner.x, hint_y, inner.width.saturating_sub(12), 1),
-    );
-    let close = Rect::new(inner.x + inner.width.saturating_sub(10), hint_y, 10, 1);
-    draw_button(
-        frame,
-        app,
-        theme,
-        hits,
-        close,
-        "关掉喵~",
-        Action::CloseOverlay,
-        false,
-    );
     app.layout.overlay = area;
 }
 
@@ -17418,7 +17418,7 @@ fn draw_help_categories(
         let rect = Rect::new(area.x, y, area.width, 1);
         if index == selected {
             fill(frame, rect, theme.color("surface0"));
-            fill(frame, Rect::new(rect.x, y, 2, 1), color);
+            fill(frame, Rect::new(rect.x, y, 1, 1), color);
         } else if hovered {
             fill(frame, rect, theme.color("mantle"));
         }
@@ -17545,7 +17545,7 @@ fn draw_help_items(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     if used_rows < rows as u16 && tips_y >= area.y + 2 + used_rows * step + 1 {
         let tips = Rect::new(area.x, tips_y, area.width, 3);
         fill(frame, tips, theme.color("mantle"));
-        fill(frame, Rect::new(tips.x, tips.y, 2, 3), color);
+        fill(frame, Rect::new(tips.x, tips.y, 1, 3), color);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
