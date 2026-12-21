@@ -392,6 +392,185 @@ pub const SETTINGS_CATEGORIES: [(&str, &str); 6] = [
     ("发行版喵~", icons::TAG),
 ];
 
+/// 帮助页左侧的小分类，一个分类装一小把快捷键喵~
+pub struct HelpSection {
+    pub icon: &'static str,
+    pub title: &'static str,
+    pub hint: &'static str,
+    pub items: &'static [(&'static str, &'static str)],
+}
+
+pub const HELP_SECTIONS: [HelpSection; 11] = [
+    HelpSection {
+        icon: icons::HOME,
+        title: "导航喵~",
+        hint: "页签和全局快捷键",
+        items: &[
+            ("0-9", "跳到对应页面，9 是全屏后台面板"),
+            ("Tab", "切换到下一个页面"),
+            ("Ctrl+K / :", "打开命令面板"),
+            ("/ 或 s", "搜索仓库和用户"),
+            ("I", "数据洞察小报告"),
+            ("Esc", "返回上一页或回到列表"),
+            ("?", "打开 / 关掉这份说明"),
+            ("q", "退出人家喵~"),
+            ("鼠标", "点一下挑选，点两下进入"),
+        ],
+    },
+    HelpSection {
+        icon: icons::SEARCH,
+        title: "挑选喵~",
+        hint: "列表里的万能小动作",
+        items: &[
+            ("j / k", "上下移动挑选"),
+            ("[ / ]", "上一页 / 下一页"),
+            ("g / G", "第一页 / 最后一页"),
+            ("PgUp / PgDn", "翻页或滚动面板"),
+            ("h / l", "横向滚动或切换选项"),
+            ("Enter", "打开选中的东西"),
+            ("/", "筛选当前列表"),
+            ("r", "刷新当前页面"),
+            ("Tab", "切换页面或面板"),
+        ],
+    },
+    HelpSection {
+        icon: icons::REPO,
+        title: "仓库喵~",
+        hint: "仓库页里能做的一切",
+        items: &[
+            ("Enter", "进入仓库详情"),
+            ("o", "在浏览器里打开"),
+            ("y / u", "复制 HTTPS / SSH 克隆地址"),
+            ("N", "复制仓库全名"),
+            ("Ctrl+G", "克隆仓库到本地"),
+            ("Y / D", "Fork / 删除自己的仓库"),
+            ("e", "编辑名称、简介、主题和开关"),
+            ("C", "查看提交和改动文件"),
+            ("v", "查看标签"),
+            ("b", "切换分支"),
+            ("m", "分支对比 / 建合并请求"),
+            ("L", "仓库总统计"),
+            ("a", "Actions 工作流"),
+            ("i", "议题列表"),
+            ("F", "当前面板全屏"),
+            ("w", "看看别人的 Fork"),
+        ],
+    },
+    HelpSection {
+        icon: icons::COMMAND,
+        title: "搜索喵~",
+        hint: "找仓库、找用户",
+        items: &[
+            ("3 / / / s", "打开搜索页"),
+            ("u", "切换仓库 / 用户范围"),
+            ("Enter", "提交搜索或进入用户主页"),
+            ("x", "清空搜索历史"),
+            ("l", "按语言过滤"),
+            ("Tab", "提交后跳下一页"),
+            ("Esc", "回到搜索起始页"),
+        ],
+    },
+    HelpSection {
+        icon: icons::STAR,
+        title: "收藏喵~",
+        hint: "星星和热门",
+        items: &[
+            ("2", "进入收藏列表"),
+            ("6", "看看今天的热门"),
+            ("p", "热门切今日 / 本周 / 本月"),
+            ("f", "收藏 / 取消收藏"),
+            ("P", "把仓库钉到首页"),
+            ("E", "随机探索一个仓库"),
+            ("s", "看自己主页的收藏"),
+        ],
+    },
+    HelpSection {
+        icon: icons::TAG,
+        title: "发行版喵~",
+        hint: "发行版和标签源码包",
+        items: &[
+            ("Enter", "发行版详情 / 下载选中附件"),
+            ("n / e", "新建 / 编辑发行版"),
+            ("Space", "标记要删除的附件"),
+            ("D", "删除附件"),
+            ("z / Z", "下载 zip / tar.gz 源码包"),
+            ("y", "复制附件下载链接"),
+            ("/", "搜索附件"),
+            ("v", "标签页"),
+        ],
+    },
+    HelpSection {
+        icon: icons::CODE,
+        title: "Gist喵~",
+        hint: "随手放的小片段",
+        items: &[
+            ("7", "打开 Gist 工作台"),
+            ("n", "新建 Gist"),
+            ("D", "删除选中的 Gist"),
+            ("Tab", "切换文件"),
+            ("y", "复制地址"),
+            ("Enter / o", "在浏览器打开"),
+        ],
+    },
+    HelpSection {
+        icon: icons::TERMINAL,
+        title: "本地喵~",
+        hint: "克隆、Pull 和全屏后台",
+        items: &[
+            ("8", "本地克隆管理"),
+            ("9 / F9", "全屏后台任务面板"),
+            ("Enter", "进入本地克隆的仓库"),
+            ("n", "新建本地克隆"),
+            ("p / u", "Pull / 检查远端更新"),
+            ("b", "切换本地分支"),
+            ("d", "删除本地克隆"),
+            ("y", "复制本地路径"),
+            ("o", "退出并进入克隆目录"),
+            ("Ctrl+G", "仓库页克隆到本地"),
+        ],
+    },
+    HelpSection {
+        icon: icons::BELL,
+        title: "社交喵~",
+        hint: "通知和社交圈",
+        items: &[
+            ("4", "账号页和 API 额度"),
+            ("5", "通知列表"),
+            ("n", "粉丝 / 关注 / 组织"),
+            ("f", "关注 / 取关"),
+            ("m / M", "标记已读 / 全部已读"),
+            ("u", "未读 / 全部切换"),
+            ("Enter", "打开通知详情"),
+            ("Tab", "切换社交圈子页"),
+        ],
+    },
+    HelpSection {
+        icon: icons::COGS,
+        title: "设置喵~",
+        hint: "外观、缓存和主题",
+        items: &[
+            ("c", "分类清理缓存"),
+            ("T", "打开主题工作室"),
+            ("t", "立刻换下一个主题"),
+            ("gxt settings", "独立的设置 TUI"),
+            ("Ctrl+S", "保存当前配置"),
+            ("Ctrl+C", "退出人家"),
+        ],
+    },
+    HelpSection {
+        icon: icons::CHART,
+        title: "洞察喵~",
+        hint: "数据小报告",
+        items: &[
+            ("I", "数据洞察页"),
+            ("r", "刷新统计和额度"),
+            ("E", "随机探索仓库"),
+            ("Esc", "回到仓库列表"),
+            ("F9", "顺便看看后台任务"),
+        ],
+    },
+];
+
 pub fn settings_category_len(category: usize) -> usize {
     match category {
         0 => 3,
@@ -479,6 +658,7 @@ pub enum Action {
     SaveConfig,
     OpenDownloadDir,
     OpenBacklog,
+    SetHelpCategory(usize),
     SelectDownload(usize),
     OpenDownloadFile,
     OpenDownloadLocation,
@@ -1943,6 +2123,8 @@ pub struct App {
     pub cancel_loading: bool,
 
     pub status: Status,
+    /// 帮助页选中的分类下标喵~
+    pub help_category: usize,
     pub hitboxes: Vec<HitBox>,
     pub hover: Option<Action>,
     pub layout: LayoutRects,
@@ -2374,6 +2556,7 @@ impl App {
                 },
                 kind: StatusKind::Info,
             },
+            help_category: 0,
             hitboxes: Vec::new(),
             hover: None,
             layout: LayoutRects::default(),
@@ -10846,6 +11029,29 @@ impl App {
         self.clamp_download_selection();
     }
 
+    /// 帮助页按键：j/k 换分类，g/G 跳首尾，Tab 摸下一个喵~
+    pub fn handle_help_key(&mut self, key: KeyEvent) {
+        let last = HELP_SECTIONS.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter => {
+                self.overlay = None;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.help_category = self.help_category.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.help_category = (self.help_category + 1).min(last);
+            }
+            KeyCode::Home | KeyCode::Char('g') => self.help_category = 0,
+            KeyCode::End | KeyCode::Char('G') => self.help_category = last,
+            KeyCode::Tab => self.help_category = (self.help_category + 1) % (last + 1).max(1),
+            KeyCode::BackTab => {
+                self.help_category = (self.help_category + last) % (last + 1).max(1);
+            }
+            _ => {}
+        }
+    }
+
     /// 全屏后台面板里的按键：挑历史、打开文件、清空记录喵~
     pub fn handle_backlog_key(&mut self, key: KeyEvent) {
         match key.code {
@@ -13530,6 +13736,10 @@ impl App {
             self.open_palette();
             return;
         }
+        if self.overlay == Some(Overlay::Help) {
+            self.handle_help_key(key);
+            return;
+        }
         if self.overlay == Some(Overlay::Palette) {
             match key.code {
                 KeyCode::Esc => self.overlay = None,
@@ -16014,6 +16224,9 @@ impl App {
             Action::OpenThemes => self.open_themes(),
             Action::OpenPalette => self.open_palette(),
             Action::OpenHelp => self.overlay = Some(Overlay::Help),
+            Action::SetHelpCategory(index) => {
+                self.help_category = index.min(HELP_SECTIONS.len().saturating_sub(1));
+            }
             Action::RandomRepo => self.random_repo(),
             Action::TogglePin => self.toggle_pin(),
             Action::OpenPin(index) => self.open_home_item(index),
