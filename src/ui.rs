@@ -582,7 +582,7 @@ fn hints_for(app: &App) -> &'static str {
             "j/k 挑运行  Enter 全屏详情  o 浏览器  R 重跑  X 取消  x 运行工作流  r 刷新喵~"
         }
         Page::ActionRunDetail => {
-            "j/k 滚动  g/G 首尾  r 刷新  o GitHub  R 重跑  X 取消  Esc 返回喵~"
+            "j/k 挑任务  Enter 看日志  r 刷新  R 重跑  X 取消  Esc 返回喵~"
         }
         Page::Issues => "j/k 挑  / 筛选  Enter 打开  n 新建  v 类型  s 状态  r 刷新  Esc 返回喵~",
         Page::Commits => {
@@ -9906,25 +9906,7 @@ fn draw_action_jobs_panel(
     );
 }
 
-/// 一行 spans 占了多少列喵~（中文按 2 格算）
-fn spans_width(spans: &[Span]) -> usize {
-    spans
-        .iter()
-        .map(|span| format::text_width(&span.content))
-        .sum()
-}
-
-/// 把一行补满到指定宽度，背景色才能铺成整条卡片喵~
-fn pad_spans_to(mut spans: Vec<Span<'static>>, width: u16) -> Vec<Span<'static>> {
-    let used = spans_width(&spans);
-    let target = width as usize;
-    if used < target {
-        spans.push(Span::raw(" ".repeat(target - used)));
-    }
-    spans
-}
-
-/// 工作流运行详情的整屏页：任务卡片 + 步骤列表，可滚动可点击喵~
+/// 运行详情页：发行版详情同款——圆角 hero 卡片 + 左右圆角面板喵~
 fn draw_action_run_detail_page(
     frame: &mut Frame,
     app: &mut App,
@@ -9934,18 +9916,18 @@ fn draw_action_run_detail_page(
 ) {
     fill(frame, area, theme.color("base"));
     let inner = Rect::new(
-        area.x + 3,
+        area.x + 2,
         area.y + 1,
-        area.width.saturating_sub(6),
+        area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.width < 40 || inner.height < 8 {
+    if inner.height < 12 || inner.width < 36 {
         draw_center_message(
             frame,
             theme,
             inner,
             "这里有点挤喵~",
-            "把终端拉大一点，人家才摊得开运行详情喵~",
+            "把终端拉大一点，人家才摆得下运行详情喵~",
         );
         return;
     }
@@ -9960,7 +9942,14 @@ fn draw_action_run_detail_page(
         return;
     };
 
-    // ── 顶栏：返回 + 标题 + 按钮喵~ ─────────────────────────────
+    // 选中任务夹紧，刷新后不越界喵~
+    if app.action_jobs.is_empty() {
+        app.action_detail_job = 0;
+    } else {
+        app.action_detail_job = app.action_detail_job.min(app.action_jobs.len() - 1);
+    }
+
+    // ── 顶栏：返回、标题、刷新喵~ ───────────────────────────
     let back_label = icons::label(icons::BACK, "返回喵~");
     let back_width = format::text_width(&back_label) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
@@ -9975,159 +9964,236 @@ fn draw_action_run_detail_page(
     );
     register(hits, back_rect, Action::Back);
 
-    let mut right = inner.x + inner.width;
-    let mut place_button = |frame: &mut Frame,
-                            label: &str,
-                            action: Action,
-                            primary: bool,
-                            right: &mut u16| {
-        let width = format::text_width(label) as u16 + 4;
-        if *right < inner.x + back_width + 4 + width {
-            return;
-        }
-        *right -= width;
+    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(refresh_x, inner.y, refresh_width, 1),
+        &refresh_label,
+        Action::Refresh,
+        false,
+    );
+    let repo = app.action_repo.clone().unwrap_or_default();
+    let title = format!(
+        "{} 运行详情喵~  {}  #{}",
+        icons::SPARKLE,
+        repo,
+        run.run_number
+    );
+    let title_width = refresh_x.saturating_sub(inner.x + back_width + 2);
+    frame.render_widget(
+        Paragraph::new(format::truncate(&title, title_width as usize)).style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
+    );
+
+    // ── 状态色板和统计喵~ ────────────────────────────────
+    let (status_icon, status_color_key) =
+        workflow_status_icon(&run.status, run.conclusion.as_deref());
+    let accent = theme.color(status_color_key);
+    let running = run.status != "completed";
+    let duration = if run.status == "completed" {
+        run.run_started_at
+            .as_deref()
+            .and_then(|start| format::duration_label(start, Some(run.updated_at.as_str())))
+            .unwrap_or_else(|| "--".to_string())
+    } else {
+        format::duration_label(
+            run.run_started_at.as_deref().unwrap_or(&run.created_at),
+            None,
+        )
+        .unwrap_or_else(|| "--".to_string())
+    };
+
+    // ── Hero 圆角卡片：状态、标题、元信息、按钮喵~ ───────────
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 6);
+    fill(frame, hero, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
+    );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+
+    // 第一行：状态 pill + 标题 + 分支 / 事件徽章
+    let pill_text = format!("{status_icon} {}", run.status_label());
+    let pill_width = format::text_width(&pill_text) + 2;
+    let branch_text = format::truncate(&format::clean_text(run.branch()), 14);
+    let event_text = format::truncate(&format::clean_text(&run.event), 10);
+    let branch_width = if branch_text.is_empty() {
+        0
+    } else {
+        2 + format::text_width(icons::BRANCH) + 1 + format::text_width(&branch_text)
+    };
+    let event_width = if event_text.is_empty() {
+        0
+    } else {
+        2 + format::text_width(icons::PLAY) + 1 + format::text_width(&event_text)
+    };
+    let title_budget = (hero_width as usize)
+        .saturating_sub(pill_width + 2 + branch_width + event_width + 2)
+        .max(4);
+    let run_title = format::truncate(&format::clean_text(run.title()), title_budget);
+    let mut heading: Vec<Span> = vec![
+        Span::styled(
+            format!(" {pill_text} "),
+            Style::default()
+                .bg(accent)
+                .fg(theme.on_accent())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            run_title,
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if !branch_text.is_empty() {
+        heading.push(release_badge(
+            icons::BRANCH,
+            &branch_text,
+            theme.color("peach"),
+        ));
+    }
+    if !event_text.is_empty() {
+        heading.push(release_badge(icons::PLAY, &event_text, theme.color("mauve")));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+
+    // 第二行：仓库、工作流、用时、触发人、创建时间
+    let actor = run
+        .actor
+        .as_ref()
+        .map(|actor| actor.login.trim())
+        .filter(|login| !login.is_empty())
+        .unwrap_or("未知");
+    let stats = format!(
+        "{} {}  ·  #{} {}  ·  {} {}  ·  {} {}  ·  {} {} 创建",
+        icons::REPO,
+        repo,
+        run.run_number,
+        format::clean_text(run.workflow_name()),
+        icons::CLOCK,
+        duration,
+        icons::USER,
+        actor,
+        icons::INFO,
+        format::relative_time(&run.created_at),
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(&stats, hero_width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
+    );
+
+    // 第三行：重跑 / 取消 / 去 GitHub 按钮
+    let mut button_x = hero_x;
+    let rerun_label = icons::label(icons::PLAY, "重跑喵~");
+    let rerun_width = format::text_width(&rerun_label) as u16 + 4;
+    if button_x + rerun_width <= hero_x + hero_width {
         draw_button(
             frame,
             app,
             theme,
             hits,
-            Rect::new(*right, inner.y, width, 1),
-            label,
-            action,
-            primary,
+            Rect::new(button_x, hero.y + 3, rerun_width, 1),
+            &rerun_label,
+            Action::RerunActionRun,
+            true,
         );
-        *right -= 1;
-    };
-
+        button_x += rerun_width + 1;
+    }
+    if running {
+        let cancel_label = icons::label(icons::X_CIRCLE, "取消喵~");
+        let cancel_width = format::text_width(&cancel_label) as u16 + 4;
+        if button_x + cancel_width <= hero_x + hero_width {
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(button_x, hero.y + 3, cancel_width, 1),
+                &cancel_label,
+                Action::CancelActionRun,
+                false,
+            );
+            button_x += cancel_width + 1;
+        }
+    }
     if !run.html_url.is_empty() {
-        let label = icons::label(icons::GITHUB, "GitHub喵~");
-        place_button(frame, &label, Action::OpenExternal(run.html_url.clone()), false, &mut right);
-    }
-    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
-    place_button(frame, &refresh_label, Action::Refresh, false, &mut right);
-    // 宽一点才塞重跑和取消按钮，窄了用快捷键喵~
-    let running = run.status != "completed";
-    if inner.width >= 84 {
-        let rerun_label = icons::label(icons::PLAY, "重跑喵~");
-        place_button(frame, &rerun_label, Action::RerunActionRun, false, &mut right);
-        if running {
-            let cancel_label = icons::label(icons::X_CIRCLE, "取消喵~");
-            place_button(frame, &cancel_label, Action::CancelActionRun, false, &mut right);
+        let open_label = icons::label(icons::EXTERNAL, "去 GitHub喵~");
+        let open_width = format::text_width(&open_label) as u16 + 4;
+        if button_x + open_width <= hero_x + hero_width {
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(button_x, hero.y + 3, open_width, 1),
+                &open_label,
+                Action::OpenExternal(run.html_url.clone()),
+                false,
+            );
         }
     }
 
-    // 标题夹在返回按钮和右边按钮中间喵~
-    let title_x = inner.x + back_width + 2;
-    let title_end = right.saturating_sub(1);
-    if title_end > title_x + 8 {
-        let available = (title_end - title_x) as usize;
-        let title_raw = format::clean_text(run.title());
-        let prefix = format!("{} 运行详情喵~  #{} ", icons::SPARKLE, run.run_number);
-        let prefix_w = format::text_width(&prefix);
-        let title = if available > prefix_w + 4 {
-            format::truncate(&title_raw, available - prefix_w)
-        } else {
-            String::new()
-        };
-        let mut spans = vec![
-            Span::styled(
-                format!("{} 运行详情喵~", icons::SPARKLE),
-                Style::default()
-                    .fg(theme.color("lavender"))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("  #{} ", run.run_number),
-                Style::default().fg(theme.color("overlay0")),
-            ),
-        ];
-        if !title.is_empty() {
-            spans.push(Span::styled(
-                title,
-                Style::default()
-                    .fg(theme.color("text"))
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)),
-            Rect::new(title_x, inner.y, title_end - title_x, 1),
-        );
-    }
-
-    // ── 第二行：状态徽章 + 元信息喵~ ───────────────────────────
-    let (status_icon, status_color) = workflow_status_icon(&run.status, run.conclusion.as_deref());
-    let status_c = theme.color(status_color);
-    let mut meta: Vec<Span<'static>> = vec![
-        Span::styled(format!("{status_icon} "), Style::default().fg(status_c)),
-        Span::styled(
-            run.status_label().to_string(),
-            Style::default()
-                .fg(status_c)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
-    if let Some(repo) = app.action_repo.clone() {
-        meta.push(Span::styled("  ·  ", Style::default().fg(theme.color("surface1"))));
-        meta.push(Span::styled(format!("{} ", icons::REPO), Style::default().fg(theme.color("blue"))));
-        meta.push(Span::styled(repo, Style::default().fg(theme.color("subtext0"))));
-    }
-    if !run.branch().is_empty() {
-        meta.push(Span::styled("  ·  ", Style::default().fg(theme.color("surface1"))));
-        meta.push(Span::styled(
-            format!("{} ", icons::BRANCH),
-            Style::default().fg(theme.color("peach")),
-        ));
-        meta.push(Span::styled(
-            format::clean_text(run.branch()),
-            Style::default().fg(theme.color("subtext0")),
-        ));
-    }
-    if !run.event.is_empty() {
-        meta.push(Span::styled("  ·  ", Style::default().fg(theme.color("surface1"))));
-        meta.push(Span::styled(
-            format!("{} ", icons::PLAY),
-            Style::default().fg(theme.color("mauve")),
-        ));
-        meta.push(Span::styled(
-            format::clean_text(&run.event),
-            Style::default().fg(theme.color("subtext0")),
-        ));
-    }
-    if let Some(login) = run.actor.as_ref().map(|actor| actor.login.trim()).filter(|login| !login.is_empty()) {
-        meta.push(Span::styled("  ·  ", Style::default().fg(theme.color("surface1"))));
-        meta.push(Span::styled(
-            format!("{} ", icons::USER),
-            Style::default().fg(theme.color("green")),
-        ));
-        meta.push(Span::styled(login.to_string(), Style::default().fg(theme.color("subtext0"))));
-    }
+    // 第四行：小抄
+    let hint = format!(
+        "{} Enter 看任务日志  ·  j/k 挑任务  ·  PgUp/PgDn 滚步骤  ·  R 重跑{}",
+        icons::INFO,
+        if running { "  ·  X 取消" } else { "" }
+    );
     frame.render_widget(
-        Paragraph::new(Line::from(meta)),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        Paragraph::new(format::truncate(&hint, hero_width as usize))
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 4, hero_width, 1),
     );
 
-    fill(
-        frame,
-        Rect::new(inner.x, inner.y + 2, inner.width, 1),
-        theme.color("surface1"),
+    // ── 左右分栏：任务卡片 + 步骤卡片喵~ ────────────────────
+    let content_top = hero.y + hero.height + 1;
+    let content = Rect::new(
+        inner.x,
+        content_top,
+        inner.width,
+        (inner.y + inner.height).saturating_sub(content_top),
+    );
+    if content.height < 4 {
+        return;
+    }
+    let left_width = if content.width >= 96 {
+        content.width * 2 / 5
+    } else {
+        content.width * 45 / 100
+    };
+    let left = Rect::new(content.x, content.y, left_width, content.height);
+    let right = Rect::new(
+        content.x + left_width + 2,
+        content.y,
+        content.width.saturating_sub(left_width + 2),
+        content.height,
     );
 
-    // ── 统计卡：状态 / 用时 / 任务 / 步骤喵~ ────────────────────
-    let total_steps: usize = app.action_jobs.iter().map(|job| job.steps.len()).sum();
-    let done_steps: usize = app
-        .action_jobs
-        .iter()
-        .flat_map(|job| job.steps.iter())
-        .filter(|step| step.status == "completed")
-        .count();
-    let ok_jobs = app
-        .action_jobs
+    let jobs = &app.action_jobs;
+    let ok_jobs = jobs
         .iter()
         .filter(|job| job.conclusion.as_deref() == Some("success"))
         .count();
-    let bad_jobs = app
-        .action_jobs
+    let bad_jobs = jobs
         .iter()
         .filter(|job| {
             matches!(
@@ -10136,113 +10202,47 @@ fn draw_action_run_detail_page(
             )
         })
         .count();
-    let duration = if run.status == "completed" {
-        run.run_started_at
-            .as_deref()
-            .and_then(|start| format::duration_label(start, Some(run.updated_at.as_str())))
-            .unwrap_or_else(|| "--".to_string())
-    } else {
-        format::duration_label(run.run_started_at.as_deref().unwrap_or(&run.created_at), None)
-            .unwrap_or_else(|| "--".to_string())
-    };
-    let step_note = if total_steps > 0 {
-        format!("完成 {}%", done_steps * 100 / total_steps)
-    } else {
-        "还没有步骤喵~".to_string()
-    };
-    let job_note = if app.action_jobs.is_empty() {
-        if app.action_jobs_loading.is_some() {
-            "正在读取喵~…".to_string()
-        } else {
-            "暂无任务".to_string()
-        }
-    } else {
-        format!("成功 {ok_jobs} · 失败 {bad_jobs}")
-    };
-    let cards = [
-        (
-            status_icon,
-            status_c,
-            "状态",
-            run.status_label().to_string(),
-            format::truncate(&format::clean_text(run.workflow_name()), 28),
-        ),
-        (
-            icons::CLOCK,
-            theme.color("peach"),
-            "用时",
-            duration,
-            format!("#{} · {}", run.run_number, format::clean_text(&run.event)),
-        ),
-        (
-            icons::CODE,
-            theme.color("blue"),
-            "任务",
-            format!("{}", app.action_jobs.len()),
-            job_note,
-        ),
-        (
-            icons::CHECK,
-            theme.color("green"),
-            "步骤",
-            format!("{done_steps}/{total_steps}"),
-            step_note,
-        ),
-    ];
 
-    let show_cards = inner.height >= 12 && inner.width >= 48;
-    if show_cards {
-        let gap: u16 = 1;
-        let card_width = (inner.width.saturating_sub(gap * 3)) / 4;
-        if card_width >= 11 {
-            for (index, (icon, color, label, value, note)) in cards.iter().enumerate() {
-                let x = inner.x + index as u16 * (card_width + gap);
-                let rect = Rect::new(x, inner.y + 3, card_width, 3);
-                fill(frame, rect, theme.color("surface0"));
-                fill(frame, Rect::new(rect.x, rect.y, 1, 3), *color);
-                frame.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(format!("{icon} "), Style::default().fg(*color)),
-                        Span::styled(
-                            label.to_string(),
-                            Style::default().fg(theme.color("subtext0")),
-                        ),
-                    ])),
-                    Rect::new(rect.x + 2, rect.y, card_width.saturating_sub(2), 1),
-                );
-                frame.render_widget(
-                    Paragraph::new(format::truncate(value, card_width.saturating_sub(2) as usize))
-                        .style(Style::default().fg(*color).add_modifier(Modifier::BOLD)),
-                    Rect::new(rect.x + 2, rect.y + 1, card_width.saturating_sub(2), 1),
-                );
-                frame.render_widget(
-                    Paragraph::new(format::truncate(note, card_width.saturating_sub(2) as usize))
-                        .style(Style::default().fg(theme.color("overlay0"))),
-                    Rect::new(rect.x + 2, rect.y + 2, card_width.saturating_sub(2), 1),
-                );
-            }
-        }
-    }
-
-    let body_y = inner.y + if show_cards { 7 } else { 4 };
-    let body = Rect::new(
-        inner.x,
-        body_y,
-        inner.width,
-        (inner.y + inner.height).saturating_sub(body_y),
-    );
-    if body.height == 0 {
+    let jobs_block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::CODE),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "任务喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} 个 · 成功 {} · 失败 {} ", jobs.len(), ok_jobs, bad_jobs),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(jobs_block.clone(), left);
+    let jobs_inner = jobs_block.inner(left);
+    app.layout.detail = left;
+    if jobs_inner.height < 2 {
         return;
     }
+    let jobs_footer_y = jobs_inner.y + jobs_inner.height - 1;
+    let jobs_rect = Rect::new(
+        jobs_inner.x,
+        jobs_inner.y,
+        jobs_inner.width,
+        jobs_inner.height.saturating_sub(1),
+    );
 
-    if app.action_jobs.is_empty() {
-        app.action_detail_scroll = 0;
-        app.action_detail_scroll_max = 0;
+    if jobs.is_empty() {
         if app.action_jobs_loading.is_some() {
             draw_center_message(
                 frame,
                 theme,
-                body,
+                jobs_rect,
                 "人家正在读任务和步骤喵~...",
                 "运行详情马上就好喵~",
             );
@@ -10250,186 +10250,317 @@ fn draw_action_run_detail_page(
             draw_center_message(
                 frame,
                 theme,
-                body,
+                jobs_rect,
                 "还没有任务详情喵~",
                 "这条运行可能还在排队，或者接口没给任务喵~",
             );
         }
+        app.action_detail_scroll = 0;
+        app.action_detail_scroll_max = 0;
         return;
     }
 
-    let content_w = body.width.saturating_sub(1);
-    let job_bg = if theme.transparent {
-        Color::Reset
-    } else {
-        theme.color("surface0")
-    };
-    let step_bg = if theme.transparent {
-        Color::Reset
-    } else {
-        theme.color("mantle")
-    };
-
-    let mut lines: Vec<Line> = Vec::new();
-    let mut actions: Vec<(usize, Action)> = Vec::new();
-
-    // 小标题行喵~
-    let mut header_spans = vec![
-        Span::styled(format!("{} ", icons::CODE), Style::default().fg(theme.color("mauve"))),
-        Span::styled(
-            "任务与步骤喵~",
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(
-                "  {} 个任务 · {} 个步骤",
-                app.action_jobs.len(),
-                total_steps
-            ),
-            Style::default().fg(theme.color("overlay0")),
-        ),
-    ];
-    if app.action_jobs_loading.is_some() {
-        header_spans.push(Span::styled(
-            "  · 正在刷新喵~…",
-            Style::default().fg(theme.color("peach")),
-        ));
-    }
-    lines.push(
-        Line::from(pad_spans_to(header_spans, content_w))
-            .style(Style::default().bg(theme.color("surface1"))),
-    );
-    lines.push(Line::default());
-
-    for job in &app.action_jobs {
+    let selected_index = app.action_detail_job;
+    let rows = (jobs_rect.height as usize / 2).max(1);
+    let start = selected_index
+        .saturating_sub(rows.saturating_sub(1))
+        .min(jobs.len().saturating_sub(rows));
+    let end = (start + rows).min(jobs.len());
+    for (offset, index) in (start..end).enumerate() {
+        let job = &jobs[index];
+        let y = jobs_rect.y + offset as u16 * 2;
+        let rect = Rect::new(jobs_rect.x, y, jobs_rect.width, 2);
+        let action = Action::SelectActionJob(index);
+        let selected = index == selected_index;
+        let hovered = app.hover.as_ref() == Some(&action);
         let (job_icon, job_color_key) =
             workflow_status_icon(&job.status, job.conclusion.as_deref());
-        let job_c = theme.color(job_color_key);
+        let job_color = theme.color(job_color_key);
+        fill(
+            frame,
+            rect,
+            if selected || hovered {
+                theme.color("surface1")
+            } else {
+                theme.color("surface0")
+            },
+        );
+        fill(
+            frame,
+            Rect::new(rect.x, rect.y, 1, 2),
+            if selected {
+                job_color
+            } else {
+                theme.color("surface2")
+            },
+        );
+        let right_text = job.status_label();
+        let right_width = (format::text_width(right_text) + 2) as u16;
+        let name_width = rect.width.saturating_sub(6 + right_width) as usize;
+        let clean_name = format::clean_text(&job.name);
+        let name = format::truncate(&clean_name, name_width);
+        let name_style = Style::default().fg(theme.color("text"));
+        let name_style = if selected {
+            name_style.add_modifier(Modifier::BOLD)
+        } else {
+            name_style
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!("{job_icon} "), Style::default().fg(job_color)),
+                Span::styled(name, name_style),
+            ])),
+            Rect::new(rect.x + 2, y, rect.width.saturating_sub(3), 1),
+        );
+        frame.render_widget(
+            Paragraph::new(right_text.to_string())
+                .alignment(Alignment::Right)
+                .style(
+                    Style::default()
+                        .fg(job_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            Rect::new(rect.x, y, rect.width.saturating_sub(2), 1),
+        );
+        let done_steps = job
+            .steps
+            .iter()
+            .filter(|step| step.status == "completed")
+            .count();
         let job_duration = job
             .started_at
             .as_deref()
             .and_then(|start| format::duration_label(start, job.completed_at.as_deref()))
             .unwrap_or_else(|| "未开始".to_string());
-        let right_text = format!("{} · {}", job.status_label(), job_duration);
-        let right_w = format::text_width(&right_text);
-        let prefix = vec![
-            Span::styled("▌ ", Style::default().fg(job_c)),
-            Span::styled(format!("{job_icon} "), Style::default().fg(job_c)),
-        ];
-        let name_budget = (content_w as usize)
-            .saturating_sub(spans_width(&prefix) + right_w + 2)
-            .max(6);
-        let job_name = format::truncate(&format::clean_text(&job.name), name_budget);
-        let name_w = format::text_width(&job_name);
-        let mut spans = prefix;
-        spans.push(Span::styled(
-            job_name,
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ));
-        let pad = (content_w as usize).saturating_sub(spans_width(&spans) + right_w);
-        spans.push(Span::raw(" ".repeat(pad)));
-        spans.push(Span::styled(
-            job.status_label().to_string(),
-            Style::default().fg(job_c).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(
-            format!(" · {job_duration}"),
-            Style::default().fg(theme.color("overlay0")),
-        ));
-        let _ = name_w;
-        let job_line_index = lines.len();
-        lines.push(Line::from(spans).style(Style::default().bg(job_bg)));
-
-        if job.steps.is_empty() {
-            lines.push(
-                Line::from(vec![
-                    Span::styled("▌ ", Style::default().fg(theme.color("surface1"))),
-                    Span::styled(
-                        "这个任务还没有步骤喵~",
-                        Style::default().fg(theme.color("overlay0")),
-                    ),
-                ])
-                .style(Style::default().bg(step_bg)),
-            );
-        }
-        for step in &job.steps {
-            let (step_icon, step_color_key) =
-                workflow_status_icon(&step.status, step.conclusion.as_deref());
-            let step_c = theme.color(step_color_key);
-            let status_text = step.status_label();
-            let step_right = status_text.to_string();
-            let step_right_w = format::text_width(&step_right);
-            let number = format!("{:>2}", step.number);
-            let prefix = vec![
-                Span::styled("▌ ", Style::default().fg(theme.color("surface1"))),
-                Span::styled(format!("{step_icon} "), Style::default().fg(step_c)),
-                Span::styled(format!("{number}  "), Style::default().fg(theme.color("overlay0"))),
-            ];
-            let step_budget = (content_w as usize)
-                .saturating_sub(spans_width(&prefix) + step_right_w + 2)
-                .max(4);
-            let step_name = format::truncate(&format::clean_text(&step.name), step_budget);
-            let mut spans = prefix;
-            spans.push(Span::styled(
-                step_name,
-                Style::default().fg(theme.color("subtext0")),
-            ));
-            let pad = (content_w as usize).saturating_sub(spans_width(&spans) + step_right_w);
-            spans.push(Span::raw(" ".repeat(pad)));
-            spans.push(Span::styled(
-                status_text.to_string(),
-                Style::default().fg(step_c),
-            ));
-            lines.push(Line::from(spans).style(Style::default().bg(step_bg)));
-        }
-        // 整个任务卡片都可以点，去浏览器看完整日志喵~
-        if !job.html_url.is_empty() {
-            let action = Action::OpenExternal(job.html_url.clone());
-            for index in job_line_index..lines.len() {
-                actions.push((index, action.clone()));
-            }
-        }
-        lines.push(Line::default());
+        let detail = format!(
+            "{} 个步骤 · 完成 {}/{} · {}",
+            job.steps.len(),
+            done_steps,
+            job.steps.len(),
+            job_duration
+        );
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &detail,
+                rect.width.saturating_sub(3) as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(rect.x + 2, y + 1, rect.width.saturating_sub(3), 1),
+        );
+        register(hits, rect, action);
     }
-
-    app.action_detail_scroll_max = lines.len().saturating_sub(body.height as usize) as u16;
-    app.action_detail_scroll = app.action_detail_scroll.min(app.action_detail_scroll_max);
-    let max_scroll = app.action_detail_scroll_max;
-    render_scrolled(
-        frame,
-        body,
-        lines,
-        actions,
-        app.action_detail_scroll,
-        theme,
-        hits,
-        app.hover.as_ref(),
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            "j/k 挑任务喵~",
+            jobs_inner.width as usize,
+        ))
+        .alignment(Alignment::Right)
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(jobs_inner.x, jobs_footer_y, jobs_inner.width, 1),
     );
 
-    // 右边画一条细滚动条喵~
-    if max_scroll > 0 && body.height > 1 {
-        let track = Rect::new(body.x + body.width - 1, body.y, 1, body.height);
+    if right.width < 12 {
+        return;
+    }
+    let Some(job) = jobs.get(selected_index).cloned() else {
+        return;
+    };
+    let job_title = format::truncate(&format::clean_text(&job.name), 24);
+    let steps_block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::CHECK_SQUARE),
+                Style::default().fg(theme.color("green")),
+            ),
+            Span::styled(
+                "步骤喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {job_title} "),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(steps_block.clone(), right);
+    let steps_inner = steps_block.inner(right);
+    if steps_inner.height < 2 {
+        return;
+    }
+
+    let compact = steps_inner.height < 5;
+    let summary_y = steps_inner.y;
+    let footer_y = steps_inner.y + steps_inner.height - 1;
+    let cards_top = if compact {
+        steps_inner.y
+    } else {
+        steps_inner.y + 2
+    };
+    let cards_bottom = if compact {
+        steps_inner.y + steps_inner.height
+    } else {
+        footer_y
+    };
+    let cards_rect = Rect::new(
+        steps_inner.x,
+        cards_top,
+        steps_inner.width,
+        cards_bottom.saturating_sub(cards_top),
+    );
+
+    if !compact {
+        let (job_icon, job_color_key) =
+            workflow_status_icon(&job.status, job.conclusion.as_deref());
+        let job_color = theme.color(job_color_key);
+        let done_steps = job
+            .steps
+            .iter()
+            .filter(|step| step.status == "completed")
+            .count();
+        let job_duration = job
+            .started_at
+            .as_deref()
+            .and_then(|start| format::duration_label(start, job.completed_at.as_deref()))
+            .unwrap_or_else(|| "未开始".to_string());
+        let summary = format!(
+            "{job_icon} {}  ·  {}/{} 步完成  ·  {job_duration}",
+            job.status_label(),
+            done_steps,
+            job.steps.len()
+        );
+        frame.render_widget(
+            Paragraph::new(format::truncate(&summary, steps_inner.width as usize)).style(
+                Style::default()
+                    .fg(job_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Rect::new(steps_inner.x, summary_y, steps_inner.width, 1),
+        );
+        fill(
+            frame,
+            Rect::new(steps_inner.x, steps_inner.y + 1, steps_inner.width, 1),
+            theme.color("surface1"),
+        );
+    }
+
+    if job.steps.is_empty() {
+        app.action_detail_scroll = 0;
+        app.action_detail_scroll_max = 0;
+        draw_center_message(
+            frame,
+            theme,
+            cards_rect,
+            "这个任务还没有步骤喵~",
+            "可能还在排队，按 r 刷新看看喵~",
+        );
+        return;
+    }
+    if cards_rect.height < 2 {
+        return;
+    }
+
+    let step_rows = (cards_rect.height as usize / 2).max(1);
+    let step_max = job.steps.len().saturating_sub(step_rows);
+    app.action_detail_scroll_max = step_max as u16;
+    app.action_detail_scroll = app.action_detail_scroll.min(step_max as u16);
+    let step_scroll = app.action_detail_scroll as usize;
+    let bar_width = if step_max > 0 { 1 } else { 0 };
+    let card_width = cards_rect.width.saturating_sub(bar_width);
+    let step_end = (step_scroll + step_rows).min(job.steps.len());
+    for (offset, step) in job.steps[step_scroll..step_end].iter().enumerate() {
+        let y = cards_rect.y + offset as u16 * 2;
+        let rect = Rect::new(cards_rect.x, y, card_width, 2);
+        let action = Action::OpenExternal(job.html_url.clone());
+        let hovered = !job.html_url.is_empty() && app.hover.as_ref() == Some(&action);
+        let (step_icon, step_color_key) =
+            workflow_status_icon(&step.status, step.conclusion.as_deref());
+        let step_color = theme.color(step_color_key);
+        fill(
+            frame,
+            rect,
+            if hovered {
+                theme.color("surface1")
+            } else {
+                theme.color("surface0")
+            },
+        );
+        fill(
+            frame,
+            Rect::new(rect.x, rect.y, 1, 2),
+            theme.color("surface2"),
+        );
+        let right_text = step.status_label();
+        let right_width = format::text_width(right_text) + 2;
+        let number = format!("{}. ", step.number);
+        let prefix_width = 2 + 2 + format::text_width(&number);
+        let name_width = (rect.width as usize)
+            .saturating_sub(prefix_width + right_width + 1);
+        let step_name = format::truncate(&format::clean_text(&step.name), name_width);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!("{step_icon} "), Style::default().fg(step_color)),
+                Span::styled(number, Style::default().fg(theme.color("overlay0"))),
+                Span::styled(step_name, Style::default().fg(theme.color("text"))),
+            ])),
+            Rect::new(rect.x + 2, y, rect.width.saturating_sub(3), 1),
+        );
+        frame.render_widget(
+            Paragraph::new(right_text.to_string())
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(step_color).add_modifier(Modifier::BOLD)),
+            Rect::new(rect.x, y, rect.width.saturating_sub(2), 1),
+        );
+        frame.render_widget(
+            Paragraph::new(format!("第 {} 步", step.number))
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(rect.x + 2, y + 1, rect.width.saturating_sub(3), 1),
+        );
+        if !job.html_url.is_empty() {
+            register(hits, rect, action);
+        }
+    }
+    if step_max > 0 {
+        let track = Rect::new(
+            cards_rect.x + cards_rect.width - 1,
+            cards_rect.y,
+            1,
+            cards_rect.height,
+        );
         if !theme.transparent {
             fill(frame, track, theme.color("mantle"));
         }
-        let total = body.height as usize + max_scroll as usize;
-        let thumb_h = ((body.height as usize * body.height as usize) / total.max(1))
+        let thumb_h = ((cards_rect.height as usize * cards_rect.height as usize)
+            / (cards_rect.height as usize + step_max))
             .max(1)
-            .min(body.height as usize) as u16;
-        let travel = body.height.saturating_sub(thumb_h) as usize;
-        let thumb_y = if max_scroll > 0 {
-            (app.action_detail_scroll as usize * travel / max_scroll as usize) as u16
+            .min(cards_rect.height as usize) as u16;
+        let travel = cards_rect.height.saturating_sub(thumb_h) as usize;
+        let thumb_y = if step_max > 0 {
+            step_scroll * travel / step_max
         } else {
             0
         };
         fill(
             frame,
-            Rect::new(track.x, body.y + thumb_y, 1, thumb_h),
+            Rect::new(track.x, cards_rect.y + thumb_y as u16, 1, thumb_h),
             theme.color("mauve"),
+        );
+    }
+    if !compact {
+        let footer = if step_max > 0 {
+            "PgUp/PgDn 或滚轮翻步骤 · Enter 看任务日志喵~".to_string()
+        } else if job.html_url.is_empty() {
+            "这个任务没有网页链接喵~".to_string()
+        } else {
+            "点步骤打开任务日志喵~".to_string()
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(&footer, steps_inner.width as usize))
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(steps_inner.x, footer_y, steps_inner.width, 1),
         );
     }
 }

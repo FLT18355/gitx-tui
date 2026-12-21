@@ -714,6 +714,7 @@ pub enum Action {
     FocusBranchFilter,
     OpenCommits,
     SelectActionRun(usize),
+    SelectActionJob(usize),
     OpenCacheManager,
     ClearCacheGroup(usize),
     SelectCacheRow(usize),
@@ -1767,6 +1768,7 @@ pub struct App {
     pub action_jobs_scroll_max: u16,
     /// 全屏运行详情正在看的 run 和滚动位置喵~
     pub action_run_detail: Option<crate::model::WorkflowRun>,
+    pub action_detail_job: usize,
     pub action_detail_scroll: u16,
     pub action_detail_scroll_max: u16,
     pub action_workflows: Vec<Workflow>,
@@ -2207,6 +2209,7 @@ impl App {
             action_jobs_scroll: 0,
             action_jobs_scroll_max: 0,
             action_run_detail: None,
+            action_detail_job: 0,
             action_detail_scroll: 0,
             action_detail_scroll_max: 0,
             action_workflows: Vec::new(),
@@ -5175,6 +5178,7 @@ impl App {
             return;
         };
         self.action_run_detail = Some(run.clone());
+        self.action_detail_job = 0;
         self.action_detail_scroll = 0;
         self.action_detail_scroll_max = 0;
         self.page = Page::ActionRunDetail;
@@ -5206,6 +5210,35 @@ impl App {
         let max = self.action_detail_scroll_max as i32;
         self.action_detail_scroll =
             (self.action_detail_scroll as i32 + delta).clamp(0, max) as u16;
+    }
+
+    fn select_action_detail_job(&mut self, index: usize) {
+        let last = self.action_jobs.len().saturating_sub(1);
+        let next = index.min(last);
+        if next != self.action_detail_job {
+            self.action_detail_job = next;
+            self.action_detail_scroll = 0;
+        }
+    }
+
+    fn move_action_detail_job(&mut self, delta: i32) {
+        let last = self.action_jobs.len().saturating_sub(1) as i32;
+        let next = (self.action_detail_job as i32 + delta).clamp(0, last.max(0)) as usize;
+        if next != self.action_detail_job {
+            self.action_detail_job = next;
+            self.action_detail_scroll = 0;
+        }
+    }
+
+    fn open_action_detail_job(&mut self) {
+        let url = self
+            .action_jobs
+            .get(self.action_detail_job)
+            .map(|job| job.html_url.clone())
+            .unwrap_or_default();
+        if !url.is_empty() {
+            self.open_url(&url);
+        }
     }
 
     pub fn open_action_run(&mut self, index: Option<usize>) {
@@ -12139,7 +12172,7 @@ impl App {
         }
         if self.page == Page::ActionRunDetail {
             if delta != 0 {
-                self.scroll_action_detail(3 * delta);
+                self.scroll_action_detail(2 * delta);
             }
             return;
         }
@@ -15000,14 +15033,15 @@ impl App {
         if self.page == Page::ActionRunDetail {
             match key.code {
                 KeyCode::Esc => self.go_back(),
-                KeyCode::Up | KeyCode::Char('k') => self.scroll_action_detail(-1),
-                KeyCode::Down | KeyCode::Char('j') => self.scroll_action_detail(1),
+                KeyCode::Up | KeyCode::Char('k') => self.move_action_detail_job(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.move_action_detail_job(1),
                 KeyCode::PageUp => self.scroll_action_detail(-10),
                 KeyCode::PageDown => self.scroll_action_detail(10),
-                KeyCode::Home | KeyCode::Char('g') => self.action_detail_scroll = 0,
+                KeyCode::Home | KeyCode::Char('g') => self.select_action_detail_job(0),
                 KeyCode::End | KeyCode::Char('G') => {
-                    self.action_detail_scroll = self.action_detail_scroll_max
+                    self.select_action_detail_job(usize::MAX)
                 }
+                KeyCode::Enter => self.open_action_detail_job(),
                 KeyCode::Char('r') => self.refresh_action_run_detail(),
                 KeyCode::Char('o') => {
                     if let Some(run) = self.action_run_detail.clone() {
@@ -16528,6 +16562,11 @@ impl App {
             }
             Action::OpenCommits => self.open_commits(),
             Action::SelectActionRun(index) => self.select_action_run(index),
+            Action::SelectActionJob(index) => {
+                if self.page == Page::ActionRunDetail {
+                    self.select_action_detail_job(index);
+                }
+            }
             Action::OpenIssues => self.open_issues(IssueKind::Issues),
             Action::OpenPullRequests => self.open_issues(IssueKind::PullRequests),
             Action::SelectIssue(index) => {
