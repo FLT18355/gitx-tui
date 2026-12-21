@@ -40,6 +40,8 @@ pub enum Page {
     Repo,
     Profile,
     Actions,
+    /// 工作流运行详情：整屏看任务和步骤喵~
+    ActionRunDetail,
     Issues,
     Commits,
     /// 提交详情：整屏看说明和改动文件，不再是浮窗喵~
@@ -79,6 +81,7 @@ impl Page {
             Self::Repo
             | Self::Profile
             | Self::Actions
+            | Self::ActionRunDetail
             | Self::Issues
             | Self::Commits
             | Self::CommitDetail
@@ -128,6 +131,7 @@ impl Page {
             Self::Repo => "仓库详情喵~",
             Self::Profile => "用户主页喵~",
             Self::Actions => "工作流喵~",
+            Self::ActionRunDetail => "运行详情喵~",
             Self::Issues => "议题喵~",
             Self::Commits => "提交喵~",
             Self::CommitDetail => "提交详情喵~",
@@ -153,6 +157,7 @@ impl Page {
             self,
             Self::Repo
                 | Self::Actions
+                | Self::ActionRunDetail
                 | Self::Issues
                 | Self::Commits
                 | Self::CommitDetail
@@ -1760,6 +1765,10 @@ pub struct App {
     pub action_jobs_fetched_at: Option<i64>,
     pub action_jobs_scroll: u16,
     pub action_jobs_scroll_max: u16,
+    /// 全屏运行详情正在看的 run 和滚动位置喵~
+    pub action_run_detail: Option<crate::model::WorkflowRun>,
+    pub action_detail_scroll: u16,
+    pub action_detail_scroll_max: u16,
     pub action_workflows: Vec<Workflow>,
     pub action_workflows_loading: bool,
     pub action_workflows_fetched_at: Option<i64>,
@@ -2197,6 +2206,9 @@ impl App {
             action_jobs_fetched_at: None,
             action_jobs_scroll: 0,
             action_jobs_scroll_max: 0,
+            action_run_detail: None,
+            action_detail_scroll: 0,
+            action_detail_scroll_max: 0,
             action_workflows: Vec::new(),
             action_workflows_loading: false,
             action_workflows_fetched_at: None,
@@ -3640,11 +3652,25 @@ impl App {
                         self.action_selected = self
                             .action_selected
                             .min(self.action_runs.len().saturating_sub(1));
+                        // 详情里看的 run 也要换成最新状态，别让页面停在旧数据喵~
+                        if let Some(detail) = self.action_run_detail.as_mut()
+                            && let Some(updated) = self
+                                .action_runs
+                                .iter()
+                                .find(|run| run.id == detail.id)
+                        {
+                            *detail = updated.clone();
+                            if let Some(index) =
+                                self.action_runs.iter().position(|run| run.id == detail.id)
+                            {
+                                self.action_selected = index;
+                            }
+                        }
                         self.refresh_cache_stats();
                         self.schedule_action_jobs(false);
                     }
                     Err(error) => {
-                        if self.page == Page::Actions {
+                        if matches!(self.page, Page::Actions | Page::ActionRunDetail) {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -3674,7 +3700,7 @@ impl App {
                         self.refresh_cache_stats();
                     }
                     Err(error) => {
-                        if self.page == Page::Actions {
+                        if matches!(self.page, Page::Actions | Page::ActionRunDetail) {
                             self.set_status(StatusKind::Error, &error);
                         }
                     }
@@ -4965,7 +4991,7 @@ impl App {
             Page::Repo | Page::ReleaseDetail | Page::Tags => {
                 self.page_repo.clone().or_else(|| self.detail.clone())
             }
-            Page::Actions => self
+            Page::Actions | Page::ActionRunDetail => self
                 .action_repo
                 .as_deref()
                 .and_then(|name| self.repo_by_name(name))
@@ -5140,6 +5166,46 @@ impl App {
             self.action_selected = index;
             self.schedule_action_jobs(false);
         }
+    }
+
+    /// 进全屏运行详情喵~ 整屏看任务、步骤和耗时
+    pub fn open_action_run_detail(&mut self) {
+        let Some(run) = self.selected_action_run() else {
+            self.set_status(StatusKind::Info, "先挑一条运行记录嘛喵~");
+            return;
+        };
+        self.action_run_detail = Some(run.clone());
+        self.action_detail_scroll = 0;
+        self.action_detail_scroll_max = 0;
+        self.page = Page::ActionRunDetail;
+        self.schedule_action_jobs(false);
+        self.set_status(StatusKind::Info, "人家把运行详情摊开啦喵~");
+    }
+
+    pub fn refresh_action_run_detail(&mut self) {
+        self.sync_action_selection_to_detail();
+        self.fetch_action_runs(true);
+        if let Some(run_id) = self.action_run_detail.as_ref().map(|run| run.id) {
+            self.action_jobs_fetched_at = None;
+            self.fetch_action_jobs(run_id);
+        }
+    }
+
+    fn sync_action_selection_to_detail(&mut self) {
+        if let Some(detail) = self.action_run_detail.clone()
+            && let Some(index) = self
+                .action_runs
+                .iter()
+                .position(|run| run.id == detail.id)
+        {
+            self.action_selected = index;
+        }
+    }
+
+    fn scroll_action_detail(&mut self, delta: i32) {
+        let max = self.action_detail_scroll_max as i32;
+        self.action_detail_scroll =
+            (self.action_detail_scroll as i32 + delta).clamp(0, max) as u16;
     }
 
     pub fn open_action_run(&mut self, index: Option<usize>) {
@@ -7198,6 +7264,9 @@ impl App {
         }
         if self.page == Page::Actions && self.action_jobs_loading.is_some() {
             return Some("人家正在读任务详情喵~...");
+        }
+        if self.page == Page::ActionRunDetail && self.action_jobs_loading.is_some() {
+            return Some("人家正在翻任务和步骤喵~...");
         }
         if self.workflow_running {
             return Some("人家正在把工作流交给 GitHub 喵~...");
@@ -9424,6 +9493,7 @@ impl App {
                 self.fetch_action_runs(true);
                 self.schedule_action_jobs(true);
             }
+            Page::ActionRunDetail => self.refresh_action_run_detail(),
             Page::Issues => self.fetch_issues(true),
             Page::Commits => {
                 self.refresh_commits();
@@ -10192,6 +10262,12 @@ impl App {
 
     pub fn go_back(&mut self) {
         self.release_asset_filter_focus = false;
+        if self.page == Page::ActionRunDetail {
+            self.action_run_detail = None;
+            self.page = Page::Actions;
+            self.schedule_action_jobs(false);
+            return;
+        }
         if self.page == Page::Profile {
             self.close_profile();
             return;
@@ -12058,6 +12134,12 @@ impl App {
         if self.overlay == Some(Overlay::Backlog) {
             if delta != 0 {
                 self.move_download_selection(delta.signum());
+            }
+            return;
+        }
+        if self.page == Page::ActionRunDetail {
+            if delta != 0 {
+                self.scroll_action_detail(3 * delta);
             }
             return;
         }
@@ -14915,6 +14997,35 @@ impl App {
             }
             return;
         }
+        if self.page == Page::ActionRunDetail {
+            match key.code {
+                KeyCode::Esc => self.go_back(),
+                KeyCode::Up | KeyCode::Char('k') => self.scroll_action_detail(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.scroll_action_detail(1),
+                KeyCode::PageUp => self.scroll_action_detail(-10),
+                KeyCode::PageDown => self.scroll_action_detail(10),
+                KeyCode::Home | KeyCode::Char('g') => self.action_detail_scroll = 0,
+                KeyCode::End | KeyCode::Char('G') => {
+                    self.action_detail_scroll = self.action_detail_scroll_max
+                }
+                KeyCode::Char('r') => self.refresh_action_run_detail(),
+                KeyCode::Char('o') => {
+                    if let Some(run) = self.action_run_detail.clone() {
+                        self.open_url(&run.html_url);
+                    }
+                }
+                KeyCode::Char('R') => {
+                    self.sync_action_selection_to_detail();
+                    self.rerun_action_run();
+                }
+                KeyCode::Char('X') => {
+                    self.sync_action_selection_to_detail();
+                    self.open_cancel_action_run();
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.page == Page::Actions {
             match key.code {
                 KeyCode::Char('R') => {
@@ -15134,6 +15245,7 @@ impl App {
                 Page::Repo
                 | Page::Profile
                 | Page::Actions
+                | Page::ActionRunDetail
                 | Page::Issues
                 | Page::ReleaseDetail
                 | Page::IssueDetail
@@ -15203,7 +15315,7 @@ impl App {
                 Page::Settings => self.activate_settings_row(),
                 Page::Repo => self.open_current(),
                 Page::Account => self.open_profile(),
-                Page::Actions => self.open_action_run(None),
+                Page::Actions => self.open_action_run_detail(),
                 Page::Issues => self.open_selected_issue(),
                 Page::Commits => self.open_commit_detail_view(),
                 Page::ReleaseDetail => self.download_selected_release_asset(),
@@ -16545,8 +16657,18 @@ impl App {
                 self.commit_filter_focus = true;
                 self.list_filter_focus = false;
             }
-            Action::RerunActionRun => self.rerun_action_run(),
-            Action::CancelActionRun => self.open_cancel_action_run(),
+            Action::RerunActionRun => {
+                if self.page == Page::ActionRunDetail {
+                    self.sync_action_selection_to_detail();
+                }
+                self.rerun_action_run();
+            }
+            Action::CancelActionRun => {
+                if self.page == Page::ActionRunDetail {
+                    self.sync_action_selection_to_detail();
+                }
+                self.open_cancel_action_run();
+            }
             Action::ConfirmCancelRun => self.confirm_cancel_action_run(),
             Action::StartNewIssue => self.open_new_issue(),
             Action::FocusNewIssue(body) => self.new_issue_body_focus = body,
