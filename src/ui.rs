@@ -14361,6 +14361,9 @@ pub(crate) fn strip_markdown_inline(text: &str) -> String {
     format::clean_text(&cleaned)
 }
 
+const SETTINGS_CATEGORY_COUNTS: [usize; 6] = [3, 5, 5, 1, 2, 4];
+
+/// 设置页：和发行版详情、帮助页同款——顶栏保存按钮 + 圆角 Hero 卡片 + 左右圆角面板喵~
 fn draw_settings_page(
     frame: &mut Frame,
     app: &mut App,
@@ -14369,167 +14372,450 @@ fn draw_settings_page(
     hits: &mut Vec<HitBox>,
 ) {
     fill(frame, area, theme.color("base"));
-    let width = area.width.saturating_sub(8).min(100);
-    let left = area.x + (area.width.saturating_sub(width)) / 2;
-    let inner = Rect::new(left, area.y + 1, width, area.height.saturating_sub(2));
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
     app.layout.settings = inner;
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::SETTINGS, "设置喵~")).style(
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
-    frame.render_widget(
-        Paragraph::new("左边挑分类，右边改这一类的设置，改完记得保存哦喵~")
-            .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
-    );
-    let actions_y = inner.y + inner.height.saturating_sub(2);
-    let y = inner.y + 2;
-    let gap = 2_u16;
-    let category_width = (inner.width / 4).clamp(18, 24);
-    let left_column = Rect::new(inner.x, y, category_width, actions_y.saturating_sub(y));
-    let right_column = Rect::new(
-        inner.x + category_width + gap,
-        y,
-        inner.width.saturating_sub(category_width + gap),
-        actions_y.saturating_sub(y),
-    );
-
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::COGS, "分类喵~")).style(
-            Style::default()
-                .fg(theme.color("overlay0"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(left_column.x, y, left_column.width, 1),
-    );
-    for (index, (label, icon)) in SETTINGS_CATEGORIES.iter().enumerate() {
-        let row_y = y + 1 + index as u16;
-        if row_y >= actions_y {
-            break;
-        }
-        let rect = Rect::new(left_column.x, row_y, left_column.width, 1);
-        let action = Action::SetSettingsCategory(index);
-        let selected = app.settings_category == index;
-        let hovered = app.hover.as_ref() == Some(&action);
-        if selected || hovered {
-            fill(frame, rect, theme.color("surface0"));
-        }
-        if selected {
-            fill(frame, Rect::new(rect.x, rect.y, 1, 1), theme.color("blue"));
-        }
-        frame.render_widget(
-            Paragraph::new(format!(
-                " {icon} {}",
-                format::truncate(label, rect.width.saturating_sub(3) as usize)
-            ))
-            .style(if selected {
-                Style::default()
-                    .fg(theme.color("blue"))
-                    .add_modifier(Modifier::BOLD)
-            } else if hovered {
-                Style::default().fg(theme.color("text"))
-            } else {
-                Style::default().fg(theme.color("subtext0"))
-            }),
-            rect,
+    if inner.width < 56 || inner.height < 10 {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "这里有点挤喵~",
+            "把终端拉大一点，人家才摆得下设置页喵~",
         );
-        register(hits, rect, action);
+        return;
     }
-    if y + 2 + (SETTINGS_CATEGORIES.len() as u16) < actions_y {
+    let category_index = app.settings_category.min(SETTINGS_CATEGORIES.len() - 1);
+    let (category_name, category_icon) = SETTINGS_CATEGORIES[category_index];
+    let accent = help_section_color(theme, category_index);
+    let category_count = SETTINGS_CATEGORY_COUNTS[category_index];
+
+    // ── 顶栏：标题 + 保存按钮喵~ ─────────────────────────
+    let save_label = icons::label(icons::SAVE, "保存设置喵~");
+    let save_width = format::text_width(&save_label) as u16 + 4;
+    let save_x = inner.x + inner.width.saturating_sub(save_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(save_x, inner.y, save_width, 1),
+        &save_label,
+        Action::SaveConfig,
+        true,
+    );
+    let title_width = save_x.saturating_sub(inner.x + 2);
+    if title_width > 4 {
         frame.render_widget(
-            Paragraph::new("Tab 换分类喵~").style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(
-                left_column.x,
-                actions_y.saturating_sub(2),
-                left_column.width,
-                1,
-            ),
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{} ", icons::SETTINGS),
+                    Style::default().fg(theme.color("mauve")),
+                ),
+                Span::styled(
+                    "设置喵~",
+                    Style::default()
+                        .fg(theme.color("text"))
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ])),
+            Rect::new(inner.x, inner.y, title_width, 1),
         );
     }
 
-    let (category_name, category_icon) = SETTINGS_CATEGORIES[app.settings_category];
+    // ── Hero 圆角卡片：当前分类、保存状态和提示喵~ ──────────
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 4);
+    fill(frame, hero, theme.color("mantle"));
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
+    );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+    let pill_text = format!("{category_icon} {category_name}");
+    let pill_width = format::text_width(&pill_text) + 2;
+    let status_spans = if app.config_dirty {
+        vec![
             Span::styled(
-                format!("{category_icon} {category_name}"),
+                format!("{} ", icons::WARNING),
+                Style::default().fg(theme.color("peach")),
+            ),
+            Span::styled(
+                "有改动还没保存喵~",
+                Style::default()
+                    .fg(theme.color("peach"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]
+    } else {
+        vec![
+            Span::styled(
+                format!("{} ", icons::CHECK),
+                Style::default().fg(theme.color("green")),
+            ),
+            Span::styled(
+                "设置都保存好啦喵~",
+                Style::default()
+                    .fg(theme.color("green"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]
+    };
+    let status_width = help_spans_width(&status_spans);
+    let mut heading = vec![
+        Span::styled(
+            format!(" {pill_text} "),
+            Style::default()
+                .bg(accent)
+                .fg(theme.on_accent())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+    ];
+    let subtitle_budget = (hero_width as usize).saturating_sub(pill_width + 2 + status_width + 2);
+    if subtitle_budget >= 6 {
+        heading.push(Span::styled(
+            format::truncate("左边挑分类，右边改这一类的设置喵~", subtitle_budget),
+            Style::default().fg(theme.color("subtext0")),
+        ));
+    }
+    let pad = (hero_width as usize).saturating_sub(help_spans_width(&heading) + status_width);
+    heading.push(Span::raw(" ".repeat(pad)));
+    heading.extend(status_spans);
+    frame.render_widget(
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+    let hint = format!(
+        "{} 这个分类有 {} 项设置  ·  共 {} 个分类可以挑喵~",
+        icons::INFO,
+        category_count,
+        SETTINGS_CATEGORIES.len()
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(&hint, hero_width as usize))
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
+    );
+
+    // ── 内容区：左右圆角面板喵~ ──────────────────────────
+    let content_top = hero.y + hero.height + 1;
+    let content = Rect::new(
+        inner.x,
+        content_top,
+        inner.width,
+        (inner.y + inner.height).saturating_sub(content_top),
+    );
+    if content.height < 4 {
+        return;
+    }
+    let category_width = (content.width / 4).clamp(18, 24);
+    let left = Rect::new(content.x, content.y, category_width, content.height);
+    let right = Rect::new(
+        content.x + category_width + 2,
+        content.y,
+        content.width.saturating_sub(category_width + 2),
+        content.height,
+    );
+
+    let categories_block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::COGS),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "分类喵~",
                 Style::default()
                     .fg(theme.color("text"))
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                "   j/k 选  h/l 调  Enter 操作喵~",
+                format!(" {} 个 ", SETTINGS_CATEGORIES.len()),
                 Style::default().fg(theme.color("overlay0")),
             ),
-        ])),
-        Rect::new(right_column.x, y, right_column.width, 1),
-    );
-    let row = |offset: u16| Rect::new(right_column.x, y + 1 + offset, right_column.width, 1);
+        ]));
+    frame.render_widget(categories_block.clone(), left);
+    let categories_inner = categories_block.inner(left);
+    if categories_inner.height >= 2 {
+        let footer_y = categories_inner.y + categories_inner.height - 1;
+        let list_area = Rect::new(
+            categories_inner.x,
+            categories_inner.y,
+            categories_inner.width,
+            categories_inner.height - 1,
+        );
+        draw_settings_categories(frame, app, theme, list_area, hits);
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "点分类也能换喵~",
+                categories_inner.width as usize,
+            ))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(categories_inner.x, footer_y, categories_inner.width, 1),
+        );
+    } else {
+        draw_settings_categories(frame, app, theme, categories_inner, hits);
+    }
 
-    match app.settings_category {
+    if right.width < 16 || right.height < 3 {
+        return;
+    }
+    let items_block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(format!(" {category_icon} "), Style::default().fg(accent)),
+            Span::styled(
+                category_name.to_string(),
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {category_count} 项 "),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(items_block.clone(), right);
+    let items_inner = items_block.inner(right);
+    if items_inner.height < 2 {
+        draw_settings_rows(frame, app, theme, hits, accent, items_inner);
+    } else {
+        let footer_y = items_inner.y + items_inner.height - 1;
+        let rows_area = Rect::new(
+            items_inner.x,
+            items_inner.y,
+            items_inner.width,
+            items_inner.height - 1,
+        );
+        draw_settings_rows(frame, app, theme, hits, accent, rows_area);
+        let footer = if app.config_dirty {
+            "有改动还没保存，按 Ctrl+S 或点右上角「保存设置喵~」喵~"
+        } else {
+            "改完按 Ctrl+S 或点右上角「保存设置喵~」保存哦喵~"
+        };
+        let footer_color = if app.config_dirty {
+            theme.color("peach")
+        } else {
+            theme.color("overlay0")
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(footer, items_inner.width as usize))
+                .style(Style::default().fg(footer_color)),
+            Rect::new(items_inner.x, footer_y, items_inner.width, 1),
+        );
+    }
+}
+
+fn draw_settings_categories(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    if area.width < 8 || area.height == 0 {
+        return;
+    }
+    let selected = app.settings_category.min(SETTINGS_CATEGORIES.len() - 1);
+    // 空间够的话分类之间隔一行，看起来软乎乎的喵~
+    let step: u16 = if area.height as usize >= SETTINGS_CATEGORIES.len() * 2 {
+        2
+    } else {
+        1
+    };
+    for (index, (label, icon)) in SETTINGS_CATEGORIES.iter().enumerate() {
+        let y = area.y + index as u16 * step;
+        if y >= area.y + area.height {
+            break;
+        }
+        let rect = Rect::new(area.x, y, area.width, 1);
+        let action = Action::SetSettingsCategory(index);
+        let hovered = app.hover.as_ref() == Some(&action);
+        let color = help_section_color(theme, index);
+        if index == selected {
+            fill(frame, rect, theme.color("surface0"));
+            fill(frame, Rect::new(rect.x, rect.y, 1, 1), color);
+        } else if hovered {
+            fill(frame, rect, theme.color("mantle"));
+        }
+        let (title_color, title_weight) = if index == selected {
+            (color, Modifier::BOLD)
+        } else {
+            (theme.color("subtext1"), Modifier::empty())
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!(" {icon} "), Style::default().fg(color)),
+                Span::styled(
+                    format::truncate(label, rect.width.saturating_sub(4) as usize),
+                    Style::default()
+                        .fg(title_color)
+                        .add_modifier(title_weight),
+                ),
+            ])),
+            rect,
+        );
+        register(hits, rect, action);
+    }
+}
+
+fn draw_settings_rows(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    hits: &mut Vec<HitBox>,
+    accent: Color,
+    rows_area: Rect,
+) {
+    if rows_area.width < 8 || rows_area.height == 0 {
+        return;
+    }
+    let category_index = app.settings_category.min(SETTINGS_CATEGORIES.len() - 1);
+    let category_count = SETTINGS_CATEGORY_COUNTS[category_index];
+    let step: u16 = if rows_area.height as usize >= category_count * 2 {
+        2
+    } else {
+        1
+    };
+    let row = |offset: usize| {
+        Rect::new(
+            rows_area.x,
+            rows_area.y + offset as u16 * step,
+            rows_area.width,
+            1,
+        )
+    };
+    let last_y = rows_area.y + rows_area.height;
+    macro_rules! settings_card {
+        ($index:expr, $call:expr) => {{
+            let rect = row($index);
+            if rect.y < last_y {
+                fill(frame, rect, theme.color("surface0"));
+                ($call)(frame, &*app, theme, hits, rect);
+                if app.settings_row == $index {
+                    fill(frame, Rect::new(rect.x, rect.y, 1, 1), accent);
+                }
+            }
+        }};
+    }
+    match category_index {
         0 => {
-            draw_settings_theme_row(frame, app, theme, hits, row(0));
-            draw_toggle_row(
-                frame,
-                app,
-                theme,
-                hits,
-                row(1),
+            settings_card!(0, draw_settings_theme_row);
+            settings_card!(
                 1,
-                "透明背景喵~",
-                app.config.transparent,
-                Action::ToggleTransparent,
+                |frame: &mut Frame,
+                 app: &App,
+                 theme: &Theme,
+                 hits: &mut Vec<HitBox>,
+                 rect: Rect| {
+                    draw_toggle_row(
+                        frame,
+                        app,
+                        theme,
+                        hits,
+                        rect,
+                        1,
+                        "透明背景喵~",
+                        app.config.transparent,
+                        Action::ToggleTransparent,
+                    );
+                }
             );
-            draw_default_page_row(frame, app, theme, hits, row(2));
+            settings_card!(2, draw_default_page_row);
         }
         1 => {
-            draw_toggle_row(
-                frame,
-                app,
-                theme,
-                hits,
-                row(0),
+            settings_card!(
                 0,
-                "文件树预览喵~",
-                app.config.show_file_tree,
-                Action::ToggleFileTree,
+                |frame: &mut Frame,
+                 app: &App,
+                 theme: &Theme,
+                 hits: &mut Vec<HitBox>,
+                 rect: Rect| {
+                    draw_toggle_row(
+                        frame,
+                        app,
+                        theme,
+                        hits,
+                        rect,
+                        0,
+                        "文件树预览喵~",
+                        app.config.show_file_tree,
+                        Action::ToggleFileTree,
+                    );
+                }
             );
-            draw_toggle_row(
-                frame,
-                app,
-                theme,
-                hits,
-                row(1),
+            settings_card!(
                 1,
-                "README 预览喵~",
-                app.config.show_readme,
-                Action::ToggleReadme,
+                |frame: &mut Frame,
+                 app: &App,
+                 theme: &Theme,
+                 hits: &mut Vec<HitBox>,
+                 rect: Rect| {
+                    draw_toggle_row(
+                        frame,
+                        app,
+                        theme,
+                        hits,
+                        rect,
+                        1,
+                        "README 预览喵~",
+                        app.config.show_readme,
+                        Action::ToggleReadme,
+                    );
+                }
             );
-            draw_toggle_row(
-                frame,
-                app,
-                theme,
-                hits,
-                row(2),
+            settings_card!(
                 2,
-                "语言图标喵~",
-                app.config.language_icons,
-                Action::ToggleLanguageIcons,
+                |frame: &mut Frame,
+                 app: &App,
+                 theme: &Theme,
+                 hits: &mut Vec<HitBox>,
+                 rect: Rect| {
+                    draw_toggle_row(
+                        frame,
+                        app,
+                        theme,
+                        hits,
+                        rect,
+                        2,
+                        "语言图标喵~",
+                        app.config.language_icons,
+                        Action::ToggleLanguageIcons,
+                    );
+                }
             );
-            draw_commit_limit_row(frame, app, theme, hits, row(3));
-            draw_toggle_row(
-                frame,
-                app,
-                theme,
-                hits,
-                row(4),
+            settings_card!(3, draw_commit_limit_row);
+            settings_card!(
                 4,
-                "搜索包含 Fork喵~",
-                app.config.search_forks,
-                Action::ToggleSearchForks,
+                |frame: &mut Frame,
+                 app: &App,
+                 theme: &Theme,
+                 hits: &mut Vec<HitBox>,
+                 rect: Rect| {
+                    draw_toggle_row(
+                        frame,
+                        app,
+                        theme,
+                        hits,
+                        rect,
+                        4,
+                        "搜索包含 Fork喵~",
+                        app.config.search_forks,
+                        Action::ToggleSearchForks,
+                    );
+                }
             );
         }
         2 => {
@@ -14541,44 +14827,64 @@ fn draw_settings_page(
             .into_iter()
             .enumerate()
             {
-                draw_ttl_row(
-                    frame,
-                    app,
-                    theme,
-                    hits,
-                    row(index as u16),
-                    label,
-                    kind,
+                settings_card!(
                     index,
+                    |frame: &mut Frame,
+                     app: &App,
+                     theme: &Theme,
+                     hits: &mut Vec<HitBox>,
+                     rect: Rect| {
+                        draw_ttl_row(
+                            frame, app, theme, hits, rect, label, kind, index,
+                        );
+                    }
                 );
             }
-            draw_action_row(
-                frame,
-                app,
-                theme,
-                hits,
-                row(3),
+            settings_card!(
                 3,
-                "清掉缓存喵~",
-                Action::ClearCache,
-                theme.color("red"),
+                |frame: &mut Frame,
+                 app: &App,
+                 theme: &Theme,
+                 hits: &mut Vec<HitBox>,
+                 rect: Rect| {
+                    draw_action_row(
+                        frame,
+                        app,
+                        theme,
+                        hits,
+                        rect,
+                        3,
+                        "清掉缓存喵~",
+                        Action::ClearCache,
+                        theme.color("red"),
+                    );
+                }
             );
-            draw_action_row(
-                frame,
-                app,
-                theme,
-                hits,
-                row(4),
+            settings_card!(
                 4,
-                "缓存管理喵~",
-                Action::OpenCacheManager,
-                theme.color("blue"),
+                |frame: &mut Frame,
+                 app: &App,
+                 theme: &Theme,
+                 hits: &mut Vec<HitBox>,
+                 rect: Rect| {
+                    draw_action_row(
+                        frame,
+                        app,
+                        theme,
+                        hits,
+                        rect,
+                        4,
+                        "缓存管理喵~",
+                        Action::OpenCacheManager,
+                        theme.color("blue"),
+                    );
+                }
             );
         }
-        3 => draw_proxy_row(frame, app, theme, hits, row(0)),
+        3 => settings_card!(0, draw_proxy_row),
         4 => {
-            draw_download_dir_row(frame, app, theme, hits, row(0));
-            draw_clone_dir_row(frame, app, theme, hits, row(1));
+            settings_card!(0, draw_download_dir_row);
+            settings_card!(1, draw_clone_dir_row);
         }
         5 => {
             for (index, (label, enabled, field)) in [
@@ -14606,48 +14912,30 @@ fn draw_settings_page(
             .into_iter()
             .enumerate()
             {
-                draw_toggle_row(
-                    frame,
-                    app,
-                    theme,
-                    hits,
-                    row(index as u16),
+                settings_card!(
                     index,
-                    label,
-                    enabled,
-                    Action::ToggleReleaseDefault(field),
+                    |frame: &mut Frame,
+                     app: &App,
+                     theme: &Theme,
+                     hits: &mut Vec<HitBox>,
+                     rect: Rect| {
+                        draw_toggle_row(
+                            frame,
+                            app,
+                            theme,
+                            hits,
+                            rect,
+                            index,
+                            label,
+                            enabled,
+                            Action::ToggleReleaseDefault(field),
+                        );
+                    }
                 );
             }
         }
         _ => {}
     }
-
-    let save_width = 18;
-    let save_label = format!("{} 保存设置喵~", icons::SAVE);
-    draw_button(
-        frame,
-        app,
-        theme,
-        hits,
-        Rect::new(inner.x, actions_y, save_width, 1),
-        &save_label,
-        Action::SaveConfig,
-        true,
-    );
-    frame.render_widget(
-        Paragraph::new(if app.config_dirty {
-            "有改动还没保存呢喵~"
-        } else {
-            "Ctrl+S 也能保存喵~"
-        })
-        .alignment(Alignment::Right)
-        .style(Style::default().fg(if app.config_dirty {
-            theme.color("peach")
-        } else {
-            theme.color("overlay0")
-        })),
-        Rect::new(inner.x, actions_y, inner.width, 1),
-    );
 }
 
 fn draw_settings_theme_row(
@@ -14661,7 +14949,7 @@ fn draw_settings_theme_row(
     let selected = app.settings_row == 0;
     let hovered = app.hover.as_ref() == Some(&action);
     if selected || hovered {
-        fill(frame, rect, theme.color("surface0"));
+        fill(frame, rect, theme.color("surface1"));
     }
     frame.render_widget(
         Paragraph::new(icons::label(icons::PALETTE, "主题喵~"))
@@ -14707,7 +14995,7 @@ fn draw_action_row(
     let selected = app.settings_row == row;
     let hovered = app.hover.as_ref() == Some(&action);
     if selected || hovered {
-        fill(frame, rect, theme.color("surface0"));
+        fill(frame, rect, theme.color("surface1"));
     }
     let icon = match action {
         Action::OpenCacheManager => icons::DATABASE,
@@ -14741,7 +15029,7 @@ fn draw_toggle_row(
 ) {
     let hovered = app.hover.as_ref() == Some(&action);
     if app.settings_row == row || hovered {
-        fill(frame, rect, theme.color("surface0"));
+        fill(frame, rect, theme.color("surface1"));
     }
     let icon = if enabled {
         icons::CHECK_SQUARE
@@ -14781,7 +15069,7 @@ fn draw_download_dir_row(
     register(hits, rect, Action::SetSettingsRow(0));
     let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(0));
     if app.settings_row == 0 || hovered {
-        fill(frame, rect, theme.color("surface0"));
+        fill(frame, rect, theme.color("surface1"));
     }
     frame.render_widget(
         Paragraph::new("下载目录喵~").style(Style::default().fg(theme.color("subtext1"))),
@@ -14849,7 +15137,7 @@ fn draw_clone_dir_row(
     register(hits, rect, Action::SetSettingsRow(1));
     let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(1));
     if app.settings_row == 1 || hovered {
-        fill(frame, rect, theme.color("surface0"));
+        fill(frame, rect, theme.color("surface1"));
     }
     frame.render_widget(
         Paragraph::new("克隆目录喵~").style(Style::default().fg(theme.color("subtext1"))),
@@ -14900,7 +15188,7 @@ fn draw_proxy_row(frame: &mut Frame, app: &App, theme: &Theme, hits: &mut Vec<Hi
     register(hits, rect, Action::SetSettingsRow(0));
     let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(0));
     if app.settings_row == 0 || hovered {
-        fill(frame, rect, theme.color("surface0"));
+        fill(frame, rect, theme.color("surface1"));
     }
     frame.render_widget(
         Paragraph::new("API 代理喵~").style(Style::default().fg(theme.color("subtext1"))),
@@ -14955,7 +15243,7 @@ fn draw_ttl_row(
     register(hits, area, Action::SetSettingsRow(row_index));
     let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(row_index));
     if app.settings_row == row_index || hovered {
-        fill(frame, area, theme.color("surface0"));
+        fill(frame, area, theme.color("surface1"));
     }
     frame.render_widget(
         Paragraph::new(label).style(Style::default().fg(theme.color("subtext1"))),
@@ -15005,7 +15293,7 @@ fn draw_commit_limit_row(
     register(hits, area, Action::SetSettingsRow(3));
     let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(3));
     if app.settings_row == 3 || hovered {
-        fill(frame, area, theme.color("surface0"));
+        fill(frame, area, theme.color("surface1"));
     }
     frame.render_widget(
         Paragraph::new("提交条数喵~").style(Style::default().fg(theme.color("subtext1"))),
@@ -15050,7 +15338,7 @@ fn draw_default_page_row(
 ) {
     let hovered = app.hover.as_ref() == Some(&Action::SetSettingsRow(2));
     if app.settings_row == 2 || hovered {
-        fill(frame, area, theme.color("surface0"));
+        fill(frame, area, theme.color("surface1"));
     }
     let page = Page::from_default_name(&app.config.default_page);
     frame.render_widget(
