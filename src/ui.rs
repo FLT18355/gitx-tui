@@ -14657,9 +14657,9 @@ fn draw_settings_categories(
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {icon} "), Style::default().fg(color)),
+                Span::styled(format!("  {icon} "), Style::default().fg(color)),
                 Span::styled(
-                    format::truncate(label, rect.width.saturating_sub(4) as usize),
+                    format::truncate(label, rect.width.saturating_sub(5) as usize),
                     Style::default()
                         .fg(title_color)
                         .add_modifier(title_weight),
@@ -14703,7 +14703,14 @@ fn draw_settings_rows(
             let rect = row($index);
             if rect.y < last_y {
                 fill(frame, rect, theme.color("surface0"));
-                ($call)(frame, &*app, theme, hits, rect);
+                // 内容右移一格，别让图标贴着左边竖条喵~
+                let content = Rect::new(
+                    rect.x + 1,
+                    rect.y,
+                    rect.width.saturating_sub(1),
+                    1,
+                );
+                ($call)(frame, &*app, theme, hits, content);
                 if app.settings_row == $index {
                     fill(frame, Rect::new(rect.x, rect.y, 1, 1), accent);
                 }
@@ -18535,9 +18542,9 @@ fn draw_help_categories(
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {} ", section.icon), Style::default().fg(color)),
+                Span::styled(format!("  {} ", section.icon), Style::default().fg(color)),
                 Span::styled(
-                    format::truncate(section.title, area.width.saturating_sub(5) as usize),
+                    format::truncate(section.title, area.width.saturating_sub(6) as usize),
                     Style::default()
                         .fg(title_color)
                         .add_modifier(title_weight),
