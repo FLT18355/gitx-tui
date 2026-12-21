@@ -62,7 +62,6 @@ pub enum Page {
     /// 仓库总统计：全屏看一个仓库的语言占比和一堆小数字喵~
     RepoStats,
     LocalClones,
-    Downloads,
 }
 
 impl Page {
@@ -77,7 +76,6 @@ impl Page {
             Self::Trending => Some(6),
             Self::Gists => Some(7),
             Self::LocalClones => Some(8),
-            Self::Downloads => Some(9),
             Self::Repo
             | Self::Profile
             | Self::Actions
@@ -111,7 +109,7 @@ impl Page {
             6 => Self::Trending,
             7 => Self::Gists,
             8 => Self::LocalClones,
-            9 => Self::Downloads,
+            9 => Self::Insights,
             _ => Self::Home,
         }
     }
@@ -147,7 +145,6 @@ impl Page {
             Self::Stargazers => "星标者名单喵~",
             Self::RepoStats => "仓库总统计喵~",
             Self::LocalClones => "本地克隆喵~",
-            Self::Downloads => "下载历史喵~",
         }
     }
 
@@ -172,7 +169,7 @@ impl Page {
         )
     }
 
-    pub const DEFAULT_PAGES: [Page; 11] = [
+    pub const DEFAULT_PAGES: [Page; 10] = [
         Self::Home,
         Self::Repositories,
         Self::Starred,
@@ -182,7 +179,6 @@ impl Page {
         Self::Notifications,
         Self::Gists,
         Self::LocalClones,
-        Self::Downloads,
         Self::Insights,
     ];
 
@@ -196,7 +192,6 @@ impl Page {
             "notifications" => Self::Notifications,
             "gists" => Self::Gists,
             "local" | "local_clones" | "clones" => Self::LocalClones,
-            "downloads" | "download" | "history" => Self::Downloads,
             "insights" => Self::Insights,
             _ => Self::Home,
         }
@@ -212,7 +207,6 @@ impl Page {
             Self::Notifications => "notifications",
             Self::Gists => "gists",
             Self::LocalClones => "local",
-            Self::Downloads => "downloads",
             Self::Insights => "insights",
             _ => "home",
         }
@@ -228,7 +222,6 @@ impl Page {
             Self::Notifications => "通知喵~",
             Self::Gists => "Gist 喵~",
             Self::LocalClones => "本地喵~",
-            Self::Downloads => "下载喵~",
             Self::Insights => "洞察喵~",
             _ => "首页喵~",
         }
@@ -260,6 +253,8 @@ pub enum Overlay {
     DeleteReleaseAsset,
     NotificationDetail,
     Topics,
+    /// 后台任务全屏面板：下载、克隆、本地操作都堆在这里喵~
+    Backlog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,6 +478,7 @@ pub enum Action {
     ClearCache,
     SaveConfig,
     OpenDownloadDir,
+    OpenBacklog,
     SelectDownload(usize),
     OpenDownloadFile,
     OpenDownloadLocation,
@@ -1179,12 +1175,33 @@ impl ReleaseDraft {
 #[derive(Debug, Clone)]
 pub struct DownloadJob {
     pub id: u64,
+    pub kind: TaskKind,
     pub label: String,
+    /// 补充说明，比如克隆地址或者本地操作的名字喵~
+    pub detail: String,
     pub source: String,
     pub destination: std::path::PathBuf,
     pub received: u64,
     pub total: Option<u64>,
     pub started_at: Instant,
+}
+
+/// 后台任务的小分类，全屏面板用不同颜色和图标区分喵~
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    Download,
+    Clone,
+    Local,
+}
+
+impl TaskKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Download => "下载",
+            Self::Clone => "克隆",
+            Self::Local => "本地",
+        }
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -1305,24 +1322,36 @@ enum Msg {
         result: Result<std::path::PathBuf, String>,
     },
     RepoCloned {
+        id: u64,
         name: String,
         full_name: String,
         result: Result<std::path::PathBuf, String>,
     },
     LocalClonesLoaded(Result<Vec<LocalClone>, String>),
     LocalCloneCloned {
+        id: u64,
         name: String,
         full_name: String,
         result: Result<std::path::PathBuf, String>,
     },
-    LocalCloneChecked(Result<LocalClone, String>),
-    LocalClonePulled(Result<LocalClone, String>),
+    LocalCloneChecked {
+        id: u64,
+        result: Result<LocalClone, String>,
+    },
+    LocalClonePulled {
+        id: u64,
+        result: Result<LocalClone, String>,
+    },
     LocalCloneBranches {
         path: std::path::PathBuf,
         result: Result<Vec<String>, String>,
     },
-    LocalCloneBranchSwitched(Result<LocalClone, String>),
+    LocalCloneBranchSwitched {
+        id: u64,
+        result: Result<LocalClone, String>,
+    },
     LocalCloneDeleted {
+        id: u64,
         path: std::path::PathBuf,
         result: Result<(), String>,
     },
@@ -1843,7 +1872,6 @@ pub struct App {
     pub download_jobs: Vec<DownloadJob>,
     pub download_history: Vec<DownloadRecord>,
     pub download_history_selected: usize,
-    pub clone_job: Option<String>,
     pub clone_target: Option<Repo>,
     pub local_clones: Vec<LocalClone>,
     pub local_clone_selected: usize,
@@ -2272,7 +2300,6 @@ impl App {
             download_jobs: Vec::new(),
             download_history,
             download_history_selected: 0,
-            clone_job: None,
             clone_target: None,
             local_clones: Vec::new(),
             local_clone_selected: 0,
@@ -4457,19 +4484,26 @@ impl App {
                 }
             }
             Msg::RepoCloned {
+                id,
                 name,
                 full_name,
                 result,
             } => {
-                self.clone_job = None;
+                self.download_jobs.retain(|job| job.id != id);
                 match result {
                     Ok(path) => {
                         let url = format!("https://github.com/{full_name}");
                         self.record_clone(&full_name, &path, &full_name, &url);
+                        let remaining = self.download_jobs.len();
+                        let note = if remaining == 0 {
+                            String::new()
+                        } else {
+                            format!("还有 {remaining} 个任务在后台喵~")
+                        };
                         self.set_status(
                             StatusKind::Ok,
                             &format!(
-                                "{name} 克隆好啦，人家放在 {} 啦喵~",
+                                "{name} 克隆好啦，人家放在 {} 啦喵~{note}",
                                 format::display_path(&path)
                             ),
                         );
@@ -4488,11 +4522,13 @@ impl App {
                 }
             }
             Msg::LocalCloneCloned {
+                id,
                 name,
                 full_name,
                 result,
             } => {
                 self.local_clone_busy = None;
+                self.download_jobs.retain(|job| job.id != id);
                 match result {
                     Ok(path) => {
                         let url = format!("https://github.com/{full_name}");
@@ -4511,8 +4547,9 @@ impl App {
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
-            Msg::LocalCloneChecked(result) => {
+            Msg::LocalCloneChecked { id, result } => {
                 self.local_clone_busy = None;
+                self.download_jobs.retain(|job| job.id != id);
                 match result {
                     Ok(clone) => {
                         let name = clone.name.clone();
@@ -4531,8 +4568,9 @@ impl App {
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
-            Msg::LocalClonePulled(result) => {
+            Msg::LocalClonePulled { id, result } => {
                 self.local_clone_busy = None;
+                self.download_jobs.retain(|job| job.id != id);
                 match result {
                     Ok(clone) => {
                         let name = clone.name.clone();
@@ -4558,8 +4596,9 @@ impl App {
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
-            Msg::LocalCloneBranchSwitched(result) => {
+            Msg::LocalCloneBranchSwitched { id, result } => {
                 self.local_clone_busy = None;
+                self.download_jobs.retain(|job| job.id != id);
                 match result {
                     Ok(clone) => {
                         let name = clone.name.clone();
@@ -4571,8 +4610,9 @@ impl App {
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
             }
-            Msg::LocalCloneDeleted { path, result } => {
+            Msg::LocalCloneDeleted { id, path, result } => {
                 self.local_clone_busy = None;
+                self.download_jobs.retain(|job| job.id != id);
                 match result {
                     Ok(()) => {
                         self.local_clones.retain(|clone| clone.path != path);
@@ -4754,7 +4794,7 @@ impl App {
             Page::Forks => self.forks_repo.clone(),
             Page::RepoStats => self.page_repo.clone().or_else(|| self.detail.clone()),
             Page::Files => self.file_repo.clone(),
-            Page::Gists | Page::Network | Page::LocalClones | Page::Downloads => None,
+            Page::Gists | Page::Network | Page::LocalClones => None,
             Page::Notifications | Page::Settings | Page::Home | Page::Insights => None,
             _ => self
                 .detail
@@ -7055,47 +7095,21 @@ impl App {
         if count == 0 {
             return None;
         }
-        let received: u64 = self
-            .download_jobs
-            .iter()
-            .map(|job| job.received)
-            .fold(0, u64::saturating_add);
-        let total = self
-            .download_jobs
-            .iter()
-            .try_fold(0_u64, |sum, job| job.total.map(|value| sum + value));
-        let progress = total
-            .filter(|total| *total > 0)
-            .map(|total| (received.saturating_mul(100) / total).min(100));
-        let size = match total {
-            Some(total) => format!(
-                "{} / {}",
-                format::format_size(received),
-                format::format_size(total)
-            ),
-            None => format::format_size(received),
-        };
         if count == 1 {
             let job = &self.download_jobs[0];
             return Some(format!(
-                "{} 下载 {} · {} · {}喵~",
+                "{} 开始{} {}喵~ 9 键看后台",
                 icons::DOWNLOAD,
-                format::truncate(&job.label, 36),
-                size,
-                progress
-                    .map(|value| format!("{value}%"))
-                    .unwrap_or_else(|| "进行中喵~".to_string())
+                job.kind.label(),
+                format::truncate(&job.label, 32)
             ));
         }
         Some(format!(
-            "{} {count} 个下载中 · {} · {}喵~",
-            icons::DOWNLOAD,
-            size,
-            progress
-                .map(|value| format!("{value}%"))
-                .unwrap_or_else(|| "并行进行中喵~".to_string())
+            "{} {} 个后台任务在跑喵~ 9 键看全屏",
+            icons::DOWNLOAD, count
         ))
     }
+
 
     pub fn download_path_label(&self) -> String {
         format::display_path(&self.config.expanded_download_dir())
@@ -9255,7 +9269,6 @@ impl App {
             Page::Files => self.refresh_file(),
             Page::Network => self.fetch_network(true),
             Page::LocalClones => self.refresh_local_clones(true),
-            Page::Downloads => {}
             Page::Notifications => self.fetch_notifications(true),
             Page::Settings => self.refresh_cache_stats(),
             Page::Home => {
@@ -9286,10 +9299,6 @@ impl App {
         }
         if page == Page::LocalClones {
             self.open_local_clones();
-            return;
-        }
-        if page == Page::Downloads {
-            self.open_download_history();
             return;
         }
         if page == Page::Repo || page == self.page {
@@ -9815,9 +9824,9 @@ impl App {
                 action: Action::Navigate(Page::LocalClones),
             },
             PaletteItem {
-                label: "下载历史".to_string(),
-                hint: "9 · 下载过的文件 · 打开 · 复制路径".to_string(),
-                action: Action::Navigate(Page::Downloads),
+                label: "后台任务面板".to_string(),
+                hint: "9 · 下载 · 克隆 · 进度全屏看".to_string(),
+                action: Action::OpenBacklog,
             },
             PaletteItem {
                 label: "分支对比 / 建合并请求".to_string(),
@@ -10766,30 +10775,25 @@ impl App {
         let destination = unique_download_path(&directory, &filename, &reserved);
         self.download_seq = self.download_seq.wrapping_add(1);
         let id = self.download_seq;
-        let active = self.download_jobs.len() + 1;
         self.download_jobs.push(DownloadJob {
             id,
+            kind: TaskKind::Download,
             label: label.clone(),
+            detail: source.clone(),
             source: source.clone(),
             destination: destination.clone(),
             received: 0,
             total: None,
             started_at: Instant::now(),
         });
-        if active == 1 {
-            self.set_status(
-                StatusKind::Info,
-                &format!(
-                    "开始下载 {label}，人家放到 {} 里啦喵~",
-                    format::display_path(&directory)
-                ),
-            );
-        } else {
-            self.set_status(
-                StatusKind::Info,
-                &format!("{label} 也排上啦，现在有 {active} 个下载一起跑喵~"),
-            );
-        }
+        // 提示只要轻轻说一句「开始下载」就好，进度去后台面板看喵~
+        self.set_status(
+            StatusKind::Info,
+            &format!(
+                "开始下载 {label}喵~文件会乖乖落在 {} 里，9 键看全屏后台喵~",
+                format::display_path(&directory)
+            ),
+        );
         let tx = self.tx.clone();
         let client = self.client.clone();
         let record_url = url.clone();
@@ -10831,23 +10835,66 @@ impl App {
         }
     }
 
-    // ---- 下载历史 ----
-    pub fn open_download_history(&mut self) {
-        if self.page == Page::Downloads {
-            return;
-        }
-        self.return_page = return_page_when_opening(self.page, self.return_page);
-        self.page = Page::Downloads;
-        if let Some(index) = Page::Downloads.nav_index() {
-            self.nav_offset = index;
-        }
+    // ---- 后台任务面板喵~ ----
+    /// 单独一个快捷键（9）打开全屏后台面板，下载、克隆、本地操作都在里面跑喵~
+    pub fn open_backlog(&mut self) {
         self.search_focus = false;
         self.list_filter_focus = false;
         self.release_filter_focus = false;
-        self.readme_fullscreen = false;
-        self.tree_fullscreen = false;
-        self.releases_fullscreen = false;
+        self.release_asset_filter_focus = false;
+        self.overlay = Some(Overlay::Backlog);
         self.clamp_download_selection();
+    }
+
+    /// 全屏后台面板里的按键：挑历史、打开文件、清空记录喵~
+    pub fn handle_backlog_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc
+            | KeyCode::Char('q')
+            | KeyCode::Char('9')
+            | KeyCode::Char('B')
+            | KeyCode::F(9) => {
+                self.overlay = None;
+            }
+            KeyCode::Up | KeyCode::Char('k') => self.move_download_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_download_selection(1),
+            KeyCode::PageUp => self.move_download_selection(-5),
+            KeyCode::PageDown => self.move_download_selection(5),
+            KeyCode::Home | KeyCode::Char('g') => self.select_download(0),
+            KeyCode::End | KeyCode::Char('G') => {
+                self.select_download(self.download_history.len().saturating_sub(1))
+            }
+            KeyCode::Enter => self.open_selected_download(),
+            KeyCode::Char('o') => self.open_download_location(),
+            KeyCode::Char('y') => self.copy_download_path(),
+            KeyCode::Char('d') => self.open_download_dir(),
+            KeyCode::Char('x') => self.clear_download_history(),
+            KeyCode::Char('r') => self.set_status(StatusKind::Info, "后台面板已经是最新的啦喵~"),
+            _ => {}
+        }
+    }
+
+    /// 本地 git 操作也扔到后台任务面板里，一个地方就能看全喵~
+    fn push_local_task(
+        &mut self,
+        label: String,
+        detail: String,
+        destination: std::path::PathBuf,
+    ) -> u64 {
+        self.download_seq = self.download_seq.wrapping_add(1);
+        let id = self.download_seq;
+        self.download_jobs.push(DownloadJob {
+            id,
+            kind: TaskKind::Local,
+            label,
+            detail,
+            source: "本地".to_string(),
+            destination,
+            received: 0,
+            total: None,
+            started_at: Instant::now(),
+        });
+        id
     }
 
     fn record_download(&mut self, label: &str, path: &std::path::Path, source: &str, url: &str) {
@@ -10994,13 +11041,25 @@ impl App {
         self.set_status(StatusKind::Ok, "下载历史清掉啦，文件还在原地喵~");
     }
 
+    /// 有克隆任务在跑的时候，浮窗里的按钮显示小转圈喵~
+    pub fn clone_running(&self) -> bool {
+        self.download_jobs
+            .iter()
+            .any(|job| job.kind == TaskKind::Clone)
+    }
+
     pub fn clone_current_repo(&mut self) {
         let Some(repo) = self.effective_repo() else {
             self.set_status(StatusKind::Info, "先挑一个仓库嘛，人家才知道克隆哪个喵~");
             return;
         };
-        if self.clone_job.is_some() {
-            self.set_status(StatusKind::Info, "上一个仓库还在克隆呢，等人家忙完喵~");
+        let full_name = repo.display_full_name();
+        if self
+            .download_jobs
+            .iter()
+            .any(|job| job.kind == TaskKind::Clone && job.label == full_name)
+        {
+            self.set_status(StatusKind::Info, "这个仓库已经在后台克隆啦，9 键看进度喵~");
             return;
         }
         self.clone_target = Some(repo);
@@ -11017,10 +11076,6 @@ impl App {
     }
 
     fn start_clone(&mut self, repo: &Repo) {
-        if self.clone_job.is_some() {
-            self.set_status(StatusKind::Info, "上一个仓库还在克隆呢，等人家忙完喵~");
-            return;
-        }
         let full_name = repo.display_full_name();
         let name = if repo.name.is_empty() {
             full_name.rsplit('/').next().unwrap_or("repo").to_string()
@@ -11046,20 +11101,43 @@ impl App {
             );
             return;
         }
+        if self
+            .download_jobs
+            .iter()
+            .any(|job| job.destination == destination)
+        {
+            self.set_status(
+                StatusKind::Info,
+                &format!("{} 已经在后台克隆啦，9 键看进度喵~", format::display_path(&destination)),
+            );
+            return;
+        }
         let https = format!("https://github.com/{full_name}.git");
         let url = self.client.proxy_url(&https);
-        self.clone_job = Some(name.clone());
+        self.download_seq = self.download_seq.wrapping_add(1);
+        let id = self.download_seq;
+        self.download_jobs.push(DownloadJob {
+            id,
+            kind: TaskKind::Clone,
+            label: full_name.clone(),
+            detail: https.clone(),
+            source: full_name.clone(),
+            destination: destination.clone(),
+            received: 0,
+            total: None,
+            started_at: Instant::now(),
+        });
         self.set_status(
             StatusKind::Info,
             &format!(
-                "开始克隆 {full_name}，人家放到 {} 里啦喵~",
-                format::display_path(&directory)
+                "开始克隆 {full_name}喵~9 键可以全屏看后台哦~",
             ),
         );
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = run_git_clone(&url, &destination).map(|()| destination);
             let _ = tx.send(Msg::RepoCloned {
+                id,
                 name,
                 full_name,
                 result,
@@ -11245,17 +11323,20 @@ impl App {
         self.local_clone_error = None;
         self.overlay = None;
         self.local_clone_busy = Some(format!("正在克隆 {full_name} 喵~"));
+        let id = self.push_local_task(
+            format!("克隆 {full_name}"),
+            https.clone(),
+            destination.clone(),
+        );
         self.set_status(
             StatusKind::Info,
-            &format!(
-                "开始把 {full_name} 克隆到 {} 喵~",
-                format::display_path(&directory)
-            ),
+            &format!("开始克隆 {full_name}喵~9 键可以全屏看后台哦~"),
         );
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = run_git_clone(&url, &destination).map(|()| destination);
             let _ = tx.send(Msg::LocalCloneCloned {
+                id,
                 name,
                 full_name,
                 result,
@@ -11273,15 +11354,20 @@ impl App {
             return;
         };
         self.local_clone_busy = Some(format!("正在 Pull {} 喵~", clone.name));
+        let id = self.push_local_task(
+            format!("Pull {}", clone.name),
+            clone.full_name.clone().unwrap_or_else(|| clone.name.clone()),
+            clone.path.clone(),
+        );
         self.set_status(
             StatusKind::Info,
-            &format!("正在给 {} 做 fast-forward Pull 喵~", clone.name),
+            &format!("开始给 {} 做 fast-forward Pull 喵~", clone.name),
         );
         let path = clone.path;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = local::pull_clone(&path);
-            let _ = tx.send(Msg::LocalClonePulled(result));
+            let _ = tx.send(Msg::LocalClonePulled { id, result });
         });
     }
 
@@ -11295,15 +11381,20 @@ impl App {
             return;
         };
         self.local_clone_busy = Some(format!("正在检查 {} 喵~", clone.name));
+        let id = self.push_local_task(
+            format!("检查更新 {}", clone.name),
+            clone.full_name.clone().unwrap_or_else(|| clone.name.clone()),
+            clone.path.clone(),
+        );
         self.set_status(
             StatusKind::Info,
-            &format!("正在问远端 {} 有没有新提交喵~", clone.name),
+            &format!("开始问远端 {} 有没有新提交喵~", clone.name),
         );
         let path = clone.path;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = local::check_clone(&path);
-            let _ = tx.send(Msg::LocalCloneChecked(result));
+            let _ = tx.send(Msg::LocalCloneChecked { id, result });
         });
     }
 
@@ -11383,15 +11474,20 @@ impl App {
             return;
         }
         self.local_clone_busy = Some(format!("正在切到 {branch} 喵~"));
+        let id = self.push_local_task(
+            format!("切分支 {branch}"),
+            clone.full_name.clone().unwrap_or_else(|| clone.name.clone()),
+            clone.path.clone(),
+        );
         self.set_status(
             StatusKind::Info,
-            &format!("正在把 {} 切到分支 {branch} 喵~", clone.name),
+            &format!("开始把 {} 切到分支 {branch} 喵~", clone.name),
         );
         let path = clone.path;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = local::switch_branch(&path, &branch);
-            let _ = tx.send(Msg::LocalCloneBranchSwitched(result));
+            let _ = tx.send(Msg::LocalCloneBranchSwitched { id, result });
         });
     }
 
@@ -11417,15 +11513,20 @@ impl App {
         };
         let root = self.config.expanded_local_clone_dir();
         self.local_clone_busy = Some(format!("正在删除 {} 喵~", clone.name));
+        let id = self.push_local_task(
+            format!("删除 {}", clone.name),
+            clone.full_name.clone().unwrap_or_else(|| clone.name.clone()),
+            clone.path.clone(),
+        );
         self.set_status(
             StatusKind::Error,
-            &format!("正在删掉 {}，这个操作不能撤销喵~", clone.name),
+            &format!("开始删掉 {}，这个操作不能撤销喵~", clone.name),
         );
         let path = clone.path;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = local::delete_clone(&root, &path);
-            let _ = tx.send(Msg::LocalCloneDeleted { path, result });
+            let _ = tx.send(Msg::LocalCloneDeleted { id, path, result });
         });
     }
 
@@ -11748,6 +11849,12 @@ impl App {
     }
 
     pub fn scroll(&mut self, x: u16, y: u16, delta: i32) {
+        if self.overlay == Some(Overlay::Backlog) {
+            if delta != 0 {
+                self.move_download_selection(delta.signum());
+            }
+            return;
+        }
         if self.page == Page::UserStars {
             if delta != 0 {
                 self.move_user_star_selection(delta.signum());
@@ -11908,12 +12015,6 @@ impl App {
         if self.page == Page::LocalClones {
             if delta != 0 {
                 self.move_local_clone_selection(delta.signum());
-            }
-            return;
-        }
-        if self.page == Page::Downloads {
-            if delta != 0 {
-                self.move_download_selection(delta.signum());
             }
             return;
         }
@@ -13604,10 +13705,8 @@ impl App {
         if self.overlay == Some(Overlay::CloneRepo) {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
-                    if self.clone_job.is_none() {
-                        self.overlay = None;
-                        self.clone_target = None;
-                    }
+                    self.overlay = None;
+                    self.clone_target = None;
                 }
                 KeyCode::Enter | KeyCode::Char('\r') | KeyCode::Char('\n') => {
                     self.confirm_clone_repo();
@@ -13787,6 +13886,10 @@ impl App {
             }
             return;
         }
+        if self.overlay == Some(Overlay::Backlog) {
+            self.handle_backlog_key(key);
+            return;
+        }
         if self.overlay.is_some() {
             if matches!(
                 key.code,
@@ -13820,23 +13923,6 @@ impl App {
                 | KeyCode::Char('o')
                 | KeyCode::Char('r') => {
                     self.handle_issue_key(key);
-                    return;
-                }
-                _ => {}
-            }
-        }
-        if self.page == Page::Downloads {
-            match key.code {
-                KeyCode::Char('y') => {
-                    self.copy_download_path();
-                    return;
-                }
-                KeyCode::Char('o') => {
-                    self.open_download_location();
-                    return;
-                }
-                KeyCode::Char('x') => {
-                    self.clear_download_history();
                     return;
                 }
                 _ => {}
@@ -14024,7 +14110,12 @@ impl App {
                 _ => {}
             }
         }
-        if self.page == Page::Search && key.code == KeyCode::Char('u') {
+        // 搜索框有焦点的时候，u 就是老老实实打字，不能偷偷切换范围喵~
+        if self.page == Page::Search
+            && key.code == KeyCode::Char('u')
+            && !self.search_focus
+            && !self.list_filter_focus
+        {
             self.toggle_search_scope();
             return;
         }
@@ -14810,7 +14901,7 @@ impl App {
             KeyCode::Char('6') => self.navigate(Page::Trending),
             KeyCode::Char('7') => self.navigate(Page::Gists),
             KeyCode::Char('8') => self.navigate(Page::LocalClones),
-            KeyCode::Char('9') => self.navigate(Page::Downloads),
+            KeyCode::Char('9') | KeyCode::F(9) => self.open_backlog(),
             KeyCode::Char('I') => self.navigate(Page::Insights),
             KeyCode::Char('E') => self.random_repo(),
             KeyCode::Char('P') => self.toggle_pin(),
@@ -14853,8 +14944,7 @@ impl App {
                 | Page::Notifications
                 | Page::Home
                 | Page::Insights
-                | Page::LocalClones
-                | Page::Downloads => self.navigate(Page::Repositories),
+                | Page::LocalClones => self.navigate(Page::Repositories),
                 _ => {}
             },
             KeyCode::Char('r') => self.refresh_current(),
@@ -14914,7 +15004,6 @@ impl App {
                 Page::Files => self.refresh_file(),
                 Page::Network => self.open_selected_network_profile(),
                 Page::LocalClones => self.enter_selected_local_clone(),
-                Page::Downloads => self.open_selected_download(),
                 Page::Home => {
                     if self.home_items_len() == 0 {
                         self.navigate(Page::Search);
@@ -14949,7 +15038,7 @@ impl App {
             .page
             .nav_index()
             .unwrap_or_else(|| self.return_page.nav_index().unwrap_or(0));
-        let next = (current + 1) % 10;
+        let next = (current + 1) % 10; // 0..9：首页到本地，再溜到洞察喵~
         self.navigate(Page::from_nav(next));
     }
 
@@ -14973,7 +15062,6 @@ impl App {
             Page::Files => self.file_scroll_by(-1),
             Page::Network => self.move_network_selection(-1),
             Page::LocalClones => self.move_local_clone_selection(-1),
-            Page::Downloads => self.move_download_selection(-1),
             Page::Insights => {}
             _ => self.move_selection(-1),
         }
@@ -14999,7 +15087,6 @@ impl App {
             Page::Files => self.file_scroll_by(1),
             Page::Network => self.move_network_selection(1),
             Page::LocalClones => self.move_local_clone_selection(1),
-            Page::Downloads => self.move_download_selection(1),
             Page::Insights => {}
             _ => self.move_selection(1),
         }
@@ -15030,7 +15117,6 @@ impl App {
             Page::Files => self.file_scroll = 0,
             Page::Network => self.select_network_row(0),
             Page::LocalClones => self.select_local_clone(0),
-            Page::Downloads => self.select_download(0),
             Page::Insights => {}
             _ => self.first_list_page(),
         }
@@ -15076,7 +15162,6 @@ impl App {
             Page::Files => self.file_scroll = self.file_scroll_max,
             Page::Network => self.select_network_row(self.network_row_count().saturating_sub(1)),
             Page::LocalClones => self.select_local_clone(self.local_clones.len().saturating_sub(1)),
-            Page::Downloads => self.select_download(self.download_history.len().saturating_sub(1)),
             Page::Insights => {}
             _ => self.last_list_page(),
         }
@@ -15104,7 +15189,6 @@ impl App {
             Page::Files => self.file_scroll_by(-10),
             Page::Network => self.move_network_selection(-5),
             Page::LocalClones => self.move_local_clone_selection(-5),
-            Page::Downloads => self.move_download_selection(-5),
             Page::Settings => self.move_settings_row(-3),
             Page::Account => {}
             _ => self.prev_list_page(),
@@ -15134,7 +15218,6 @@ impl App {
             Page::Files => self.file_scroll_by(10),
             Page::Network => self.move_network_selection(5),
             Page::LocalClones => self.move_local_clone_selection(5),
-            Page::Downloads => self.move_download_selection(5),
             Page::Settings => self.move_settings_row(3),
             Page::Account => {}
             _ => self.next_list_page(),
@@ -15985,6 +16068,7 @@ impl App {
             Action::ClearCache => self.clear_cache(),
             Action::SaveConfig => self.save_config(true),
             Action::OpenDownloadDir => self.open_download_dir(),
+            Action::OpenBacklog => self.open_backlog(),
             Action::SelectDownload(index) => {
                 self.select_download(index);
                 let key = format!("{}:{}", self.page.title(), index);
@@ -16777,8 +16861,8 @@ mod tests {
         assert_eq!(app.download_history[0].size, 3);
         assert_eq!(app.download_history[0].source, "me/demo");
         assert_eq!(app.config.download_history.len(), 1);
-        app.open_download_history();
-        assert_eq!(app.page, Page::Downloads);
+        app.open_backlog();
+        assert_eq!(app.overlay, Some(Overlay::Backlog));
         let _ = std::fs::remove_dir_all(dir);
     }
 

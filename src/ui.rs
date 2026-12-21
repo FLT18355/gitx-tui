@@ -1,8 +1,8 @@
 use crate::app::{
     Action, App, CompareSide, CompareView, DownloadJob, GistField, HitBox, IssueKind,
     LANGUAGE_OVERLAY_ANIM_MS, LayoutRects, NetworkTab, Overlay, Page, PullField, ReleaseDraft,
-    ReleaseField, RepoPane, SETTINGS_CATEGORIES, SearchScope, StatusKind, TextInput, TtlKind,
-    cache_groups,
+    ReleaseField, RepoPane, SETTINGS_CATEGORIES, SearchScope, StatusKind, TaskKind, TextInput,
+    TtlKind, cache_groups,
 };
 use crate::format;
 use crate::icons;
@@ -73,7 +73,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Files => draw_file_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Network => draw_network_page(frame, app, &theme, chunks[1], &mut hits),
         Page::LocalClones => draw_local_clones_page(frame, app, &theme, chunks[1], &mut hits),
-        Page::Downloads => draw_downloads_page(frame, app, &theme, chunks[1], &mut hits),
     }
     draw_footer(frame, app, &theme, chunks[2], &hits);
 
@@ -124,6 +123,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(Overlay::NotificationDetail) => {
             draw_notification_detail_overlay(frame, app, &theme, area, &mut hits)
         }
+        Some(Overlay::Backlog) => draw_backlog_overlay(frame, app, &theme, area, &mut hits),
         None => app.layout.overlay = Rect::default(),
     }
 
@@ -253,7 +253,6 @@ fn draw_header(
         icons::label(icons::FLAME, "热门喵~"),
         icons::label(icons::CODE, "Gist喵~"),
         icons::label(icons::FOLDER_OPEN, "本地喵~"),
-        icons::label(icons::DOWNLOAD, "下载喵~"),
     ];
     let pages = [
         Page::Home,
@@ -265,14 +264,13 @@ fn draw_header(
         Page::Trending,
         Page::Gists,
         Page::LocalClones,
-        Page::Downloads,
     ];
     let width_list: Vec<u16> = labels
         .iter()
         .map(|label| format::text_width(label) as u16 + 4)
         .collect();
     let total_width = width_list.iter().sum::<u16>() + labels.len().saturating_sub(1) as u16;
-    let hint = "0 首页   Ctrl+K 命令   / 搜索   ? 帮助喵~";
+    let hint = "0 首页   9 后台任务   Ctrl+K 命令   ? 帮助喵~";
     let hint_text_width = format::text_width(hint) as u16;
     let hint_width = if area.width > 124 && total_width + hint_text_width + 8 <= area.width {
         hint_text_width + 3
@@ -594,9 +592,6 @@ fn hints_for(app: &App) -> &'static str {
         Page::Network => "j/k 挑  Tab 换页  Enter 主页  f 关注/取关  o 浏览器  r 刷新  Esc 返回喵~",
         Page::LocalClones => {
             "j/k 挑  Enter 进入  p Pull  u 检查  b 分支  y 复制路径  O 浏览器  d 删除  o 目录喵~"
-        }
-        Page::Downloads => {
-            "j/k 挑  Enter 打开文件  o 所在目录  y 复制路径  x 清空历史  r 刷新  Esc 返回喵~"
         }
     }
 }
@@ -2314,34 +2309,21 @@ fn draw_insights_page(
         Action::Refresh,
         hits,
     );
-    let (public, private, languages, stars) = app.repo_stats();
-    let (starred, starred_languages, starred_stars) = app.starred_stats();
-    let summary = format!(
-        "{} 仓库（公开 {public} · 私有 {private}）· {} 语言 · {} 星标    {} 收藏（{} 语言 · {} 星标）· {} 未读通知喵~",
-        app.repos.len(),
-        languages,
-        format::human_count(stars),
-        starred,
-        starred_languages,
-        format::human_count(starred_stars),
-        app.unread_notifications()
-    );
-    frame.render_widget(
-        Paragraph::new(format::truncate(&summary, inner.width as usize))
-            .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(inner.x, inner.y + 2, inner.width, 1),
-    );
+
+    // 一排圆滚滚的小卡片，数字一眼就能看到喵~
+    let cards = Rect::new(inner.x, inner.y + 2, inner.width, 3);
+    draw_insights_cards(frame, app, theme, cards);
 
     let content = Rect::new(
         inner.x,
-        inner.y + 4,
+        inner.y + 6,
         inner.width,
-        inner.height.saturating_sub(4),
+        inner.height.saturating_sub(6),
     );
     if content.height < 4 {
         return;
     }
-    if content.width >= 94 {
+    if content.width >= 92 {
         let left_width = content.width.saturating_mul(56) / 100;
         let gap = 2;
         let left_col = Rect::new(content.x, content.y, left_width, content.height);
@@ -2351,14 +2333,85 @@ fn draw_insights_page(
             content.width.saturating_sub(left_width + gap),
             content.height,
         );
-        draw_insights_left(frame, app, theme, left_col);
-        draw_insights_right(frame, app, theme, right_col);
+        draw_insights_language_panel(frame, app, theme, left_col);
+        draw_insights_quota_panel(frame, app, theme, right_col);
     } else {
-        draw_insights_left(frame, app, theme, content);
+        draw_insights_language_panel(frame, app, theme, content);
     }
 }
 
-fn draw_insights_left(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+fn draw_insights_cards(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    if area.height < 3 || area.width < 48 {
+        return;
+    }
+    let (public, private, _, stars) = app.repo_stats();
+    let (starred, starred_languages, _) = app.starred_stats();
+    let languages = app.language_overview().len();
+    let cards = [
+        (
+            icons::REPO,
+            theme.color("blue"),
+            "仓库",
+            app.repos.len().to_string(),
+            format!("公开 {public} · 私有 {private}"),
+        ),
+        (
+            icons::STAR,
+            theme.color("yellow"),
+            "星标总数",
+            format::human_count(stars),
+            format!("收藏 {starred} 个仓库"),
+        ),
+        (
+            icons::CODE,
+            theme.color("mauve"),
+            "语言",
+            languages.to_string(),
+            format!("收藏里 {starred_languages} 种"),
+        ),
+        (
+            icons::BELL,
+            theme.color("peach"),
+            "未读通知",
+            app.unread_notifications().to_string(),
+            format!("一共 {} 条", app.notifications.len()),
+        ),
+    ];
+    let gap: u16 = 1;
+    let card_width = area.width.saturating_sub(gap * 3) / 4;
+    if card_width < 11 {
+        return;
+    }
+    for (index, (icon, color, label, value, note)) in cards.iter().enumerate() {
+        let x = area.x + index as u16 * (card_width + gap);
+        let rect = Rect::new(x, area.y, card_width, 3);
+        fill(frame, rect, theme.color("surface0"));
+        // 左边一条彩色小脊背，卡片就活起来啦~
+        fill(frame, Rect::new(rect.x, rect.y, 1, 3), *color);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!("{icon} "), Style::default().fg(*color)),
+                Span::styled(label.to_string(), Style::default().fg(theme.color("subtext0"))),
+            ])),
+            Rect::new(rect.x + 2, rect.y, card_width.saturating_sub(2), 1),
+        );
+        frame.render_widget(
+            Paragraph::new(format::truncate(value, card_width.saturating_sub(2) as usize)).style(
+                Style::default()
+                    .fg(*color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Rect::new(rect.x + 2, rect.y + 1, card_width.saturating_sub(2), 1),
+        );
+        frame.render_widget(
+            Paragraph::new(format::truncate(note, card_width.saturating_sub(2) as usize))
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(rect.x + 2, rect.y + 2, card_width.saturating_sub(2), 1),
+        );
+    }
+}
+
+fn draw_insights_language_panel(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     draw_section_header(
         frame,
         theme,
@@ -2368,17 +2421,82 @@ fn draw_insights_left(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         "仓库 + 收藏",
     );
     let languages = app.language_overview();
-    let language_height = area.height.saturating_sub(3).min(8);
-    draw_language_bars(
-        frame,
-        theme,
-        Rect::new(area.x, area.y + 2, area.width, language_height),
-        &languages,
-        app.config.language_icons,
-    );
+    if languages.is_empty() {
+        frame.render_widget(
+            Paragraph::new("还没有语言数据喵~按 r 刷新看看")
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(area.x, area.y + 2, area.width, 1),
+        );
+        return;
+    }
+    let total: usize = languages.iter().map(|(_, count)| count).sum::<usize>().max(1);
+    let max = languages
+        .iter()
+        .map(|(_, count)| *count)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let palette = [
+        theme.color("mauve"),
+        theme.color("blue"),
+        theme.color("teal"),
+        theme.color("green"),
+        theme.color("peach"),
+        theme.color("yellow"),
+        theme.color("pink"),
+        theme.color("sky"),
+    ];
+    // 语言最多占左半边的六成高，留点地方给星标排行喵~
+    let language_rows = (area.height.saturating_sub(2) * 6 / 10).clamp(3, 10) as usize;
+    let label_width = 13_u16.min(area.width / 3).max(6);
+    for (index, (language, count)) in languages.iter().take(language_rows).enumerate() {
+        let y = area.y + 2 + index as u16;
+        if y >= area.y + area.height {
+            break;
+        }
+        let color = palette[index % palette.len()];
+        let label = language_text(language, app.config.language_icons);
+        let icon = if app.config.language_icons && icons::language(language).is_some() {
+            "".to_string()
+        } else {
+            format!("{} ", icons::CODE)
+        };
+        let percent = (*count * 100).div_ceil(total).min(100);
+        let tail = format!(" {percent:>3}%  {count}");
+        let tail_width = format::text_width(&tail) as u16;
+        let bar_width = area
+            .width
+            .saturating_sub(label_width + tail_width + 1)
+            .max(2);
+        let filled = ((bar_width as usize) * count / max).max(1).min(bar_width as usize);
+        frame.render_widget(
+            Paragraph::new(format!(
+                "{icon}{}",
+                format::truncate(&label, label_width.saturating_sub(icon_width(&icon)) as usize)
+            ))
+            .style(Style::default().fg(theme.color("subtext0"))),
+            Rect::new(area.x, y, label_width, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("▰".repeat(filled), Style::default().fg(color)),
+                Span::styled(
+                    "▱".repeat((bar_width as usize).saturating_sub(filled)),
+                    Style::default().fg(theme.color("surface1")),
+                ),
+            ])),
+            Rect::new(area.x + label_width, y, bar_width, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(tail)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(area.x + area.width.saturating_sub(tail_width), y, tail_width, 1),
+        );
+    }
 
-    let top_y = area.y + 2 + language_height + 1;
-    if top_y >= area.y + area.height {
+    let top_y = area.y + 2 + language_rows as u16 + 1;
+    if top_y + 2 >= area.y + area.height {
         return;
     }
     draw_section_header(
@@ -2389,7 +2507,7 @@ fn draw_insights_left(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         "星标排行喵~",
         "按 star 数",
     );
-    let top = app.top_repos_by_stars(5);
+    let top = app.top_repos_by_stars(6);
     if top.is_empty() {
         frame.render_widget(
             Paragraph::new("还没有仓库数据喵~").style(Style::default().fg(theme.color("overlay0"))),
@@ -2397,21 +2515,24 @@ fn draw_insights_left(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         );
         return;
     }
+    let medal = [
+        theme.color("yellow"),
+        theme.color("subtext0"),
+        theme.color("peach"),
+    ];
     for (index, repo) in top.iter().enumerate() {
         let y = top_y + 2 + index as u16;
         if y >= area.y + area.height {
             break;
         }
+        let color = medal.get(index).copied().unwrap_or(theme.color("overlay0"));
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!("{:>2}. ", index + 1),
-                    Style::default().fg(theme.color("overlay0")),
-                ),
+                Span::styled(format!("{:>2}. ", index + 1), Style::default().fg(color)),
                 Span::styled(
                     format::truncate(
                         &repo.display_full_name(),
-                        area.width.saturating_sub(18) as usize,
+                        area.width.saturating_sub(22) as usize,
                     ),
                     Style::default().fg(theme.color("text")),
                 ),
@@ -2421,7 +2542,7 @@ fn draw_insights_left(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                         icons::STAR,
                         format::human_count(repo.stargazers_count)
                     ),
-                    Style::default().fg(theme.color("yellow")),
+                    Style::default().fg(color),
                 ),
             ])),
             Rect::new(area.x, y, area.width, 1),
@@ -2429,44 +2550,88 @@ fn draw_insights_left(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     }
 }
 
-fn draw_insights_right(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+fn draw_insights_quota_panel(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     draw_section_header(
         frame,
         theme,
         Rect::new(area.x, area.y, area.width, 1),
-        icons::DATABASE,
-        "缓存与额度喵~",
-        "本地小账本",
+        icons::GLOBE,
+        "API 额度喵~",
+        "GitHub 限量",
     );
     let mut y = area.y + 2;
-    let (public, private, languages, _) = app.repo_stats();
-    let (starred, _, _) = app.starred_stats();
+    match app.rate_limit.as_ref() {
+        Some(rate) if !rate.items().is_empty() => {
+            for (label, info) in rate.items() {
+                if y + 1 >= area.y + area.height {
+                    break;
+                }
+                let ratio = if info.limit == 0 {
+                    0.0
+                } else {
+                    info.remaining as f32 / info.limit as f32
+                };
+                let color = if ratio > 0.5 {
+                    theme.color("green")
+                } else if ratio > 0.2 {
+                    theme.color("yellow")
+                } else {
+                    theme.color("red")
+                };
+                draw_metric_bar(
+                    frame,
+                    theme,
+                    Rect::new(area.x, y, area.width, 1),
+                    label,
+                    ratio,
+                    &format!("{}/{}", info.remaining, info.limit),
+                    color,
+                    icons::NETWORK,
+                );
+                y += 2;
+            }
+        }
+        Some(_) => {
+            frame.render_widget(
+                Paragraph::new("额度信息空空的喵~按 r 刷新看看")
+                    .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(area.x, y, area.width, 1),
+            );
+            y += 1;
+        }
+        None => {
+            frame.render_widget(
+                Paragraph::new("还没取到额度信息喵~按 r 刷新看看")
+                    .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(area.x, y, area.width, 1),
+            );
+            y += 1;
+        }
+    }
+
+    y += 1;
+    if y + 1 >= area.y + area.height {
+        return;
+    }
+    draw_section_header(
+        frame,
+        theme,
+        Rect::new(area.x, y, area.width, 1),
+        icons::DATABASE,
+        "缓存与本地喵~",
+        "本地小账本",
+    );
+    y += 2;
+    let clone_count = app
+        .download_history
+        .iter()
+        .filter(|item| item.is_clone())
+        .count();
+    let file_count = app.download_history.len().saturating_sub(clone_count);
     let rows = [
         (
-            icons::REPO,
-            "仓库".to_string(),
-            format!("{} 个 · 公开 {public} · 私有 {private}", app.repos.len()),
-            theme.color("blue"),
-        ),
-        (
-            icons::STAR,
-            "收藏".to_string(),
-            format!("{starred} 个 · {languages} 种语言"),
-            theme.color("mauve"),
-        ),
-        (
-            icons::BELL,
-            "通知".to_string(),
-            format!(
-                "{} 条未读 / {} 条",
-                app.unread_notifications(),
-                app.notifications.len()
-            ),
-            theme.color("peach"),
-        ),
-        (
             icons::DATABASE,
-            "缓存".to_string(),
+            "缓存",
             format!(
                 "{} 个文件 · {}",
                 app.cache_stats.files,
@@ -2474,81 +2639,52 @@ fn draw_insights_right(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) 
             ),
             theme.color("green"),
         ),
+        (
+            icons::FOLDER_OPEN,
+            "本地克隆",
+            format!("{} 个", app.local_clones.len()),
+            theme.color("blue"),
+        ),
+        (
+            icons::DOWNLOAD,
+            "下载历史",
+            format!("{file_count} 个文件 · {clone_count} 个克隆"),
+            theme.color("mauve"),
+        ),
+        (
+            icons::TERMINAL,
+            "后台任务",
+            format!("{} 个在跑", app.download_jobs.len()),
+            theme.color("peach"),
+        ),
     ];
     for (icon, label, value, color) in rows {
         if y >= area.y + area.height {
             return;
         }
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(format!("{icon} "), Style::default().fg(color)),
-                Span::styled(label, Style::default().fg(theme.color("subtext0"))),
-            ])),
-            Rect::new(area.x, y, 12, 1),
+            Paragraph::new(format!("{icon} {label}"))
+                .style(Style::default().fg(color)),
+            Rect::new(area.x, y, area.width, 1),
         );
         frame.render_widget(
             Paragraph::new(format::truncate(
                 &value,
-                area.width.saturating_sub(13) as usize,
+                area.width.saturating_sub(14) as usize,
             ))
+            .alignment(Alignment::Right)
             .style(Style::default().fg(theme.color("text"))),
             Rect::new(area.x + 12, y, area.width.saturating_sub(12), 1),
         );
         y += 1;
     }
-
-    y += 1;
-    if y + 3 >= area.y + area.height {
-        return;
-    }
-    draw_section_header(
-        frame,
-        theme,
-        Rect::new(area.x, y, area.width, 1),
-        icons::GLOBE,
-        "API 额度喵~",
-        "GitHub 限量",
-    );
-    y += 2;
-    let Some(rate) = app.rate_limit.as_ref() else {
-        frame.render_widget(
-            Paragraph::new("还没取到额度信息喵~按 r 刷新看看")
-                .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(area.x, y, area.width, 1),
-        );
-        return;
-    };
-    for (label, info) in rate.items() {
-        if y >= area.y + area.height {
-            break;
-        }
-        let ratio = if info.limit == 0 {
-            0.0
-        } else {
-            info.remaining as f32 / info.limit as f32
-        };
-        let color = if ratio > 0.5 {
-            theme.color("green")
-        } else if ratio > 0.2 {
-            theme.color("yellow")
-        } else {
-            theme.color("red")
-        };
-        draw_metric_bar(
-            frame,
-            theme,
-            Rect::new(area.x, y, area.width, 1),
-            label,
-            ratio,
-            &format!("{}/{}", info.remaining, info.limit),
-            color,
-            icons::NETWORK,
-        );
-        y += 2;
-    }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 图标宽度小工具：有些语言图标比一个窄字符宽喵~
+fn icon_width(icon: &str) -> u16 {
+    format::text_width(icon) as u16
+}
+
 fn draw_metric_bar(
     frame: &mut Frame,
     theme: &Theme,
@@ -10399,7 +10535,7 @@ fn draw_clone_overlay(
 
     let bottom = inner.y + inner.height.saturating_sub(1);
     let mut x = inner.x;
-    let confirm = if app.clone_job.is_some() {
+    let confirm = if app.clone_running() {
         format!("{} 正在克隆喵~", app.spinner())
     } else {
         icons::label(icons::TERMINAL, "开始克隆喵~")
@@ -17136,7 +17272,7 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
     let lines = [
         (
             "换页喵~",
-            "0 首页  1 仓库  2 收藏  3 搜索  4 账号  5 通知  6 热门  7 Gist  8 本地  9 下载  I 洞察喵~",
+            "0 首页  1 仓库  2 收藏  3 搜索  4 账号  5 通知  6 热门  7 Gist  8 本地  I 洞察喵~",
         ),
         (
             "命令喵~",
@@ -17221,8 +17357,8 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
             "Ctrl+G 普通克隆；仓库页「本地克隆」或 8 进本地页，可 Pull / 检查更新 / 删除喵~",
         ),
         (
-            "下载喵~",
-            "9 看下载历史：来源、时间、路径和文件状态都在，Enter 打开，o 去目录喵~",
+            "后台喵~",
+            "9 全屏看后台：下载、克隆、本地操作全在里面，j/k 挑历史，Enter 打开喵~",
         ),
         (
             "工作流喵~",
@@ -18104,81 +18240,95 @@ fn draw_local_clone_summary(frame: &mut Frame, app: &App, theme: &Theme, area: R
     }
 }
 
-fn draw_downloads_page(
+fn draw_backlog_overlay(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
+    // 全屏后台面板喵~ 整块屏幕都是人家的，看得清清楚楚~
+    frame.render_widget(Clear, area);
     fill(frame, area, theme.color("base"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(theme.color("mauve"))),
+        area,
+    );
     let inner = Rect::new(
         area.x + 2,
         area.y + 1,
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.height < 10 || inner.width < 34 {
+    if inner.width < 40 || inner.height < 12 {
         draw_center_message(
             frame,
             theme,
             inner,
             "这里有点挤喵~",
-            "把终端拉大一点，人家才摆得下下载历史页喵~",
+            "把终端拉大一点，人家才摆得下全屏后台面板喵~",
         );
         return;
     }
 
+    let active = app.download_jobs.len();
+    let clone_count = app
+        .download_history
+        .iter()
+        .filter(|item| item.is_clone())
+        .count();
     let total: u64 = app
         .download_history
         .iter()
         .filter(|item| !item.is_clone())
         .map(|item| item.size)
         .sum();
-    let clone_count = app
-        .download_history
-        .iter()
-        .filter(|item| item.is_clone())
-        .count();
-    let file_count = app.download_history.len().saturating_sub(clone_count);
-    let clone_note = if clone_count == 0 {
-        String::new()
-    } else {
-        format!(" · {clone_count} 个克隆")
-    };
     let missing = app
         .download_history
         .iter()
         .filter(|item| !std::path::Path::new(&item.path).exists())
         .count();
-    let active = app.download_jobs.len();
-    let active_note = if active == 0 {
-        String::new()
-    } else {
-        format!(" · {active} 个下载中喵~")
-    };
-    let subtitle = if missing == 0 {
-        format!(
-            "下载的文件和克隆的仓库都记在这里喵~ {file_count} 个文件 · {}{clone_note} · 文件都在喵~{active_note}",
-            format::format_size(total)
-        )
-    } else {
-        format!(
-            "{file_count} 个文件 · {}{clone_note} · {} 个找不到啦喵~{active_note}",
-            format::format_size(total),
-            missing
-        )
-    };
-    draw_page_title(
-        frame,
-        app,
-        theme,
-        inner,
-        &icons::label(icons::DOWNLOAD, "下载历史喵~"),
-        &subtitle,
-        "下载目录喵~",
-        Action::OpenDownloadDir,
-        hits,
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::TERMINAL),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "后台任务喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {} 个在跑", active),
+                Style::default().fg(theme.color("peach")),
+            ),
+            Span::styled(
+                format!("  ·  {} 条历史", app.download_history.len()),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+            Span::styled(
+                format!("  ·  {clone_count} 个克隆"),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                format!("  ·  {}", format::format_size(total)),
+                Style::default().fg(theme.color("green")),
+            ),
+            if missing > 0 {
+                Span::styled(
+                    format!("  ·  {missing} 个找不到"),
+                    Style::default().fg(theme.color("red")),
+                )
+            } else {
+                Span::styled(String::new(), Style::default())
+            },
+        ])),
+        Rect::new(inner.x, inner.y, inner.width, 1),
     );
 
     let selected_is_clone = app.selected_download().is_some_and(|item| item.is_clone());
@@ -18193,6 +18343,7 @@ fn draw_downloads_page(
             true,
         ),
         ("所在目录喵~", Action::OpenDownloadLocation, false),
+        ("下载目录喵~", Action::OpenDownloadDir, false),
         ("复制路径喵~", Action::CopyDownloadPath, false),
         ("清空历史喵~", Action::ClearDownloadHistory, false),
     ];
@@ -18207,7 +18358,7 @@ fn draw_downloads_page(
             app,
             theme,
             hits,
-            Rect::new(x, inner.y + 2, width, 1),
+            Rect::new(x, inner.y + 1, width, 1),
             label,
             action,
             primary,
@@ -18217,22 +18368,37 @@ fn draw_downloads_page(
 
     let content = Rect::new(
         inner.x,
-        inner.y + 4,
+        inner.y + 3,
         inner.width,
-        inner.height.saturating_sub(4),
+        inner.height.saturating_sub(5),
     );
-    let active_height = if active == 0 {
-        0
+    let jobs_height = if active == 0 {
+        3
     } else {
-        let shown = active.min(3) as u16;
-        shown * 2 + 1 + u16::from(active > shown as usize)
+        ((active.min(6) as u16) * 2 + 1).min(content.height.saturating_sub(5))
     };
     let panels =
-        Layout::vertical([Constraint::Length(active_height), Constraint::Min(4)]).split(content);
-    if active_height > 0 {
-        draw_active_downloads(frame, app, theme, panels[0]);
-    }
-    let history = panels[1];
+        Layout::vertical([Constraint::Length(jobs_height), Constraint::Min(4)]).split(content);
+    draw_active_downloads(frame, app, theme, panels[0]);
+    draw_backlog_history(frame, app, theme, panels[1], hits);
+
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            "j/k 挑历史 · Enter 打开 · o 所在目录 · d 下载目录 · y 复制路径 · x 清空 · 9/Esc 关掉喵~",
+            inner.width as usize,
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+    );
+}
+
+fn draw_backlog_history(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    history: Rect,
+    hits: &mut Vec<HitBox>,
+) {
     let header_y = history.y;
     frame.render_widget(
         Paragraph::new(icons::label(icons::DOWNLOAD, "最近下载喵~")).style(
@@ -18397,28 +18563,58 @@ fn draw_downloads_page(
 }
 
 fn draw_active_downloads(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    if area.width < 24 || area.height < 3 {
+    if area.width < 24 || area.height < 2 {
         return;
     }
     fill(frame, area, theme.color("mantle"));
     let width = area.width.saturating_sub(4);
+    let active = app.download_jobs.len();
     frame.render_widget(
-        Paragraph::new(icons::label(icons::DOWNLOAD, "下载中喵~")).style(
+        Paragraph::new(icons::label(icons::TERMINAL, "进行中喵~")).style(
             Style::default()
-                .fg(theme.color("mauve"))
+                .fg(theme.color("peach"))
                 .add_modifier(Modifier::BOLD),
         ),
         Rect::new(area.x + 2, area.y, width.saturating_sub(18), 1),
     );
+    if active == 0 {
+        frame.render_widget(
+            Paragraph::new("现在没有在跑的任务喵~ 下载或克隆的时候会自己跑到这里来~")
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(area.x + 2, area.y + 1, width, 1),
+        );
+        return;
+    }
+    let downloads = app
+        .download_jobs
+        .iter()
+        .filter(|job| job.kind == TaskKind::Download)
+        .count();
+    let clones = app
+        .download_jobs
+        .iter()
+        .filter(|job| job.kind == TaskKind::Clone)
+        .count();
+    let locals = active.saturating_sub(downloads + clones);
+    let mut notes = Vec::new();
+    if downloads > 0 {
+        notes.push(format!("下载 {downloads}"));
+    }
+    if clones > 0 {
+        notes.push(format!("克隆 {clones}"));
+    }
+    if locals > 0 {
+        notes.push(format!("本地 {locals}"));
+    }
     frame.render_widget(
-        Paragraph::new(format!("{} 个任务 · 后台并行喵~", app.download_jobs.len()))
+        Paragraph::new(format!("{} · 后台并行喵~", notes.join(" · ")))
             .alignment(Alignment::Right)
             .style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(area.x + 2, area.y, width, 1),
     );
     let rows = (area.height.saturating_sub(1) / 2) as usize;
-    let mut shown = app.download_jobs.len().min(rows);
-    if app.download_jobs.len() > shown && 1 + shown * 2 >= area.height as usize {
+    let mut shown = active.min(rows);
+    if active > shown && 1 + shown * 2 >= area.height as usize {
         shown = shown.saturating_sub(1);
     }
     for (index, job) in app.download_jobs.iter().take(shown).enumerate() {
@@ -18430,10 +18626,10 @@ fn draw_active_downloads(frame: &mut Frame, app: &App, theme: &Theme, area: Rect
             Rect::new(area.x + 2, area.y + 1 + index as u16 * 2, width, 2),
         );
     }
-    let extra = app.download_jobs.len().saturating_sub(shown);
+    let extra = active.saturating_sub(shown);
     if extra > 0 {
         frame.render_widget(
-            Paragraph::new(format!("还有 {extra} 个下载在后台排队喵~"))
+            Paragraph::new(format!("还有 {extra} 个任务在后台排队喵~"))
                 .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(area.x + 2, area.y + area.height - 1, width, 1),
         );
@@ -18468,15 +18664,26 @@ fn draw_active_download_row(
         None => format!("{size}  ·  进行中喵~"),
     };
     let tail_width = format::text_width(&tail) as u16;
-    let label_width = area.width.saturating_sub(tail_width + 5).max(4) as usize;
+    let (kind_icon, kind_color) = match job.kind {
+        TaskKind::Download => (icons::DOWNLOAD, theme.color("mauve")),
+        TaskKind::Clone => (icons::REPO, theme.color("blue")),
+        TaskKind::Local => (icons::TERMINAL, theme.color("green")),
+    };
+    let badge = format!("[{}]", job.kind.label());
+    let badge_width = format::text_width(&badge) as usize;
+    let label_width = (area.width as usize)
+        .saturating_sub(tail_width as usize + badge_width + 7)
+        .max(4);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
                 format!("{} ", app.spinner()),
                 Style::default().fg(theme.color("peach")),
             ),
+            Span::styled(format!("{kind_icon} "), Style::default().fg(kind_color)),
+            Span::styled(badge, Style::default().fg(kind_color)),
             Span::styled(
-                format::truncate(&job.label, label_width),
+                format!(" {}", format::truncate(&job.label, label_width)),
                 Style::default()
                     .fg(theme.color("text"))
                     .add_modifier(Modifier::BOLD),
@@ -18525,10 +18732,12 @@ fn draw_active_download_row(
             ));
         }
     }
-    let source = if job.source.trim().is_empty() {
-        "来源未知"
-    } else {
+    let source = if !job.detail.trim().is_empty() {
+        job.detail.as_str()
+    } else if !job.source.trim().is_empty() {
         job.source.as_str()
+    } else {
+        "来源未知"
     };
     let note = format!("  {source} · {} 秒", job.started_at.elapsed().as_secs());
     spans.push(Span::styled(
@@ -23811,7 +24020,7 @@ mod tests {
         let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
         let mut app = App::settings(paths, None);
         app.settings_only = false;
-        app.page = Page::Downloads;
+        app.open_backlog();
         app.download_history = vec![
             crate::config::DownloadRecord {
                 label: "asset.tar.gz".to_string(),
