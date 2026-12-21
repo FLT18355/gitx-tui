@@ -288,16 +288,16 @@ fn draw_header(
         0
     };
     let strip_left = area.x + 2;
-    let strip_right = area.x + area.width.saturating_sub(hint_width + 2);
+    let strip_right = area.x + area.width.saturating_sub(hint_width + 3);
     let overflow = total_width > strip_right.saturating_sub(strip_left);
     let arrow_width = 3_u16;
     let tabs_left = if overflow {
-        strip_left + arrow_width + 1
+        strip_left + arrow_width + 2
     } else {
         strip_left
     };
     let tabs_right = if overflow {
-        strip_right.saturating_sub(arrow_width + 1)
+        strip_right.saturating_sub(arrow_width + 2)
     } else {
         strip_right
     };
@@ -413,7 +413,7 @@ fn draw_header(
     if hint_width > 0 {
         let width = format::text_width(hint) as u16;
         let rect = Rect::new(
-            area.x + area.width.saturating_sub(width + 2),
+            area.x + area.width.saturating_sub(width + 3),
             area.y + 1,
             width,
             1,
@@ -17259,6 +17259,24 @@ fn draw_theme_studio(
     app.layout.overlay = rect;
 }
 
+/// 每个帮助分类分一个颜色，左边像彩虹一样排开喵~
+fn help_section_color(theme: &Theme, index: usize) -> Color {
+    let palette = [
+        theme.color("mauve"),
+        theme.color("lavender"),
+        theme.color("blue"),
+        theme.color("sapphire"),
+        theme.color("yellow"),
+        theme.color("peach"),
+        theme.color("green"),
+        theme.color("teal"),
+        theme.color("pink"),
+        theme.color("rosewater"),
+        theme.color("sky"),
+    ];
+    palette[index % palette.len()]
+}
+
 fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: &mut Vec<HitBox>) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -17293,20 +17311,34 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
             Span::styled(
                 "人家能帮你做什么喵~",
                 Style::default()
-                    .fg(theme.color("text"))
+                    .fg(theme.color("lavender"))
                     .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "   随手翻翻，总有能帮上忙的小键喵~",
+                Style::default().fg(theme.color("overlay0")),
             ),
         ])),
         Rect::new(inner.x, inner.y, inner.width.saturating_sub(28), 1),
     );
     frame.render_widget(
-        Paragraph::new(format!(
-            "{} 个分类 · {} 条小抄 ",
-            HELP_SECTIONS.len(),
-            total_items
-        ))
-        .alignment(Alignment::Right)
-        .style(Style::default().fg(theme.color("overlay0"))),
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{}", HELP_SECTIONS.len()),
+                Style::default()
+                    .fg(theme.color("mauve"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" 个分类 · ", Style::default().fg(theme.color("overlay0"))),
+            Span::styled(
+                format!("{total_items}"),
+                Style::default()
+                    .fg(theme.color("green"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" 条小抄 ", Style::default().fg(theme.color("overlay0"))),
+        ]))
+        .alignment(Alignment::Right),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     fill(
@@ -17328,6 +17360,8 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
         Constraint::Min(24),
     ])
     .split(body);
+    // 左栏垫一层浅底色，像一块单独的小面板喵~
+    fill(frame, columns[0], theme.color("mantle"));
     draw_help_categories(frame, app, theme, columns[0], hits);
     draw_help_items(frame, app, theme, columns[2]);
 
@@ -17378,40 +17412,29 @@ fn draw_help_categories(
             break;
         }
         let section = &HELP_SECTIONS[index];
+        let color = help_section_color(theme, index);
         let action = Action::SetHelpCategory(index);
         let hovered = app.hover.as_ref() == Some(&action);
         let rect = Rect::new(area.x, y, area.width, 1);
         if index == selected {
             fill(frame, rect, theme.color("surface0"));
-            fill(frame, Rect::new(rect.x, y, 1, 1), theme.color("mauve"));
+            fill(frame, Rect::new(rect.x, y, 2, 1), color);
         } else if hovered {
             fill(frame, rect, theme.color("mantle"));
         }
-        let (icon_color, title_color, icon) = if index == selected {
-            (
-                theme.color("mauve"),
-                theme.color("text"),
-                section.icon,
-            )
+        let (title_color, title_weight) = if index == selected {
+            (color, Modifier::BOLD)
         } else {
-            (
-                theme.color("overlay0"),
-                theme.color("subtext0"),
-                section.icon,
-            )
+            (theme.color("subtext1"), Modifier::empty())
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {icon} "), Style::default().fg(icon_color)),
+                Span::styled(format!(" {} ", section.icon), Style::default().fg(color)),
                 Span::styled(
                     format::truncate(section.title, area.width.saturating_sub(5) as usize),
                     Style::default()
                         .fg(title_color)
-                        .add_modifier(if index == selected {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        }),
+                        .add_modifier(title_weight),
                 ),
             ])),
             rect,
@@ -17426,18 +17449,17 @@ fn draw_help_items(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     }
     let index = app.help_category.min(HELP_SECTIONS.len().saturating_sub(1));
     let section = &HELP_SECTIONS[index];
+    let color = help_section_color(theme, index);
     let used = format::text_width(section.title) as u16 + 3;
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
                 format!("{} ", section.icon),
-                Style::default().fg(theme.color("mauve")),
+                Style::default().fg(color),
             ),
             Span::styled(
                 section.title.to_string(),
-                Style::default()
-                    .fg(theme.color("text"))
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
             ),
         ])),
         Rect::new(area.x, area.y, area.width.saturating_sub(used), 1),
@@ -17445,13 +17467,13 @@ fn draw_help_items(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     frame.render_widget(
         Paragraph::new(section.hint.to_string())
             .alignment(Alignment::Right)
-            .style(Style::default().fg(theme.color("overlay0"))),
+            .style(Style::default().fg(color)),
         Rect::new(area.x, area.y, area.width, 1),
     );
     fill(
         frame,
         Rect::new(area.x, area.y + 1, area.width, 1),
-        theme.color("surface0"),
+        theme.color("surface1"),
     );
 
     let gap: u16 = 3;
@@ -17484,6 +17506,14 @@ fn draw_help_items(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             .unwrap_or(1)
             .min(column_width.saturating_sub(12) as usize)
             .max(1);
+        // 隔行一条浅浅的底色，条目就不会飘在虚空里喵~
+        if row % 2 == 1 {
+            fill(
+                frame,
+                Rect::new(x, y, column_width, 1),
+                theme.color("mantle"),
+            );
+        }
         let key_span = format!(" {key:<key_width$} ");
         let key_span_width = format::text_width(&key_span) as u16;
         frame.render_widget(
@@ -17491,7 +17521,7 @@ fn draw_help_items(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 Span::styled(
                     key_span,
                     Style::default()
-                        .fg(theme.color("text"))
+                        .fg(color)
                         .bg(theme.color("surface1"))
                         .add_modifier(Modifier::BOLD),
                 ),
@@ -17515,16 +17545,12 @@ fn draw_help_items(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     if used_rows < rows as u16 && tips_y >= area.y + 2 + used_rows * step + 1 {
         let tips = Rect::new(area.x, tips_y, area.width, 3);
         fill(frame, tips, theme.color("mantle"));
-        fill(
-            frame,
-            Rect::new(tips.x, tips.y, 1, 3),
-            theme.color("surface2"),
-        );
+        fill(frame, Rect::new(tips.x, tips.y, 2, 3), color);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
                     format!("{} ", icons::SPARKLE),
-                    Style::default().fg(theme.color("mauve")),
+                    Style::default().fg(color),
                 ),
                 Span::styled(
                     "小贴士：按 ? 随时回到这里，按 9 打开全屏后台面板喵~",

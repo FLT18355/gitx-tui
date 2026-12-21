@@ -16089,10 +16089,6 @@ impl App {
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
         match mouse.kind {
             MouseEventKind::Moved => {
-                if self.overlay == Some(Overlay::Help) {
-                    self.hover = None;
-                    return;
-                }
                 self.hover = self
                     .hit_at(mouse.column, mouse.row)
                     .map(|hit| hit.action.clone());
@@ -16100,10 +16096,6 @@ impl App {
             MouseEventKind::ScrollUp => self.scroll(mouse.column, mouse.row, -1),
             MouseEventKind::ScrollDown => self.scroll(mouse.column, mouse.row, 1),
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.overlay == Some(Overlay::Help) {
-                    self.overlay = None;
-                    return;
-                }
                 if self.overlay == Some(Overlay::Languages) {
                     if let Some(hit) = self.hit_at(mouse.column, mouse.row).cloned() {
                         self.handle_action(hit.action);
