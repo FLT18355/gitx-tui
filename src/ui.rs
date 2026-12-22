@@ -5232,11 +5232,6 @@ fn draw_repo_page(
             false,
         ),
         (
-            icons::label(icons::STAR, "星标者喵~"),
-            Action::OpenStargazers,
-            false,
-        ),
-        (
             icons::label(icons::CODE, "总统计喵~"),
             Action::OpenRepoStats,
             false,
@@ -5262,7 +5257,19 @@ fn draw_repo_page(
             false,
         ),
     ];
-    if !app.is_own_repo(&repo) {
+    let own_repo = app.is_own_repo(&repo);
+    // 星标者名单只对自己的仓库显示喵~
+    if own_repo {
+        buttons.insert(
+            8,
+            (
+                icons::label(icons::STAR, "星标者喵~"),
+                Action::OpenStargazers,
+                false,
+            ),
+        );
+    }
+    if !own_repo {
         buttons.push((
             icons::label(icons::FORK, "Fork 喵~"),
             Action::ForkRepo,
@@ -17179,7 +17186,7 @@ fn draw_stargazers_page(
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.height < 10 || inner.width < 34 {
+    if inner.height < 12 || inner.width < 36 {
         draw_center_message(
             frame,
             theme,
@@ -17189,20 +17196,35 @@ fn draw_stargazers_page(
         );
         return;
     }
-    let back = icons::label(icons::BACK, "返回喵~");
-    let back_width = format::text_width(&back) as u16 + 2;
+
+    // 顶栏：返回、标题、刷新，和发行版详情同款喵~
+    let back_label = icons::label(icons::BACK, "返回喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::Back);
     frame.render_widget(
-        Paragraph::new(back).style(Style::default().fg(
-            if app.hover.as_ref() == Some(&Action::Back) {
-                theme.color("blue")
-            } else {
-                theme.color("subtext0")
-            },
-        )),
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        }),
         back_rect,
     );
     register(hits, back_rect, Action::Back);
+
+    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(refresh_x, inner.y, refresh_width, 1),
+        &refresh_label,
+        Action::Refresh,
+        false,
+    );
     let repo_name = app
         .stargazers_repo
         .as_ref()
@@ -17213,9 +17235,6 @@ fn draw_stargazers_page(
         icons::STAR,
         format::clean_text(&repo_name)
     );
-    let refresh = icons::label(icons::REFRESH, "刷新喵~");
-    let refresh_width = format::text_width(&refresh) as u16 + 4;
-    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
     let title_width = refresh_x.saturating_sub(inner.x + back_width + 2);
     frame.render_widget(
         Paragraph::new(format::truncate(&title, title_width as usize)).style(
@@ -17225,35 +17244,66 @@ fn draw_stargazers_page(
         ),
         Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
     );
-    draw_button(
-        frame,
-        app,
-        theme,
-        hits,
-        Rect::new(refresh_x, inner.y, refresh_width, 1),
-        &refresh,
-        Action::Refresh,
-        false,
+
+    // ── Hero 圆角卡片：星标者统计、筛选和小抄喵~ ───────────
+    let accent = theme.color("yellow");
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 6);
+    fill(frame, hero, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
     );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
     let count = app.stargazers.len();
     let visible = app.stargazer_indices().len();
-    let subtitle = if app.stargazers_filter.value.trim().is_empty() {
-        format!(
-            "{} 位星标者 · j/k 挑 · Enter 看主页 · o 浏览器 · s 筛选喵~",
-            count
-        )
-    } else {
-        format!("{visible}/{count} 位 · 改关键词或 Esc 离开筛选喵~")
-    };
+    let pill_text = format!("{} {count} 位星标者", icons::STAR);
+    let pill_width = format::text_width(&pill_text) + 2;
+    let badge_budget = (hero_width as usize).saturating_sub(pill_width + 8).max(6);
+    let mut heading = vec![Span::styled(
+        format!(" {pill_text} "),
+        Style::default()
+            .bg(accent)
+            .fg(theme.on_accent())
+            .add_modifier(Modifier::BOLD),
+    )];
+    if let Some(user) = app.stargazers.get(app.stargazers_selected) {
+        heading.push(Span::raw("  "));
+        heading.push(release_badge(
+            icons::USER,
+            &format::truncate(&format!("@{}", format::clean_text(&user.login)), badge_budget),
+            theme.color("peach"),
+        ));
+    }
     frame.render_widget(
-        Paragraph::new(format::truncate(&subtitle, inner.width as usize))
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+    let mut stats = format!("{count} 位星标者");
+    if visible != count {
+        stats.push_str(&format!("  ·  {visible} 位匹配"));
+    }
+    if let Some(fetched) = app.stargazers_fetched_at {
+        stats.push_str(&format!(
+            "  ·  同步于 {}",
+            format::relative_epoch(fetched, crate::cache::now_epoch())
+        ));
+    }
+    if app.stargazers_loading.is_some() {
+        stats.push_str(&format!("  ·  {} 刷新中", app.spinner()));
+    }
+    frame.render_widget(
+        Paragraph::new(format::truncate(&stats, hero_width as usize))
             .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
     );
     draw_filter_line(
         frame,
         theme,
-        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        Rect::new(hero_x, hero.y + 3, hero_width, 1),
         hits,
         &app.stargazers_filter,
         app.stargazers_filter_focus,
@@ -17261,18 +17311,99 @@ fn draw_stargazers_page(
         Action::FocusStargazerFilter,
         "按 s 或 / 搜星标者喵~",
     );
-    let list = Rect::new(
-        inner.x,
-        inner.y + 4,
-        inner.width,
-        inner.height.saturating_sub(4),
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!(
+                "{} j/k 挑星标者  ·  Enter 看主页  ·  o 浏览器  ·  s 筛选  ·  r 刷新喵~",
+                icons::INFO
+            ),
+            hero_width as usize,
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 4, hero_width, 1),
     );
-    app.layout.list = list;
-    if app.stargazers_loading.as_deref() == Some(repo_name.as_str()) && app.stargazers.is_empty() {
+
+    // ── 左右圆角面板：星标者名单 + 星标者详情喵~ ──────────
+    let content_top = hero.y + hero.height + 1;
+    let content = Rect::new(
+        inner.x,
+        content_top,
+        inner.width,
+        (inner.y + inner.height).saturating_sub(content_top),
+    );
+    if content.height < 4 {
+        return;
+    }
+    let detail_width = if content.width >= 94 {
+        (content.width * 2 / 5).max(34)
+    } else {
+        0
+    };
+    let gap = if detail_width > 0 { 2 } else { 0 };
+    let list_rect = Rect::new(
+        content.x,
+        content.y,
+        content.width.saturating_sub(detail_width + gap),
+        content.height,
+    );
+    app.layout.list = list_rect;
+    draw_stargazer_list(frame, app, theme, list_rect, hits, &repo_name);
+    if detail_width > 0 {
+        let detail_rect = Rect::new(
+            content.x + list_rect.width + gap,
+            content.y,
+            detail_width,
+            content.height,
+        );
+        app.layout.detail = detail_rect;
+        draw_stargazer_detail(frame, app, theme, detail_rect, hits);
+    }
+}
+
+fn draw_stargazer_list(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+    repo_name: &str,
+) {
+    if area.width < 8 || area.height < 3 {
+        return;
+    }
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::STAR),
+                Style::default().fg(theme.color("yellow")),
+            ),
+            Span::styled(
+                "星标者名单喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} 位喵~ ", app.stargazers.len()),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let body = Rect::new(
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
+    );
+    if app.stargazers_loading.as_deref() == Some(repo_name) && app.stargazers.is_empty() {
         draw_center_message(
             frame,
             theme,
-            list,
+            body,
             "人家正在数星星喵~...",
             "网络慢一点就再等一会儿哦喵~",
         );
@@ -17283,7 +17414,7 @@ fn draw_stargazers_page(
         draw_center_message(
             frame,
             theme,
-            list,
+            body,
             "还没有人点星星喵~",
             "去 README 里撒点猫薄荷，吸引几个星标者嘛喵~",
         );
@@ -17293,17 +17424,20 @@ fn draw_stargazers_page(
         draw_center_message(
             frame,
             theme,
-            list,
+            body,
             "没找到星标者喵~",
             "按 s 改改关键词，Esc 离开筛选喵~",
         );
         return;
     }
-    let viewport = (list.height / 3).max(1) as usize;
+    let viewport = (body.height / 2).max(1) as usize;
     let selected = app
         .stargazers_selected
         .min(app.stargazers.len().saturating_sub(1));
-    let selected_pos = indices.iter().position(|index| *index == selected).unwrap_or(0);
+    let selected_pos = indices
+        .iter()
+        .position(|index| *index == selected)
+        .unwrap_or(0);
     let start = selected_pos
         .saturating_sub(viewport.saturating_sub(1))
         .min(indices.len().saturating_sub(viewport));
@@ -17311,40 +17445,31 @@ fn draw_stargazers_page(
     let hovered = app.hover.clone();
     for (offset, index) in indices[start..end].iter().copied().enumerate() {
         let user = &app.stargazers[index];
-        let card = Rect::new(
-            list.x,
-            list.y + offset as u16 * 3,
-            list.width.saturating_sub(1),
-            2,
-        );
-        if card.y + card.height > list.y + list.height {
+        let item = Rect::new(body.x, body.y + offset as u16 * 2, body.width, 2);
+        if item.y + 2 > body.y + body.height {
             break;
         }
         let action = Action::SelectStargazer(index);
         let is_selected = index == selected;
         let is_hovered = hovered.as_ref() == Some(&action);
-        fill(
-            frame,
-            card,
-            if is_selected {
-                theme.color("surface1")
-            } else if is_hovered {
-                theme.color("surface0")
-            } else {
-                theme.color("mantle")
-            },
-        );
-        fill(
-            frame,
-            Rect::new(card.x, card.y, 1, 2),
-            if is_selected {
-                theme.color("mauve")
-            } else {
-                theme.color("surface2")
-            },
-        );
+        if is_selected || is_hovered {
+            fill(
+                frame,
+                item,
+                if is_selected {
+                    theme.color("surface1")
+                } else {
+                    theme.color("surface0")
+                },
+            );
+            fill(
+                frame,
+                Rect::new(item.x, item.y, 1, 2),
+                theme.color(if is_selected { "yellow" } else { "surface2" }),
+            );
+        }
         let right = format!(
-            "{} {} 关注者   {} {} 仓库",
+            "{} {} 关注者   {} {} 仓库 ",
             icons::USER,
             format::human_count(user.followers),
             icons::REPO,
@@ -17357,10 +17482,7 @@ fn draw_stargazers_page(
         } else {
             String::new()
         };
-        let head_width = card
-            .width
-            .saturating_sub(right_width + 6)
-            .max(8);
+        let head_width = item.width.saturating_sub(right_width + 4).max(8);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
@@ -17375,13 +17497,13 @@ fn draw_stargazers_page(
                 ),
                 Span::styled(name_suffix, Style::default().fg(theme.color("subtext0"))),
             ])),
-            Rect::new(card.x + 2, card.y, head_width, 1),
+            Rect::new(item.x + 2, item.y, head_width, 1),
         );
         frame.render_widget(
-            Paragraph::new(format::truncate(&right, card.width as usize))
+            Paragraph::new(right.clone())
                 .alignment(Alignment::Right)
                 .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(card.x, card.y, card.width.saturating_sub(2), 1),
+            Rect::new(item.x, item.y, item.width.saturating_sub(1), 1),
         );
         let bio = user
             .bio
@@ -17393,26 +17515,174 @@ fn draw_stargazers_page(
         let tail = if user.created_at.is_empty() {
             String::new()
         } else {
-            format!("加入于 {}", format::relative_time(&user.created_at))
+            format!("加入于 {} ", format::relative_time(&user.created_at))
         };
-        let tail_width = format::text_width(&tail) as u16 + 1;
+        let tail_width = format::text_width(&tail) as u16;
         frame.render_widget(
             Paragraph::new(format::truncate(
                 &bio,
-                card.width.saturating_sub(tail_width + 5) as usize,
+                item.width.saturating_sub(tail_width + 4) as usize,
             ))
             .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(card.x + 2, card.y + 1, card.width.saturating_sub(2), 1),
+            Rect::new(item.x + 2, item.y + 1, item.width.saturating_sub(2), 1),
         );
         if !tail.is_empty() {
             frame.render_widget(
                 Paragraph::new(tail)
                     .alignment(Alignment::Right)
-                    .style(Style::default().fg(theme.color("surface2"))),
-                Rect::new(card.x, card.y + 1, card.width.saturating_sub(2), 1),
+                    .style(Style::default().fg(theme.color("overlay1"))),
+                Rect::new(item.x, item.y + 1, item.width.saturating_sub(1), 1),
             );
         }
-        register(hits, card, action);
+        register(hits, item, action);
+    }
+}
+
+fn draw_stargazer_detail(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    fill(frame, area, theme.color("mantle"));
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::INFO),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "星标者详情喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let inner = Rect::new(
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
+    );
+    if inner.width < 10 || inner.height < 4 {
+        return;
+    }
+    let Some(user) = app.stargazers.get(app.stargazers_selected) else {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "挑一位星标者看看喵~",
+            "点左边名单，人家就把这位小伙伴摆在这里喵~",
+        );
+        return;
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::USER),
+                Style::default().fg(theme.color("peach")),
+            ),
+            Span::styled(
+                format::truncate(&format!("@{}", format::clean_text(&user.login)), inner.width as usize - 2),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    let display = format::clean_text(user.display_name());
+    let name_line = if display.is_empty() || display == user.login {
+        "还没有填昵称喵~".to_string()
+    } else {
+        format::truncate(&display, inner.width as usize)
+    };
+    frame.render_widget(
+        Paragraph::new(name_line).style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    let joined = if user.created_at.is_empty() {
+        "加入时间未知".to_string()
+    } else {
+        format!("加入于 {}", format::relative_time(&user.created_at))
+    };
+    let meta = format!(
+        "{} {} 关注者  ·  {} {} 仓库  ·  {} {}",
+        icons::USER,
+        format::human_count(user.followers),
+        icons::REPO,
+        format::human_count(user.public_repos),
+        icons::CLOCK,
+        joined
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(&meta, inner.width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+    );
+    let bio = user
+        .bio
+        .as_deref()
+        .map(format::clean_text)
+        .map(|bio| bio.trim().to_string())
+        .filter(|bio| !bio.is_empty())
+        .unwrap_or_else(|| "（没有写简介喵~）".to_string());
+    frame.render_widget(
+        Paragraph::new(format::truncate(&bio, inner.width as usize))
+            .style(Style::default().fg(theme.color("overlay1"))),
+        Rect::new(inner.x, inner.y + 4, inner.width, 1),
+    );
+    let mut button_x = inner.x;
+    let mut y = inner.y + 6;
+    let buttons = [
+        (
+            icons::label(icons::USER, "看主页喵~"),
+            Action::OpenStargazerProfile,
+            true,
+        ),
+        (
+            icons::label(icons::EXTERNAL, "去 GitHub 喵~"),
+            Action::OpenStargazerBrowser,
+            false,
+        ),
+    ];
+    for (label, action, primary) in buttons {
+        let width = format::text_width(&label) as u16 + 4;
+        if button_x + width > inner.x + inner.width {
+            button_x = inner.x;
+            y += 1;
+            if y >= inner.y + inner.height {
+                break;
+            }
+        }
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(button_x, y, width, 1),
+            &label,
+            action,
+            primary,
+        );
+        button_x += width + 1;
+    }
+    if y + 2 < inner.y + inner.height {
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "Enter 看主页 · o 浏览器 · j/k 挑星标者 · s 筛选喵~",
+                inner.width as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(inner.x, y + 2, inner.width, 1),
+        );
     }
 }
 
@@ -26291,6 +26561,7 @@ mod tests {
         let mut app = App::settings(paths, None);
         app.settings_only = false;
         app.page = Page::Repo;
+        app.login = Some("me".to_string());
         app.page_repo = Some(Repo {
             name: "demo".to_string(),
             full_name: "me/demo".to_string(),
@@ -27352,6 +27623,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
 
 
 

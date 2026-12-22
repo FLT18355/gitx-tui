@@ -766,6 +766,8 @@ pub enum Action {
     OpenStargazers,
     SelectUserStar(usize),
     SelectStargazer(usize),
+    OpenStargazerProfile,
+    OpenStargazerBrowser,
     FocusUserStarFilter,
     FocusStargazerFilter,
     SelectFork(usize),
@@ -6659,6 +6661,11 @@ impl App {
             self.set_status(StatusKind::Info, "先挑一个仓库嘛喵~");
             return;
         };
+        // 星标者名单只有自己的仓库能查喵~
+        if !self.is_own_repo(&repo) {
+            self.set_status(StatusKind::Info, "星标者名单只有自己的仓库才能看哦喵~");
+            return;
+        }
         let name = repo.display_full_name();
         let changed = self
             .stargazers_repo
@@ -10482,7 +10489,7 @@ impl App {
     }
 
     pub fn palette_items(&self) -> Vec<PaletteItem> {
-        vec![
+        let mut items = vec![
             PaletteItem {
                 label: "首页".to_string(),
                 hint: "总览 · 置顶 · 快捷入口".to_string(),
@@ -10650,7 +10657,15 @@ impl App {
                 hint: "Ctrl+S · 写入配置文件".to_string(),
                 action: Action::SaveConfig,
             },
-        ]
+        ];
+        // 星标者名单只给自己的仓库留着喵~
+        let own_repo = self
+            .context_repo()
+            .is_some_and(|repo| self.is_own_repo(&repo));
+        if !own_repo {
+            items.retain(|item| item.action != Action::OpenStargazers);
+        }
+        items
     }
 
     pub fn palette_filtered(&self) -> Vec<PaletteItem> {
@@ -17195,6 +17210,8 @@ impl App {
             Action::OpenStargazers => self.open_stargazers(),
             Action::SelectUserStar(index) => self.select_user_star(index),
             Action::SelectStargazer(index) => self.select_stargazer(index),
+            Action::OpenStargazerProfile => self.open_selected_stargazer(),
+            Action::OpenStargazerBrowser => self.open_selected_stargazer_page(),
             Action::FocusUserStarFilter => self.focus_user_star_filter(),
             Action::FocusStargazerFilter => self.focus_stargazer_filter(),
             Action::SelectFork(index) => self.select_fork(index),
