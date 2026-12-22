@@ -5501,7 +5501,7 @@ fn draw_tags_page(
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.height < 8 {
+    if inner.height < 12 || inner.width < 36 {
         draw_center_message(
             frame,
             theme,
@@ -5511,6 +5511,8 @@ fn draw_tags_page(
         );
         return;
     }
+
+    // 顶栏：返回、标题、刷新，和发行版详情同款喵~
     let back_label = icons::label(icons::BACK, "返回喵~");
     let back_width = format::text_width(&back_label) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
@@ -5548,36 +5550,105 @@ fn draw_tags_page(
         ),
         Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
     );
+
+    // ── Hero 圆角卡片：标签数、选中标签、统计和小抄喵~ ───────
+    let accent = theme.color("peach");
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 5);
+    fill(frame, hero, theme.color("mantle"));
     frame.render_widget(
-        Paragraph::new(format!(
-            "{} 个标签 · 轻量 tag 直接指向提交 · Enter 打开树喵~",
-            app.tags.len()
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
+    );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+    let total = app.tags.len();
+    let pill_text = format!("{} {total} 个标签", icons::TAG);
+    let pill_width = format::text_width(&pill_text) + 2;
+    let badge_budget = (hero_width as usize).saturating_sub(pill_width + 8).max(6);
+    let mut heading = vec![Span::styled(
+        format!(" {pill_text} "),
+        Style::default()
+            .bg(accent)
+            .fg(theme.on_accent())
+            .add_modifier(Modifier::BOLD),
+    )];
+    if let Some(tag) = app.selected_tag() {
+        heading.push(Span::raw("  "));
+        heading.push(release_badge(
+            icons::TAG,
+            &format::truncate(&format::clean_text(&tag.name), badge_budget),
+            theme.color("peach"),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+    let mut stats = format!("{total} 个标签");
+    stats.push_str("  ·  轻量 tag 直接指向提交  ·  源码包可下载");
+    if let Some(fetched) = app.tags_fetched_at {
+        stats.push_str(&format!(
+            "  ·  同步于 {}",
+            format::relative_epoch(fetched, crate::cache::now_epoch())
+        ));
+    }
+    if app.tags_loading.is_some() {
+        stats.push_str(&format!("  ·  {} 刷新中", app.spinner()));
+    }
+    frame.render_widget(
+        Paragraph::new(format::truncate(&stats, hero_width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!(
+                "{} j/k 挑标签  ·  Enter 打开树  ·  y 复制名  ·  z zip  ·  Z tar.gz 喵~",
+                icons::INFO
+            ),
+            hero_width as usize,
         ))
-        .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 3, hero_width, 1),
     );
 
+    // ── 左右圆角面板：标签列表 + 标签详情喵~ ─────────────
+    let content_top = hero.y + hero.height + 1;
     let content = Rect::new(
         inner.x,
-        inner.y + 3,
+        content_top,
         inner.width,
-        inner.height.saturating_sub(3),
+        (inner.y + inner.height).saturating_sub(content_top),
     );
     if content.height < 4 {
         return;
     }
-    let detail_width = if content.width >= 90 {
+    let detail_width = if content.width >= 94 {
         (content.width * 2 / 5).max(34)
     } else {
         0
     };
-    let columns =
-        Layout::horizontal([Constraint::Min(30), Constraint::Length(detail_width)]).split(content);
-    app.layout.list = columns[0];
-    draw_tag_list(frame, app, theme, columns[0], hits);
+    let gap = if detail_width > 0 { 2 } else { 0 };
+    let list_rect = Rect::new(
+        content.x,
+        content.y,
+        content.width.saturating_sub(detail_width + gap),
+        content.height,
+    );
+    app.layout.list = list_rect;
+    draw_tag_list(frame, app, theme, list_rect, hits);
     if detail_width > 0 {
-        app.layout.detail = columns[1];
-        draw_tag_detail(frame, app, theme, columns[1], hits);
+        let detail_rect = Rect::new(
+            content.x + list_rect.width + gap,
+            content.y,
+            detail_width,
+            content.height,
+        );
+        app.layout.detail = detail_rect;
+        draw_tag_detail(frame, app, theme, detail_rect, hits);
     }
 }
 
@@ -5591,31 +5662,33 @@ fn draw_tag_list(
     if area.width < 8 || area.height < 3 {
         return;
     }
-    fill(frame, area, theme.color("mantle"));
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::TAG, "标签列表喵~")).style(
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
-    );
-    frame.render_widget(
-        Paragraph::new(format!("{} 个喵~", app.tags.len()))
-            .alignment(Alignment::Right)
-            .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
-    );
-    fill(
-        frame,
-        Rect::new(area.x, area.y + 1, area.width, 1),
-        theme.color("surface0"),
-    );
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::TAG),
+                Style::default().fg(theme.color("peach")),
+            ),
+            Span::styled(
+                "标签列表喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} 个喵~ ", app.tags.len()),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
     let body = Rect::new(
-        area.x + 1,
-        area.y + 2,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
     );
     if app.tags.is_empty() {
         let (title, detail) = if app.tags_loading.is_some() {
@@ -5636,14 +5709,32 @@ fn draw_tag_list(
     for (offset, index) in (start..end).enumerate() {
         let tag = &app.tags[index];
         let y = body.y + offset as u16;
-        let rect = Rect::new(body.x, y, body.width, 1);
+        let item = Rect::new(body.x, y, body.width, 1);
         let hovered = app.hover.as_ref() == Some(&Action::SelectTag(index));
-        if index == selected {
-            fill(frame, rect, theme.color("surface0"));
-            fill(frame, Rect::new(rect.x, rect.y, 1, 1), theme.color("blue"));
-        } else if hovered {
-            fill(frame, rect, theme.color("surface1"));
+        let is_selected = index == selected;
+        if is_selected || hovered {
+            fill(
+                frame,
+                item,
+                if is_selected || hovered {
+                    theme.color("surface1")
+                } else {
+                    theme.color("surface0")
+                },
+            );
+            fill(
+                frame,
+                Rect::new(item.x, item.y, 1, 1),
+                theme.color("peach"),
+            );
         }
+        let sha = tag.short_sha();
+        let right = format!("{sha} ");
+        let right_width = format::text_width(&right) as u16;
+        let shown = format::truncate(
+            &format::clean_text(&tag.name),
+            item.width.saturating_sub(right_width + 5) as usize,
+        );
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
@@ -5651,20 +5742,30 @@ fn draw_tag_list(
                     Style::default().fg(theme.color("peach")),
                 ),
                 Span::styled(
-                    format::truncate(
-                        &format::clean_text(&tag.name),
-                        body.width.saturating_sub(12) as usize,
-                    ),
-                    Style::default().fg(theme.color("text")),
-                ),
-                Span::styled(
-                    format!("  {}", tag.short_sha()),
-                    Style::default().fg(theme.color("overlay0")),
+                    shown,
+                    if is_selected {
+                        Style::default()
+                            .fg(theme.color("text"))
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(theme.color("subtext1"))
+                    },
                 ),
             ])),
-            Rect::new(rect.x + 2, y, rect.width.saturating_sub(2), 1),
+            Rect::new(
+                item.x + 2,
+                y,
+                item.width.saturating_sub(right_width + 3),
+                1,
+            ),
         );
-        register(hits, rect, Action::SelectTag(index));
+        frame.render_widget(
+            Paragraph::new(right)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(item.x, y, item.width.saturating_sub(1), 1),
+        );
+        register(hits, item, Action::SelectTag(index));
     }
 }
 
@@ -5676,17 +5777,29 @@ fn draw_tag_detail(
     hits: &mut Vec<HitBox>,
 ) {
     fill(frame, area, theme.color("mantle"));
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::LEFT)
-            .border_style(Style::default().fg(theme.color("surface0"))),
-        area,
-    );
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::INFO),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "标签详情喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
     let inner = Rect::new(
-        area.x + 2,
-        area.y + 1,
-        area.width.saturating_sub(4),
-        area.height.saturating_sub(2),
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
     );
     if inner.width < 10 || inner.height < 4 {
         return;
@@ -5717,10 +5830,13 @@ fn draw_tag_detail(
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     frame.render_widget(
-        Paragraph::new(format!(
-            "{} commit {}  ·  源码包可直接下载喵~",
-            icons::COMMIT,
-            tag.short_sha()
+        Paragraph::new(format::truncate(
+            &format!(
+                "{} commit {}  ·  源码包可直接下载喵~",
+                icons::COMMIT,
+                tag.short_sha()
+            ),
+            inner.width as usize,
         ))
         .style(Style::default().fg(theme.color("subtext0"))),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
@@ -5772,8 +5888,11 @@ fn draw_tag_detail(
     }
     if y + 2 < inner.y + inner.height {
         frame.render_widget(
-            Paragraph::new("Enter/o 打开 · y 复制标签名 · z zip · Z tar.gz · u 复制 SSH喵~")
-                .style(Style::default().fg(theme.color("overlay0"))),
+            Paragraph::new(format::truncate(
+                "Enter/o 打开 · y 复制标签名 · z zip · Z tar.gz · u 复制 SSH喵~",
+                inner.width as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(inner.x, y + 2, inner.width, 1),
         );
     }
@@ -9475,7 +9594,7 @@ fn draw_forks_page(
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.height < 8 {
+    if inner.height < 12 || inner.width < 36 {
         draw_center_message(
             frame,
             theme,
@@ -9485,6 +9604,8 @@ fn draw_forks_page(
         );
         return;
     }
+
+    // 顶栏：返回、标题、刷新，和发行版详情同款喵~
     let back_label = icons::label(icons::BACK, "返回喵~");
     let back_width = format::text_width(&back_label) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
@@ -9522,49 +9643,117 @@ fn draw_forks_page(
         ),
         Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
     );
+
+    // ── Hero 圆角卡片：Fork 统计和小抄喵~ ────────────────
     let total = app
         .forks_repo
         .as_ref()
         .map(|repo| repo.forks_count)
         .unwrap_or(0);
-    let summary = if total > 0 {
-        format!(
-            "已加载 {} 个 · 仓库共有 {} 个 Fork · 每次抓 50 个，滚到底自动接着抓喵~",
-            app.forks.len(),
-            total
-        )
-    } else {
-        format!(
-            "已加载 {} 个 Fork · 每次抓 50 个，滚到底自动接着抓喵~",
-            app.forks.len()
-        )
-    };
+    let accent = theme.color("mauve");
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 5);
+    fill(frame, hero, theme.color("mantle"));
     frame.render_widget(
-        Paragraph::new(summary).style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
+    );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+    let loaded = app.forks.len();
+    let pill_text = format!("{} {loaded} 个 Fork", icons::FORK);
+    let pill_width = format::text_width(&pill_text) + 2;
+    let badge_budget = (hero_width as usize).saturating_sub(pill_width + 8).max(6);
+    let mut heading = vec![Span::styled(
+        format!(" {pill_text} "),
+        Style::default()
+            .bg(accent)
+            .fg(theme.on_accent())
+            .add_modifier(Modifier::BOLD),
+    )];
+    if total > 0 {
+        heading.push(Span::raw("  "));
+        heading.push(release_badge(
+            icons::FORK,
+            &format::truncate(&format!("仓库共有 {total} 个 Fork"), badge_budget),
+            theme.color("mauve"),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+    let mut stats = format!("已加载 {loaded} 个");
+    if total > 0 {
+        stats.push_str(&format!("  ·  仓库共有 {total} 个"));
+    }
+    stats.push_str("  ·  每次抓 50 个，滚到底自动接着抓");
+    if app
+        .forks_loading
+        .as_ref()
+        .is_some_and(|(_, page)| *page > 1)
+    {
+        stats.push_str(&format!("  ·  {} 接着抓", app.spinner()));
+    }
+    if let Some(fetched) = app.forks_fetched_at {
+        stats.push_str(&format!(
+            "  ·  同步于 {}",
+            format::relative_epoch(fetched, crate::cache::now_epoch())
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(format::truncate(&stats, hero_width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!(
+                "{} j/k 挑 Fork  ·  Enter 打开仓库  ·  o 浏览器  ·  y 复制地址  ·  r 刷新喵~",
+                icons::INFO
+            ),
+            hero_width as usize,
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 3, hero_width, 1),
     );
 
+    // ── 左右圆角面板：Fork 列表 + Fork 详情喵~ ───────────
+    let content_top = hero.y + hero.height + 1;
     let content = Rect::new(
         inner.x,
-        inner.y + 3,
+        content_top,
         inner.width,
-        inner.height.saturating_sub(4),
+        (inner.y + inner.height).saturating_sub(content_top),
     );
     if content.height < 4 {
         return;
     }
-    let detail_width = if content.width >= 90 {
+    let detail_width = if content.width >= 94 {
         (content.width * 2 / 5).max(34)
     } else {
         0
     };
-    let columns =
-        Layout::horizontal([Constraint::Min(30), Constraint::Length(detail_width)]).split(content);
-    app.layout.list = columns[0];
-    draw_fork_list(frame, app, theme, columns[0], hits);
+    let gap = if detail_width > 0 { 2 } else { 0 };
+    let list_rect = Rect::new(
+        content.x,
+        content.y,
+        content.width.saturating_sub(detail_width + gap),
+        content.height,
+    );
+    app.layout.list = list_rect;
+    draw_fork_list(frame, app, theme, list_rect, hits);
     if detail_width > 0 {
-        app.layout.detail = columns[1];
-        draw_fork_detail(frame, app, theme, columns[1], hits);
+        let detail_rect = Rect::new(
+            content.x + list_rect.width + gap,
+            content.y,
+            detail_width,
+            content.height,
+        );
+        app.layout.detail = detail_rect;
+        draw_fork_detail(frame, app, theme, detail_rect, hits);
     }
 }
 
@@ -9575,21 +9764,49 @@ fn draw_fork_list(
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    if area.width < 8 || area.height < CARD_HEIGHT {
+    if area.width < 8 || area.height < CARD_HEIGHT + 2 {
         return;
     }
-    let status_height = if area.height > CARD_HEIGHT + 2 { 2 } else { 0 };
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::FORK),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "Fork 列表喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} 个喵~ ", app.forks.len()),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
     let body = Rect::new(
-        area.x,
-        area.y,
-        area.width,
-        area.height.saturating_sub(status_height),
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
+    );
+    let status_height = if body.height > CARD_HEIGHT + 2 { 1 } else { 0 };
+    let body = Rect::new(
+        body.x,
+        body.y,
+        body.width,
+        body.height.saturating_sub(status_height + u16::from(status_height > 0)),
     );
     let status = Rect::new(
-        area.x + 1,
-        area.y + body.height,
-        area.width.saturating_sub(2),
-        1,
+        body.x,
+        body.y + body.height + u16::from(status_height > 0),
+        body.width,
+        status_height,
     );
     let viewport = (body.height / CARD_STEP).max(1) as usize;
     app.forks_viewport = viewport;
@@ -9711,7 +9928,8 @@ fn draw_fork_list(
     };
     if !text.is_empty() {
         frame.render_widget(
-            Paragraph::new(text).style(Style::default().fg(color)),
+            Paragraph::new(format::truncate(&text, status.width as usize))
+                .style(Style::default().fg(color)),
             status,
         );
     }
@@ -9725,17 +9943,29 @@ fn draw_fork_detail(
     hits: &mut Vec<HitBox>,
 ) {
     fill(frame, area, theme.color("mantle"));
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::LEFT)
-            .border_style(Style::default().fg(theme.color("surface0"))),
-        area,
-    );
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::INFO),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "Fork 详情喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
     let inner = Rect::new(
-        area.x + 2,
-        area.y + 1,
-        area.width.saturating_sub(4),
-        area.height.saturating_sub(2),
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
     );
     if inner.width < 10 || inner.height < 4 {
         return;
@@ -9780,10 +10010,13 @@ fn draw_fork_detail(
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
     frame.render_widget(
-        Paragraph::new(format!(
-            "{} 更新于 {}",
-            icons::CLOCK,
-            format::relative_time(fork.updated_at())
+        Paragraph::new(format::truncate(
+            &format!(
+                "{} 更新于 {}",
+                icons::CLOCK,
+                format::relative_time(fork.updated_at())
+            ),
+            inner.width as usize,
         ))
         .style(Style::default().fg(theme.color("overlay0"))),
         Rect::new(inner.x, inner.y + 2, inner.width, 1),
@@ -9838,8 +10071,11 @@ fn draw_fork_detail(
     }
     if y + 2 < inner.y + inner.height {
         frame.render_widget(
-            Paragraph::new("Enter 打开仓库 · o 浏览器 · y 复制克隆地址 · r 刷新喵~")
-                .style(Style::default().fg(theme.color("overlay0"))),
+            Paragraph::new(format::truncate(
+                "Enter 打开仓库 · o 浏览器 · y 复制克隆地址 · r 刷新喵~",
+                inner.width as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(inner.x, y + 2, inner.width, 1),
         );
     }
@@ -27116,5 +27352,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
 
 
