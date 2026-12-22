@@ -7576,13 +7576,13 @@ fn draw_commits_page(
         stats.push_str(&format!("  ·  匹配 {} 个", indices.len()));
     }
     if ci_ok > 0 {
-        stats.push_str(&format!("  ·  {}{} 通过", icons::CHECK_CIRCLE, ci_ok));
+        stats.push_str(&format!("  ·  {} {} 通过", icons::CHECK_CIRCLE, ci_ok));
     }
     if ci_bad > 0 {
-        stats.push_str(&format!("  ·  {}{} 失败", icons::X_CIRCLE, ci_bad));
+        stats.push_str(&format!("  ·  {} {} 失败", icons::X_CIRCLE, ci_bad));
     }
     if ci_pending > 0 {
-        stats.push_str(&format!("  ·  {}{} 进行中", icons::CLOCK, ci_pending));
+        stats.push_str(&format!("  ·  {} {} 进行中", icons::CLOCK, ci_pending));
     }
     if ci_ok + ci_bad + ci_pending == 0 {
         stats.push_str("  ·  还没有 CI 状态喵~");
@@ -8989,7 +8989,7 @@ fn draw_branches_page(
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.height < 8 {
+    if inner.height < 12 || inner.width < 36 {
         draw_center_message(
             frame,
             theme,
@@ -8999,6 +8999,8 @@ fn draw_branches_page(
         );
         return;
     }
+
+    // 顶栏：返回、标题、刷新，和发行版详情同款喵~
     let back_label = icons::label(icons::BACK, "返回喵~");
     let back_width = format::text_width(&back_label) as u16 + 2;
     let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
@@ -9037,36 +9039,82 @@ fn draw_branches_page(
         Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
     );
 
+    // ── Hero 圆角卡片：当前分支、统计、筛选和小抄喵~ ──────────
+    let accent = theme.color("blue");
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 6);
+    fill(frame, hero, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
+    );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+
     let current = app.context_branch();
     let indices = app.branch_indices();
-    let filtering = !app.branch_filter.value.trim().is_empty();
-    let current_label = if current.trim().is_empty() {
-        "还没定位".to_string()
+    let total = app.branches.len();
+    let protected = app.branches.iter().filter(|branch| branch.protected).count();
+    let pill_text = format!("{} {total} 个分支", icons::BRANCH);
+    let pill_width = format::text_width(&pill_text) + 2;
+    let branch_budget = (hero_width as usize).saturating_sub(pill_width + 20).max(6);
+    let mut heading = vec![
+        Span::styled(
+            format!(" {pill_text} "),
+            Style::default()
+                .bg(accent)
+                .fg(theme.on_accent())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+    ];
+    if current.trim().is_empty() {
+        heading.push(Span::styled(
+            "还没定位到当前分支喵~".to_string(),
+            Style::default().fg(theme.color("overlay0")),
+        ));
     } else {
-        format::truncate(&current, 24)
-    };
-    let summary = if filtering {
-        format!(
-            "{}/{} 个匹配 · 当前 {} · Enter 切换喵~",
-            indices.len(),
-            app.branches.len(),
-            current_label
-        )
-    } else {
-        format!(
-            "{} 个分支 · 当前 {} · Enter 切换 · o 去 GitHub 看树喵~",
-            app.branches.len(),
-            current_label
-        )
-    };
+        heading.push(release_badge(
+            icons::CHECK,
+            &format::truncate(&current, branch_budget),
+            theme.color("green"),
+        ));
+    }
     frame.render_widget(
-        Paragraph::new(summary).style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+
+    let mut stats = format!("{total} 个分支");
+    if indices.len() != total {
+        stats.push_str(&format!("  ·  {} 个匹配", indices.len()));
+    }
+    if protected > 0 {
+        stats.push_str(&format!("  ·  {} {protected} 个受保护", icons::LOCK));
+    }
+    stats.push_str(&format!(
+        "  ·  {} {}",
+        icons::INFO,
+        if current.trim().is_empty() {
+            "挑一条分支 Enter 切过去".to_string()
+        } else {
+            format!("当前在 {}", format::truncate(&current, 20))
+        }
+    ));
+    if app.branches_loading.is_some() {
+        stats.push_str(&format!("  ·  {} 刷新中", app.spinner()));
+    }
+    frame.render_widget(
+        Paragraph::new(format::truncate(&stats, hero_width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
     );
     draw_filter_line(
         frame,
         theme,
-        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        Rect::new(hero_x, hero.y + 3, hero_width, 1),
         hits,
         &app.branch_filter,
         app.branch_filter_focus,
@@ -9074,28 +9122,52 @@ fn draw_branches_page(
         Action::FocusBranchFilter,
         "按 / 搜分支名，Enter 离开搜索框喵~",
     );
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!(
+                "{} j/k 挑分支  ·  Enter 切换  ·  y 复制名  ·  o GitHub 树  ·  g/G 首尾喵~",
+                icons::INFO
+            ),
+            hero_width as usize,
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 4, hero_width, 1),
+    );
 
+    // ── 左右圆角面板：分支列表 + 分支详情喵~ ───────────────
+    let content_top = hero.y + hero.height + 1;
     let content = Rect::new(
         inner.x,
-        inner.y + 3,
+        content_top,
         inner.width,
-        inner.height.saturating_sub(3),
+        (inner.y + inner.height).saturating_sub(content_top),
     );
     if content.height < 4 {
         return;
     }
-    let detail_width = if content.width >= 90 {
+    let detail_width = if content.width >= 94 {
         (content.width * 2 / 5).max(34)
     } else {
         0
     };
-    let columns =
-        Layout::horizontal([Constraint::Min(30), Constraint::Length(detail_width)]).split(content);
-    app.layout.list = columns[0];
-    draw_branch_list_overlay(frame, app, theme, columns[0], hits, &current, &indices);
+    let gap = if detail_width > 0 { 2 } else { 0 };
+    let list_rect = Rect::new(
+        content.x,
+        content.y,
+        content.width.saturating_sub(detail_width + gap),
+        content.height,
+    );
+    app.layout.list = list_rect;
+    draw_branch_list_overlay(frame, app, theme, list_rect, hits, &current, &indices);
     if detail_width > 0 {
-        app.layout.detail = columns[1];
-        draw_branch_detail_overlay(frame, app, theme, columns[1], hits, &current);
+        let detail_rect = Rect::new(
+            content.x + list_rect.width + gap,
+            content.y,
+            detail_width,
+            content.height,
+        );
+        app.layout.detail = detail_rect;
+        draw_branch_detail_overlay(frame, app, theme, detail_rect, hits, &current);
     }
 }
 
@@ -9111,31 +9183,33 @@ fn draw_branch_list_overlay(
     if area.width < 8 || area.height < 3 {
         return;
     }
-    fill(frame, area, theme.color("mantle"));
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::BRANCH, "分支列表喵~")).style(
-            Style::default()
-                .fg(theme.color("text"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
-    );
-    frame.render_widget(
-        Paragraph::new(format!("{} 个喵~", app.branches.len()))
-            .alignment(Alignment::Right)
-            .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1),
-    );
-    fill(
-        frame,
-        Rect::new(area.x, area.y + 1, area.width, 1),
-        theme.color("surface0"),
-    );
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::BRANCH),
+                Style::default().fg(theme.color("blue")),
+            ),
+            Span::styled(
+                "分支列表喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} 个喵~ ", app.branches.len()),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
     let body = Rect::new(
-        area.x + 1,
-        area.y + 2,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
     );
     app.branch_viewport = body.height.max(1) as usize;
     let max_offset = indices.len().saturating_sub(app.branch_viewport.max(1));
@@ -9207,7 +9281,7 @@ fn draw_branch_list_overlay(
         let right_width = format::text_width(&right) as u16 + 1;
         let shown = format::truncate(
             &branch.name,
-            item.width.saturating_sub(right_width + 4) as usize,
+            item.width.saturating_sub(right_width + 5) as usize,
         );
         let mut line = vec![Span::styled(
             format!("{} ", if active { icons::CHECK } else { icons::BRANCH }),
@@ -9226,9 +9300,9 @@ fn draw_branch_list_overlay(
         frame.render_widget(
             Paragraph::new(Line::from(line)),
             Rect::new(
-                item.x + 1,
+                item.x + 2,
                 item.y,
-                item.width.saturating_sub(right_width + 2),
+                item.width.saturating_sub(right_width + 3),
                 1,
             ),
         );
@@ -9255,17 +9329,29 @@ fn draw_branch_detail_overlay(
     current: &str,
 ) {
     fill(frame, area, theme.color("mantle"));
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::LEFT)
-            .border_style(Style::default().fg(theme.color("surface0"))),
-        area,
-    );
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::INFO),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "分支详情喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
     let inner = Rect::new(
-        area.x + 2,
-        area.y + 1,
-        area.width.saturating_sub(4),
-        area.height.saturating_sub(2),
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
     );
     if inner.width < 10 || inner.height < 4 {
         return;
@@ -9365,8 +9451,11 @@ fn draw_branch_detail_overlay(
     }
     if y + 2 < inner.y + inner.height {
         frame.render_widget(
-            Paragraph::new("Enter 切换 · y 复制分支名 · o 打开 GitHub 树 · / 搜索过滤喵~")
-                .style(Style::default().fg(theme.color("overlay0"))),
+            Paragraph::new(format::truncate(
+                "Enter 切换 · y 复制名 · o GitHub 树 · / 搜索喵~",
+                inner.width as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(inner.x, y + 2, inner.width, 1),
         );
     }
@@ -9915,13 +10004,13 @@ fn draw_actions_page(
 
     let mut stats = format!("{total} 条运行");
     if ok > 0 {
-        stats.push_str(&format!("  ·  {}{ok} 成功", icons::CHECK_CIRCLE));
+        stats.push_str(&format!("  ·  {} {ok} 成功", icons::CHECK_CIRCLE));
     }
     if bad > 0 {
-        stats.push_str(&format!("  ·  {}{bad} 失败", icons::X_CIRCLE));
+        stats.push_str(&format!("  ·  {} {bad} 失败", icons::X_CIRCLE));
     }
     if running > 0 {
-        stats.push_str(&format!("  ·  {}{running} 进行中", icons::CLOCK));
+        stats.push_str(&format!("  ·  {} {running} 进行中", icons::CLOCK));
     }
     if cancelled > 0 {
         stats.push_str(&format!("  ·  {cancelled} 取消"));
@@ -27027,4 +27116,5 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
 
