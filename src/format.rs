@@ -78,6 +78,27 @@ pub fn duration_label(start: &str, end: Option<&str>) -> Option<String> {
     Some(short_duration(seconds))
 }
 
+/// 两段时间之间差了几秒，缺一头就算不出来喵~
+pub fn seconds_between(start: Option<&str>, end: Option<&str>) -> Option<i64> {
+    let start = OffsetDateTime::parse(start?.trim(), &Rfc3339).ok()?;
+    let end = match end.map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) => OffsetDateTime::parse(raw, &Rfc3339).ok()?,
+        None => OffsetDateTime::now_utc(),
+    };
+    Some((end - start).whole_seconds().max(0))
+}
+
+/// 日志和步骤里常见的时刻，只取时分秒就够啦喵~
+pub fn clock_label(raw: &str) -> Option<String> {
+    let time = OffsetDateTime::parse(raw.trim(), &Rfc3339).ok()?;
+    Some(format!(
+        "{:02}:{:02}:{:02}",
+        time.hour(),
+        time.minute(),
+        time.second()
+    ))
+}
+
 pub fn short_duration(seconds: i64) -> String {
     let seconds = seconds.max(0);
     if seconds < 60 {

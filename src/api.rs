@@ -4,8 +4,8 @@ use crate::model::{
     Issue, IssueComment, IssueState, IssueTimelineEvent, LanguageStat, Notification, Org, PullFile,
     RateLimit, ReadmeContent, Release, Repo, SearchOutcome, SearchResponse, SearchSort,
     StarredRepo, Tag, TreeEntry, TreeResponse, TrendingPeriod, User, UserSearchOutcome,
-    UserSearchResponse, UserSort, Workflow, WorkflowJob, WorkflowJobsResponse,
-    WorkflowListResponse, WorkflowRun, WorkflowRunsResponse,
+    UserSearchResponse, UserSort, Workflow, WorkflowArtifact, WorkflowArtifactsResponse, WorkflowJob,
+    WorkflowJobsResponse, WorkflowListResponse, WorkflowRun, WorkflowRunsResponse,
 };
 use serde::de::DeserializeOwned;
 use std::fs;
@@ -373,6 +373,29 @@ impl ApiClient {
             self.get_public_with_fallback(&url)?
         };
         Ok(response.jobs)
+    }
+
+    /// 一次运行留下的构建产物喵~过期了就拿不到了~
+    pub fn action_artifacts(
+        &self,
+        full_name: &str,
+        run_id: u64,
+        private: bool,
+    ) -> Result<Vec<WorkflowArtifact>, String> {
+        let url = format!("{API}/repos/{full_name}/actions/runs/{run_id}/artifacts?per_page=50");
+        let response: WorkflowArtifactsResponse = if private {
+            self.get_json(&url, true)?
+        } else {
+            self.get_public_with_fallback(&url)?
+        };
+        Ok(response.artifacts)
+    }
+
+    /// 任务日志：GitHub 会先给一个 302，跟着跳到签名地址把纯文本拿回来喵~
+    pub fn action_job_logs(&self, full_name: &str, job_id: u64, private: bool) -> Result<String, String> {
+        let url = format!("{API}/repos/{full_name}/actions/jobs/{job_id}/logs");
+        let authenticated = private || self.token.is_some();
+        self.fetch_text_accept(&url, authenticated, "application/vnd.github+json")
     }
 
     pub fn workflows(&self, full_name: &str, private: bool) -> Result<Vec<Workflow>, String> {

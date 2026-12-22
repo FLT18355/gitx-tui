@@ -42,6 +42,8 @@ pub enum Page {
     Actions,
     /// 工作流运行详情：整屏看任务和步骤喵~
     ActionRunDetail,
+    /// 任务日志：整屏读一次任务的全部输出喵~
+    ActionJobLog,
     Issues,
     Commits,
     /// 提交详情：整屏看说明和改动文件，不再是浮窗喵~
@@ -82,6 +84,7 @@ impl Page {
             | Self::Profile
             | Self::Actions
             | Self::ActionRunDetail
+            | Self::ActionJobLog
             | Self::Issues
             | Self::Commits
             | Self::CommitDetail
@@ -132,6 +135,7 @@ impl Page {
             Self::Profile => "用户主页喵~",
             Self::Actions => "工作流喵~",
             Self::ActionRunDetail => "运行详情喵~",
+            Self::ActionJobLog => "任务日志喵~",
             Self::Issues => "议题喵~",
             Self::Commits => "提交喵~",
             Self::CommitDetail => "提交详情喵~",
@@ -158,6 +162,7 @@ impl Page {
             Self::Repo
                 | Self::Actions
                 | Self::ActionRunDetail
+                | Self::ActionJobLog
                 | Self::Issues
                 | Self::Commits
                 | Self::CommitDetail
@@ -332,6 +337,32 @@ pub enum RepoPane {
     Tree,
     Releases,
     Readme,
+}
+
+/// 运行详情里焦在哪块面板：左边挑任务，右边看步骤、翻产物喵~
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionDetailFocus {
+    Jobs,
+    Steps,
+    Artifacts,
+}
+
+impl ActionDetailFocus {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Jobs => Self::Steps,
+            Self::Steps => Self::Artifacts,
+            Self::Artifacts => Self::Jobs,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Jobs => "任务",
+            Self::Steps => "步骤",
+            Self::Artifacts => "产物",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,6 +746,10 @@ pub enum Action {
     OpenCommits,
     SelectActionRun(usize),
     SelectActionJob(usize),
+    SelectActionArtifact(usize),
+    OpenActionJobLog,
+    DownloadActionArtifact,
+    FocusActionLogSearch,
     OpenCacheManager,
     ClearCacheGroup(usize),
     SelectCacheRow(usize),
@@ -1570,6 +1605,15 @@ enum Msg {
         run_id: u64,
         result: Result<Vec<crate::model::WorkflowJob>, String>,
     },
+    ActionArtifacts {
+        name: String,
+        run_id: u64,
+        result: Result<Vec<crate::model::WorkflowArtifact>, String>,
+    },
+    ActionJobLog {
+        job_id: u64,
+        result: Result<String, String>,
+    },
     Workflows {
         name: String,
         result: Result<Vec<Workflow>, String>,
@@ -1771,6 +1815,25 @@ pub struct App {
     pub action_detail_job: usize,
     pub action_detail_scroll: u16,
     pub action_detail_scroll_max: u16,
+    /// 构建产物面板：一次运行的产物包们喵~
+    pub action_artifacts: Vec<crate::model::WorkflowArtifact>,
+    pub action_artifacts_loading: Option<u64>,
+    pub action_artifacts_for: Option<u64>,
+    pub action_artifacts_fetched_at: Option<i64>,
+    pub action_artifact_selected: usize,
+    pub action_detail_focus: ActionDetailFocus,
+    /// 任务日志页：正文、搜索和滚动都在这里喵~
+    pub action_log_job: Option<crate::model::WorkflowJob>,
+    pub action_log_text: String,
+    pub action_log_loading: Option<u64>,
+    pub action_log_error: Option<String>,
+    pub action_log_scroll: u16,
+    pub action_log_scroll_max: u16,
+    pub action_log_scroll_x: u16,
+    pub action_log_search: TextInput,
+    pub action_log_search_focus: bool,
+    pub action_log_matches: Vec<u16>,
+    pub action_log_match_index: usize,
     pub action_workflows: Vec<Workflow>,
     pub action_workflows_loading: bool,
     pub action_workflows_fetched_at: Option<i64>,
@@ -2212,6 +2275,23 @@ impl App {
             action_detail_job: 0,
             action_detail_scroll: 0,
             action_detail_scroll_max: 0,
+            action_artifacts: Vec::new(),
+            action_artifacts_loading: None,
+            action_artifacts_for: None,
+            action_artifacts_fetched_at: None,
+            action_artifact_selected: 0,
+            action_detail_focus: ActionDetailFocus::Jobs,
+            action_log_job: None,
+            action_log_text: String::new(),
+            action_log_loading: None,
+            action_log_error: None,
+            action_log_scroll: 0,
+            action_log_scroll_max: 0,
+            action_log_scroll_x: 0,
+            action_log_search: TextInput::new(""),
+            action_log_search_focus: false,
+            action_log_matches: Vec::new(),
+            action_log_match_index: 0,
             action_workflows: Vec::new(),
             action_workflows_loading: false,
             action_workflows_fetched_at: None,
@@ -3709,6 +3789,74 @@ impl App {
                     }
                 }
             }
+            Msg::ActionArtifacts {
+                name,
+                run_id,
+                result,
+            } => {
+                if self.action_artifacts_loading == Some(run_id) {
+                    self.action_artifacts_loading = None;
+                }
+                if self.action_repo.as_deref() != Some(name.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(artifacts) => {
+                        let _ = self
+                            .cache
+                            .save(&action_artifacts_cache_key(run_id), &artifacts);
+                        let current = self
+                            .action_run_detail
+                            .as_ref()
+                            .map(|run| run.id)
+                            .or_else(|| self.selected_action_run().map(|run| run.id));
+                        if current == Some(run_id) {
+                            self.action_artifacts = artifacts;
+                            self.action_artifacts_for = Some(run_id);
+                            self.action_artifacts_fetched_at = Some(now_epoch());
+                            self.action_artifact_selected = 0;
+                        }
+                        self.refresh_cache_stats();
+                    }
+                    Err(error) => {
+                        if matches!(self.page, Page::Actions | Page::ActionRunDetail) {
+                            self.set_status(StatusKind::Error, &error);
+                        }
+                    }
+                }
+            }
+            Msg::ActionJobLog { job_id, result } => {
+                if self.action_log_loading == Some(job_id) {
+                    self.action_log_loading = None;
+                }
+                if self.action_log_job.as_ref().map(|job| job.id) != Some(job_id) {
+                    return;
+                }
+                match result {
+                    Ok(text) => {
+                        self.action_log_text = text;
+                        self.action_log_error = None;
+                        self.action_log_scroll = 0;
+                        self.action_log_scroll_x = 0;
+                        self.recompute_action_log_matches();
+                        self.set_status(
+                            StatusKind::Ok,
+                            &format!(
+                                "任务日志读好啦，一共 {} 行喵~ j/k 慢慢翻~",
+                                self.action_log_line_count()
+                            ),
+                        );
+                    }
+                    Err(error) => {
+                        self.action_log_text.clear();
+                        self.action_log_error = Some(error.clone());
+                        self.action_log_matches.clear();
+                        if self.page == Page::ActionJobLog {
+                            self.set_status(StatusKind::Error, &error);
+                        }
+                    }
+                }
+            }
             Msg::Workflows { name, result } => {
                 self.action_workflows_loading = false;
                 if self.action_repo.as_deref() != Some(name.as_str()) {
@@ -4994,7 +5142,7 @@ impl App {
             Page::Repo | Page::ReleaseDetail | Page::Tags => {
                 self.page_repo.clone().or_else(|| self.detail.clone())
             }
-            Page::Actions | Page::ActionRunDetail => self
+            Page::Actions | Page::ActionRunDetail | Page::ActionJobLog => self
                 .action_repo
                 .as_deref()
                 .and_then(|name| self.repo_by_name(name))
@@ -5181,8 +5329,12 @@ impl App {
         self.action_detail_job = 0;
         self.action_detail_scroll = 0;
         self.action_detail_scroll_max = 0;
+        self.action_detail_focus = ActionDetailFocus::Jobs;
+        self.action_artifacts_for = None;
+        self.action_artifacts_fetched_at = None;
         self.page = Page::ActionRunDetail;
         self.schedule_action_jobs(false);
+        self.schedule_action_artifacts(false);
         self.set_status(StatusKind::Info, "人家把运行详情摊开啦喵~");
     }
 
@@ -5192,7 +5344,21 @@ impl App {
         if let Some(run_id) = self.action_run_detail.as_ref().map(|run| run.id) {
             self.action_jobs_fetched_at = None;
             self.fetch_action_jobs(run_id);
+            self.action_artifacts_fetched_at = None;
+            self.fetch_action_artifacts(run_id);
         }
+    }
+
+    /// 运行详情里 Tab 换焦点：任务 → 步骤 → 产物 → 任务喵~
+    fn cycle_action_detail_focus(&mut self) {
+        self.action_detail_focus = self.action_detail_focus.next();
+        self.set_status(
+            StatusKind::Info,
+            &format!(
+                "焦点跑到「{}」上啦喵~ j/k 挑，Enter 看日志/下载~",
+                self.action_detail_focus.label()
+            ),
+        );
     }
 
     fn sync_action_selection_to_detail(&mut self) {
@@ -5231,6 +5397,15 @@ impl App {
     }
 
     fn open_action_detail_job(&mut self) {
+        // Enter 直接进应用内的日志页喵~想开网页按 O 啦~
+        let Some(job) = self.action_jobs.get(self.action_detail_job).cloned() else {
+            self.set_status(StatusKind::Info, "先挑一个任务嘛喵~");
+            return;
+        };
+        self.open_action_job_log(job);
+    }
+
+    fn open_action_detail_job_page(&mut self) {
         let url = self
             .action_jobs
             .get(self.action_detail_job)
@@ -5239,6 +5414,243 @@ impl App {
         if !url.is_empty() {
             self.open_url(&url);
         }
+    }
+
+    /// 把任务日志摊成整屏页面喵~
+    pub fn open_action_job_log(&mut self, job: crate::model::WorkflowJob) {
+        self.action_log_job = Some(job.clone());
+        self.action_log_text.clear();
+        self.action_log_error = None;
+        self.action_log_scroll = 0;
+        self.action_log_scroll_max = 0;
+        self.action_log_scroll_x = 0;
+        self.action_log_search = TextInput::new("");
+        self.action_log_search_focus = false;
+        self.action_log_matches.clear();
+        self.action_log_match_index = 0;
+        self.page = Page::ActionJobLog;
+        self.set_status(
+            StatusKind::Info,
+            &format!(
+                "人家去取「{}」的日志啦喵~日志大了要等一小会儿哦~",
+                format::clean_text(&job.name)
+            ),
+        );
+        self.fetch_action_job_log(false);
+    }
+
+    fn fetch_action_job_log(&mut self, force: bool) {
+        let Some(job) = self.action_log_job.clone() else {
+            return;
+        };
+        if !force && !self.action_log_text.is_empty() {
+            return;
+        }
+        if self.action_log_loading == Some(job.id) {
+            return;
+        }
+        let Some(name) = self.action_repo.clone() else {
+            return;
+        };
+        let private = self
+            .repo_by_name(&name)
+            .map(|repo| repo.private)
+            .unwrap_or(false);
+        self.action_log_loading = Some(job.id);
+        self.action_log_error = None;
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        std::thread::spawn(move || {
+            let result = client.action_job_logs(&name, job.id, private);
+            let _ = tx.send(Msg::ActionJobLog {
+                job_id: job.id,
+                result,
+            });
+        });
+    }
+
+    pub fn refresh_action_job_log(&mut self) {
+        self.action_log_text.clear();
+        self.fetch_action_job_log(true);
+    }
+
+    pub fn action_log_line_count(&self) -> usize {
+        self.action_log_text.lines().count()
+    }
+
+    pub fn scroll_action_log(&mut self, delta: i32) {
+        let max = self.action_log_scroll_max as i32;
+        self.action_log_scroll = (self.action_log_scroll as i32 + delta).clamp(0, max) as u16;
+    }
+
+    pub fn scroll_action_log_x(&mut self, delta: i32) {
+        self.action_log_scroll_x =
+            (self.action_log_scroll_x as i32 + delta).max(0) as u16;
+    }
+
+    pub fn focus_action_log_search(&mut self) {
+        self.action_log_search_focus = true;
+    }
+
+    /// 日志搜索：只记匹配到哪几行，跳转和跳动都由行号来喵~
+    pub fn recompute_action_log_matches(&mut self) {
+        let query = self.action_log_search.value.trim().to_lowercase();
+        self.action_log_matches.clear();
+        self.action_log_match_index = 0;
+        if query.is_empty() {
+            return;
+        }
+        for (index, line) in self.action_log_text.lines().enumerate() {
+            if line.to_lowercase().contains(&query) {
+                self.action_log_matches.push(index as u16);
+            }
+        }
+    }
+
+    pub fn move_action_log_match(&mut self, delta: i32) {
+        if self.action_log_matches.is_empty() {
+            return;
+        }
+        let len = self.action_log_matches.len() as i32;
+        let next = (self.action_log_match_index as i32 + delta).rem_euclid(len);
+        self.action_log_match_index = next as usize;
+        self.scroll_to_action_log_match();
+    }
+
+    fn scroll_to_action_log_match(&mut self) {
+        let Some(line) = self.action_log_matches.get(self.action_log_match_index) else {
+            return;
+        };
+        let line = *line as i32;
+        let view = 8;
+        if line < self.action_log_scroll as i32 {
+            self.action_log_scroll = line.max(0) as u16;
+        } else if line > self.action_log_scroll as i32 + view {
+            self.action_log_scroll = (line - view / 2).max(0) as u16;
+        }
+    }
+
+    fn select_action_artifact(&mut self, index: usize) {
+        let last = self.action_artifacts.len().saturating_sub(1);
+        let next = index.min(last);
+        if self.action_artifacts.is_empty() {
+            self.action_artifact_selected = 0;
+        } else if next != self.action_artifact_selected {
+            self.action_artifact_selected = next;
+        }
+    }
+
+    fn move_action_artifact_selection(&mut self, delta: i32) {
+        if self.action_artifacts.is_empty() {
+            return;
+        }
+        let last = self.action_artifacts.len() as i32 - 1;
+        self.action_artifact_selected =
+            (self.action_artifact_selected as i32 + delta).clamp(0, last) as usize;
+    }
+
+    fn selected_action_artifact(&self) -> Option<crate::model::WorkflowArtifact> {
+        self.action_artifacts
+            .get(self.action_artifact_selected)
+            .cloned()
+    }
+
+    /// 产物包里装的就是一次运行的成果喵~下载前先确认没过期~
+    fn download_selected_action_artifact(&mut self) {
+        let Some(artifact) = self.selected_action_artifact() else {
+            self.set_status(StatusKind::Info, "这次运行没有产物喵~");
+            return;
+        };
+        if artifact.expired {
+            self.set_status(
+                StatusKind::Info,
+                "这个产物已经过期啦，GitHub 不让人家下载了喵~",
+            );
+            return;
+        }
+        if artifact.archive_download_url.trim().is_empty() {
+            self.set_status(StatusKind::Info, "这个产物没有下载链接喵~");
+            return;
+        }
+        let Some(name) = self.action_repo.clone() else {
+            return;
+        };
+        let filename = artifact.file_name();
+        self.start_download(
+            artifact.name.clone(),
+            artifact.archive_download_url.clone(),
+            self.client.token_present(),
+            Some(artifact.size_in_bytes),
+            filename,
+            name,
+        );
+    }
+
+    pub fn open_action_log_page(&mut self) {
+        let Some(job) = self.action_log_job.clone() else {
+            return;
+        };
+        if !job.html_url.is_empty() {
+            self.open_url(&job.html_url);
+        }
+    }
+
+    fn schedule_action_artifacts(&mut self, force: bool) {
+        let Some(run_id) = self
+            .action_run_detail
+            .as_ref()
+            .map(|run| run.id)
+            .or_else(|| self.selected_action_run().map(|run| run.id))
+        else {
+            self.action_artifacts.clear();
+            self.action_artifacts_for = None;
+            self.action_artifacts_fetched_at = None;
+            return;
+        };
+        if self.action_artifacts_for != Some(run_id) {
+            self.action_artifacts.clear();
+            self.action_artifacts_for = Some(run_id);
+            self.action_artifacts_fetched_at = None;
+            self.action_artifact_selected = 0;
+            if let Some(cached) = self
+                .cache
+                .load::<Vec<crate::model::WorkflowArtifact>>(&action_artifacts_cache_key(run_id))
+            {
+                self.action_artifacts = cached.data;
+                self.action_artifacts_fetched_at = Some(cached.fetched_at);
+            }
+        }
+        let fresh = self
+            .action_artifacts_fetched_at
+            .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
+            .unwrap_or(false);
+        if force || !fresh {
+            self.fetch_action_artifacts(run_id);
+        }
+    }
+
+    fn fetch_action_artifacts(&mut self, run_id: u64) {
+        let Some(name) = self.action_repo.clone() else {
+            return;
+        };
+        if self.action_artifacts_loading == Some(run_id) {
+            return;
+        }
+        let private = self
+            .repo_by_name(&name)
+            .map(|repo| repo.private)
+            .unwrap_or(false);
+        self.action_artifacts_loading = Some(run_id);
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        std::thread::spawn(move || {
+            let result = client.action_artifacts(&name, run_id, private);
+            let _ = tx.send(Msg::ActionArtifacts {
+                name,
+                run_id,
+                result,
+            });
+        });
     }
 
     pub fn open_action_run(&mut self, index: Option<usize>) {
@@ -7300,6 +7712,12 @@ impl App {
         }
         if self.page == Page::ActionRunDetail && self.action_jobs_loading.is_some() {
             return Some("人家正在翻任务和步骤喵~...");
+        }
+        if self.page == Page::ActionRunDetail && self.action_artifacts_loading.is_some() {
+            return Some("人家正在点构建产物喵~...");
+        }
+        if self.page == Page::ActionJobLog && self.action_log_loading.is_some() {
+            return Some("人家正在把任务日志抱回来喵~...");
         }
         if self.workflow_running {
             return Some("人家正在把工作流交给 GitHub 喵~...");
@@ -9527,6 +9945,7 @@ impl App {
                 self.schedule_action_jobs(true);
             }
             Page::ActionRunDetail => self.refresh_action_run_detail(),
+            Page::ActionJobLog => self.refresh_action_job_log(),
             Page::Issues => self.fetch_issues(true),
             Page::Commits => {
                 self.refresh_commits();
@@ -10295,10 +10714,16 @@ impl App {
 
     pub fn go_back(&mut self) {
         self.release_asset_filter_focus = false;
+        if self.page == Page::ActionJobLog {
+            self.action_log_search_focus = false;
+            self.page = Page::ActionRunDetail;
+            return;
+        }
         if self.page == Page::ActionRunDetail {
             self.action_run_detail = None;
             self.page = Page::Actions;
             self.schedule_action_jobs(false);
+            self.schedule_action_artifacts(false);
             return;
         }
         if self.page == Page::Profile {
@@ -12173,6 +12598,12 @@ impl App {
         if self.page == Page::ActionRunDetail {
             if delta != 0 {
                 self.scroll_action_detail(2 * delta);
+            }
+            return;
+        }
+        if self.page == Page::ActionJobLog {
+            if delta != 0 {
+                self.scroll_action_log(3 * delta);
             }
             return;
         }
@@ -15031,17 +15462,41 @@ impl App {
             return;
         }
         if self.page == Page::ActionRunDetail {
+            // Tab 换焦点：任务 / 步骤 / 产物喵~
+            let focus = self.action_detail_focus;
             match key.code {
                 KeyCode::Esc => self.go_back(),
-                KeyCode::Up | KeyCode::Char('k') => self.move_action_detail_job(-1),
-                KeyCode::Down | KeyCode::Char('j') => self.move_action_detail_job(1),
+                KeyCode::Tab => self.cycle_action_detail_focus(),
+                KeyCode::Up | KeyCode::Char('k') => match focus {
+                    ActionDetailFocus::Jobs => self.move_action_detail_job(-1),
+                    ActionDetailFocus::Artifacts => self.move_action_artifact_selection(-1),
+                    ActionDetailFocus::Steps => self.scroll_action_detail(-1),
+                },
+                KeyCode::Down | KeyCode::Char('j') => match focus {
+                    ActionDetailFocus::Jobs => self.move_action_detail_job(1),
+                    ActionDetailFocus::Artifacts => self.move_action_artifact_selection(1),
+                    ActionDetailFocus::Steps => self.scroll_action_detail(1),
+                },
                 KeyCode::PageUp => self.scroll_action_detail(-10),
                 KeyCode::PageDown => self.scroll_action_detail(10),
-                KeyCode::Home | KeyCode::Char('g') => self.select_action_detail_job(0),
-                KeyCode::End | KeyCode::Char('G') => {
-                    self.select_action_detail_job(usize::MAX)
+                KeyCode::Home | KeyCode::Char('g') => match focus {
+                    ActionDetailFocus::Jobs => self.select_action_detail_job(0),
+                    ActionDetailFocus::Artifacts => self.select_action_artifact(0),
+                    ActionDetailFocus::Steps => self.scroll_action_detail(-1_000_000),
+                },
+                KeyCode::End | KeyCode::Char('G') => match focus {
+                    ActionDetailFocus::Jobs => self.select_action_detail_job(usize::MAX),
+                    ActionDetailFocus::Artifacts => {
+                        self.select_action_artifact(usize::MAX)
+                    }
+                    ActionDetailFocus::Steps => self.scroll_action_detail(1_000_000),
+                },
+                KeyCode::Enter if focus == ActionDetailFocus::Artifacts => {
+                    self.download_selected_action_artifact()
                 }
                 KeyCode::Enter => self.open_action_detail_job(),
+                KeyCode::Char('d') => self.download_selected_action_artifact(),
+                KeyCode::Char('O') => self.open_action_detail_job_page(),
                 KeyCode::Char('r') => self.refresh_action_run_detail(),
                 KeyCode::Char('o') => {
                     if let Some(run) = self.action_run_detail.clone() {
@@ -15056,6 +15511,57 @@ impl App {
                     self.sync_action_selection_to_detail();
                     self.open_cancel_action_run();
                 }
+                _ => {}
+            }
+            return;
+        }
+        if self.page == Page::ActionJobLog {
+            if self.action_log_search_focus {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Enter => {
+                        self.action_log_search_focus = false;
+                        self.recompute_action_log_matches();
+                        self.scroll_to_action_log_match();
+                    }
+                    KeyCode::Tab => {
+                        self.action_log_search_focus = false;
+                        self.navigate_next_page();
+                    }
+                    KeyCode::Backspace => {
+                        self.action_log_search.backspace();
+                        self.recompute_action_log_matches();
+                    }
+                    KeyCode::Delete => {
+                        self.action_log_search.delete();
+                        self.recompute_action_log_matches();
+                    }
+                    KeyCode::Left => self.action_log_search.left(),
+                    KeyCode::Right => self.action_log_search.right(),
+                    KeyCode::Home => self.action_log_search.home(),
+                    KeyCode::End => self.action_log_search.end(),
+                    KeyCode::Char(ch) => {
+                        self.action_log_search.insert(ch);
+                        self.recompute_action_log_matches();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            match key.code {
+                KeyCode::Esc => self.go_back(),
+                KeyCode::Up | KeyCode::Char('k') => self.scroll_action_log(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.scroll_action_log(1),
+                KeyCode::PageUp => self.scroll_action_log(-12),
+                KeyCode::PageDown => self.scroll_action_log(12),
+                KeyCode::Home | KeyCode::Char('g') => self.scroll_action_log(-1_000_000),
+                KeyCode::End | KeyCode::Char('G') => self.scroll_action_log(1_000_000),
+                KeyCode::Left | KeyCode::Char('h') => self.scroll_action_log_x(-4),
+                KeyCode::Right | KeyCode::Char('l') => self.scroll_action_log_x(4),
+                KeyCode::Char('/') => self.focus_action_log_search(),
+                KeyCode::Char('n') => self.move_action_log_match(1),
+                KeyCode::Char('N') => self.move_action_log_match(-1),
+                KeyCode::Char('r') => self.refresh_action_job_log(),
+                KeyCode::Char('o') => self.open_action_log_page(),
                 _ => {}
             }
             return;
@@ -16567,6 +17073,24 @@ impl App {
                     self.select_action_detail_job(index);
                 }
             }
+            Action::SelectActionArtifact(index) => {
+                if self.page == Page::ActionRunDetail {
+                    self.select_action_artifact(index);
+                }
+            }
+            Action::OpenActionJobLog => {
+                if self.page == Page::ActionRunDetail {
+                    self.open_action_detail_job();
+                } else if self.page == Page::ActionJobLog {
+                    self.refresh_action_job_log();
+                }
+            }
+            Action::DownloadActionArtifact => self.download_selected_action_artifact(),
+            Action::FocusActionLogSearch => {
+                if self.page == Page::ActionJobLog {
+                    self.focus_action_log_search();
+                }
+            }
             Action::OpenIssues => self.open_issues(IssueKind::Issues),
             Action::OpenPullRequests => self.open_issues(IssueKind::PullRequests),
             Action::SelectIssue(index) => {
@@ -16832,6 +17356,10 @@ fn actions_cache_key(name: &str) -> String {
 
 fn action_jobs_cache_key(run_id: u64) -> String {
     format!("actions_jobs_{run_id}")
+}
+
+fn action_artifacts_cache_key(run_id: u64) -> String {
+    format!("actions_artifacts_{run_id}")
 }
 
 fn workflows_cache_key(name: &str) -> String {
@@ -17916,5 +18444,39 @@ mod tests {
         assert_eq!(app.page, Page::Insights);
         assert_eq!(app.overlay, None);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn action_log_search_collects_matching_lines() {
+        let dir = std::env::temp_dir().join(format!("gitx-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.action_log_text = "编译开始\nwarning: unused\n编译结束\nwarning: dead code"
+            .to_string();
+        // 空关键词不该留下任何匹配喵~
+        app.recompute_action_log_matches();
+        assert!(app.action_log_matches.is_empty());
+        app.action_log_search = TextInput::new("WARNING");
+        app.recompute_action_log_matches();
+        assert_eq!(app.action_log_matches, vec![1, 3]);
+        // n / N 要在匹配之间绕圈圈喵~
+        app.action_log_match_index = 0;
+        app.move_action_log_match(1);
+        assert_eq!(app.action_log_match_index, 1);
+        app.move_action_log_match(1);
+        assert_eq!(app.action_log_match_index, 0);
+        app.move_action_log_match(-1);
+        assert_eq!(app.action_log_match_index, 1);
+        assert_eq!(app.action_log_line_count(), 4);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn action_detail_focus_cycles_jobs_steps_artifacts() {
+        assert_eq!(ActionDetailFocus::Jobs.next(), ActionDetailFocus::Steps);
+        assert_eq!(ActionDetailFocus::Steps.next(), ActionDetailFocus::Artifacts);
+        assert_eq!(ActionDetailFocus::Artifacts.next(), ActionDetailFocus::Jobs);
     }
 }

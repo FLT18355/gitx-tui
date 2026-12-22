@@ -785,9 +785,19 @@ pub struct WorkflowStep {
     pub conclusion: Option<String>,
     #[serde(default)]
     pub number: u64,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 impl WorkflowStep {
+    /// 这一步花了多久喵~还在跑的就按现在算~
+    pub fn duration_label(&self) -> Option<String> {
+        let started = self.started_at.as_deref()?;
+        crate::format::duration_label(started, self.completed_at.as_deref())
+    }
+
     pub fn status_label(&self) -> &str {
         match self.status.as_str() {
             "completed" => self
@@ -803,6 +813,11 @@ impl WorkflowStep {
             _ => &self.status,
         }
     }
+
+    /// 走完这几步没呀喵~空的时间就当还没开始~
+    pub fn finished(&self) -> bool {
+        self.status == "completed" || self.conclusion.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -816,16 +831,78 @@ pub struct WorkflowJob {
     #[serde(default)]
     pub conclusion: Option<String>,
     #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
     pub started_at: Option<String>,
     #[serde(default)]
     pub completed_at: Option<String>,
     #[serde(default)]
     pub html_url: String,
+    /// 跑在哪个 runner 上呀，私有 runner 一般只有名字喵~
+    #[serde(default)]
+    pub runner_name: Option<String>,
+    #[serde(default)]
+    pub runner_group_name: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
     #[serde(default)]
     pub steps: Vec<WorkflowStep>,
 }
 
 impl WorkflowJob {
+    /// 排队时长：创建到真正跑起来的这段时间喵~
+    pub fn queue_label(&self) -> Option<String> {
+        let created = self.created_at.as_deref()?;
+        let started = self.started_at.as_deref()?;
+        crate::format::duration_label(created, Some(started))
+    }
+
+    /// 真正在 runner 上跑的时长喵~
+    pub fn duration_label(&self) -> Option<String> {
+        let started = self.started_at.as_deref()?;
+        crate::format::duration_label(started, self.completed_at.as_deref())
+    }
+
+    pub fn runner_label(&self) -> String {
+        self.runner_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                self.labels
+                    .iter()
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .find(|label| !label.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "还没分到 runner喵~".to_string())
+    }
+
+    pub fn runner_detail(&self) -> String {
+        let mut parts = vec![self.runner_label()];
+        if let Some(group) = self
+            .runner_group_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|group| !group.is_empty())
+        {
+            parts.push(format!("分组 {group}"));
+        }
+        let extra_labels: Vec<&str> = self
+            .labels
+            .iter()
+            .map(String::as_str)
+            .filter(|label| !label.trim().is_empty())
+            .skip(1)
+            .collect();
+        if !extra_labels.is_empty() {
+            parts.push(extra_labels.join(", "));
+        }
+        parts.join(" · ")
+    }
+
     pub fn status_label(&self) -> &str {
         match self.status.as_str() {
             "completed" => self
@@ -962,6 +1039,64 @@ pub struct WorkflowJobsResponse {
     pub total_count: u64,
     #[serde(default)]
     pub jobs: Vec<WorkflowJob>,
+}
+
+/// 构建产物：一次运行留下的压缩包，过期了就下不了喵~
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkflowArtifact {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size_in_bytes: u64,
+    #[serde(default)]
+    pub expired: bool,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub html_url: String,
+    #[serde(default)]
+    pub archive_download_url: String,
+}
+
+impl WorkflowArtifact {
+    /// 产物包名字长起来很任性，乖乖截一下喵~
+    pub fn file_name(&self) -> String {
+        let name = self.name.trim();
+        let name = if name.is_empty() { "未命名产物" } else { name };
+        let safe: String = name
+            .chars()
+            .map(|ch| match ch {
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                other => other,
+            })
+            .collect();
+        format!("{safe}.zip")
+    }
+
+    /// 只在后端列表里显示的时间，相对时间更好读喵~
+    pub fn expires_label(&self) -> String {
+        if self.expired {
+            return "已过期喵~".to_string();
+        }
+        match self.expires_at.as_deref() {
+            Some(at) if !at.trim().is_empty() => {
+                format!("{} 过期", crate::format::relative_time(at))
+            }
+            _ => "不过期".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkflowArtifactsResponse {
+    #[serde(default)]
+    pub total_count: u64,
+    #[serde(default)]
+    pub artifacts: Vec<WorkflowArtifact>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1560,14 +1695,20 @@ mod tests {
                 "name": "build",
                 "status": "completed",
                 "conclusion": "failure",
+                "created_at": "2026-01-01T00:00:00Z",
                 "started_at": "2026-01-01T00:00:10Z",
                 "completed_at": "2026-01-01T00:01:10Z",
                 "html_url": "https://github.com/me/demo/actions/runs/9001/job/1",
+                "runner_name": "GitHub Actions 7",
+                "runner_group_name": "Default",
+                "labels": ["ubuntu-latest", "x64"],
                 "steps": [{
                     "name": "checkout",
                     "status": "completed",
                     "conclusion": "success",
-                    "number": 1
+                    "number": 1,
+                    "started_at": "2026-01-01T00:00:10Z",
+                    "completed_at": "2026-01-01T00:00:20Z"
                 }]
             }]
         }"#;
@@ -1575,6 +1716,38 @@ mod tests {
         let job = &response.jobs[0];
         assert_eq!(job.status_label(), "失败");
         assert_eq!(job.steps[0].status_label(), "成功");
+        assert_eq!(job.runner_label(), "GitHub Actions 7");
+        assert!(job.runner_detail().contains("分组 Default"));
+        assert_eq!(
+            job.steps[0].started_at.as_deref(),
+            Some("2026-01-01T00:00:10Z")
+        );
+        assert!(job.steps[0].finished());
+        assert_eq!(job.queue_label().as_deref(), Some("10 秒"));
+        assert_eq!(job.duration_label().as_deref(), Some("1 分 0 秒"));
+    }
+
+    #[test]
+    fn parses_workflow_artifacts() {
+        let raw = r#"{
+            "total_count": 1,
+            "artifacts": [{
+                "id": 77,
+                "name": "dist bundle",
+                "size_in_bytes": 2048,
+                "expired": false,
+                "created_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2026-04-01T00:00:00Z",
+                "html_url": "https://github.com/me/demo/actions/runs/9001/artifacts/77",
+                "archive_download_url": "https://api.github.com/repos/me/demo/actions/artifacts/77/zip"
+            }]
+        }"#;
+        let response: WorkflowArtifactsResponse = serde_json::from_str(raw).unwrap();
+        assert_eq!(response.total_count, 1);
+        let artifact = &response.artifacts[0];
+        assert_eq!(artifact.id, 77);
+        assert_eq!(artifact.file_name(), "dist bundle.zip");
+        assert!(artifact.expires_label().contains("过期"));
     }
 
     #[test]
