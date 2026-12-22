@@ -71,6 +71,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::UserStars => draw_user_stars_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Stargazers => draw_stargazers_page(frame, app, &theme, chunks[1], &mut hits),
         Page::RepoStats => draw_repo_stats_page(frame, app, &theme, chunks[1], &mut hits),
+        Page::Cache => draw_cache_page(frame, app, &theme, chunks[1], &mut hits),
         Page::IssueDetail => draw_issue_thread_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Gists => draw_gists_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Compare => draw_compare_page(frame, app, &theme, chunks[1], &mut hits),
@@ -117,7 +118,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(Overlay::DeleteLocalClone) => {
             draw_delete_local_clone_overlay(frame, app, &theme, area, &mut hits)
         }
-        Some(Overlay::Cache) => draw_cache_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::RunWorkflow) => draw_workflow_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::ForkRepo) => draw_fork_overlay(frame, app, &theme, area, &mut hits),
         Some(Overlay::DeleteRepo) => draw_delete_overlay(frame, app, &theme, area, &mut hits),
@@ -615,6 +615,9 @@ fn hints_for(app: &App) -> &'static str {
             "j/k 挑星标者  s 筛选  Enter 看主页  o 浏览器  r 刷新  Esc 回仓库喵~"
         }
         Page::RepoStats => "j/k 滚语言列表  r 刷新  o 主页  Esc 回仓库喵~",
+        Page::Cache => {
+            "j/k 挑分组  PgUp/PgDn 翻文件  Enter 清空本组  p 清旧缓存  P 清全部旧  y 复制路径  o 目录  r 刷新  Esc 返回喵~"
+        }
         Page::IssueDetail => "j/k 滚正文  c 评论  x 开关  M 合并  o 浏览器  r 刷新  Esc 返回喵~",
         Page::Gists => "j/k 挑 Gist  Tab 换文件  n 新建  D 删除  y 复制  o 浏览器  r 刷新喵~",
         Page::Compare => "j/k 挑  Tab 换 base/head  b 选分支  v 提交/文件  n 建 PR  r 对比喵~",
@@ -11888,151 +11891,586 @@ fn draw_action_job_log_page(
     );
 }
 
-fn draw_cache_overlay(
+fn draw_cache_page(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    let groups = cache_groups();
-    let width = area.width.saturating_sub(12).min(72);
-    let height = (groups.len() as u16 + 7).min(area.height.saturating_sub(4));
-    if width < 30 || height < 6 {
+    fill(frame, area, theme.color("base"));
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.height < 12 || inner.width < 40 {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "这里有点挤喵~",
+            "把终端拉大一点，人家才摆得下缓存管理喵~",
+        );
         return;
     }
-    let rect = Rect::new(
-        area.x + (area.width.saturating_sub(width)) / 2,
-        area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    );
-    frame.render_widget(Clear, rect);
-    fill(frame, rect, theme.color("mantle"));
+
+    // 顶栏：返回、标题、刷新喵~
+    let back_label = icons::label(icons::BACK, "返回喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
+    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::Back);
     frame.render_widget(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.color("blue"))),
-        rect,
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        }),
+        back_rect,
     );
-    let inner = Rect::new(
-        rect.x + 2,
-        rect.y + 1,
-        rect.width.saturating_sub(4),
-        rect.height.saturating_sub(2),
+    register(hits, back_rect, Action::Back);
+
+    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(refresh_x, inner.y, refresh_width, 1),
+        &refresh_label,
+        Action::Refresh,
+        false,
     );
+    let title = format!("{} 缓存管理喵~", icons::DATABASE);
+    let title_width = refresh_x.saturating_sub(inner.x + back_width + 2);
     frame.render_widget(
-        Paragraph::new(icons::label(icons::DATABASE, "缓存管理喵~")).style(
+        Paragraph::new(format::truncate(&title, title_width as usize)).style(
             Style::default()
                 .fg(theme.color("text"))
                 .add_modifier(Modifier::BOLD),
         ),
-        Rect::new(inner.x, inner.y, inner.width, 1),
+        Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
+    );
+
+    // ── Hero 圆角卡片：总览、缓存目录和小抄喵~ ─────────────
+    let now = crate::cache::now_epoch();
+    let total = app.cache_stats;
+    let stale_files = app
+        .cache_entries
+        .iter()
+        .filter(|entry| entry.is_stale(now, crate::cache::STALE_CACHE_SECS))
+        .count();
+    let stale_bytes: u64 = app
+        .cache_entries
+        .iter()
+        .filter(|entry| entry.is_stale(now, crate::cache::STALE_CACHE_SECS))
+        .map(|entry| entry.bytes)
+        .sum();
+    let accent = theme.color("blue");
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 6);
+    fill(frame, hero, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
+    );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+    let pill_text = format!("{} {} 个文件", icons::DATABASE, total.files);
+    let size_text = format!("{} 占用", format::format_size(total.bytes));
+    let mut heading = vec![
+        Span::styled(
+            format!(" {pill_text} "),
+            Style::default()
+                .bg(accent)
+                .fg(theme.on_accent())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        release_badge(icons::DATABASE, &size_text, theme.color("green")),
+    ];
+    if stale_files > 0 {
+        heading.push(Span::raw("  "));
+        heading.push(release_badge(
+            icons::WARNING,
+            &format!(
+                "{stale_files} 个超过 7 天（{}）",
+                format::format_size(stale_bytes)
+            ),
+            theme.color("peach"),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+    let stats = format!(
+        "共 {} 个文件  ·  占用 {}  ·  7 天以上旧缓存 {} 个{}",
+        total.files,
+        format::format_size(total.bytes),
+        stale_files,
+        if stale_files > 0 {
+            format!("（{}）", format::format_size(stale_bytes))
+        } else {
+            String::new()
+        }
     );
     frame.render_widget(
-        Paragraph::new(format!(
-            "共 {} 个文件 · {} · p 清 7 天前旧缓存喵~",
-            app.cache_stats.files,
-            format::format_size(app.cache_stats.bytes)
+        Paragraph::new(format::truncate(&stats, hero_width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
+    );
+    let dir = app.cache.dir().display().to_string();
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!("{} 缓存目录：{dir}", icons::FOLDER_OPEN),
+            hero_width as usize,
         ))
-        .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 3, hero_width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!(
+                "{} j/k 分组  PgUp/PgDn 文件  Enter 清空本组  p 清旧  P 清全部旧  y 路径  o 目录  r 刷新喵~",
+                icons::INFO
+            ),
+            hero_width as usize,
+        ))
+        .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(hero_x, hero.y + 4, hero_width, 1),
     );
 
-    let list_top = inner.y + 3;
-    let bottom = inner.y + inner.height.saturating_sub(1);
-    for (index, group) in groups.iter().enumerate() {
-        let y = list_top + index as u16;
-        if y >= bottom {
-            break;
+    // ── 左右圆角面板：分组列表 + 分组详情喵~ ──────────────
+    let content_top = hero.y + hero.height + 1;
+    let content = Rect::new(
+        inner.x,
+        content_top,
+        inner.width,
+        (inner.y + inner.height).saturating_sub(content_top),
+    );
+    if content.height < 4 {
+        return;
+    }
+    let gap = if content.width >= 90 { 2 } else { 0 };
+    let list_width = if content.width >= 90 {
+        (content.width * 42 / 100).max(38)
+    } else {
+        content.width
+    };
+    let list_rect = Rect::new(content.x, content.y, list_width, content.height);
+    app.layout.list = list_rect;
+    draw_cache_group_list(frame, app, theme, list_rect, hits, now);
+    let detail_width = content.width.saturating_sub(list_width + gap);
+    if detail_width >= 24 {
+        let detail_rect = Rect::new(
+            content.x + list_width + gap,
+            content.y,
+            detail_width,
+            content.height,
+        );
+        app.layout.detail = detail_rect;
+        draw_cache_detail(frame, app, theme, detail_rect, hits, now);
+    }
+}
+
+fn draw_cache_group_list(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+    now: i64,
+) {
+    if area.width < 12 || area.height < 3 {
+        return;
+    }
+    let groups = cache_groups();
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::DATABASE),
+                Style::default().fg(theme.color("blue")),
+            ),
+            Span::styled(
+                "缓存分组喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} 组喵~ ", groups.len()),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let body = Rect::new(
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
+    );
+    if body.width < 10 || body.height == 0 {
+        return;
+    }
+    let selected = app.cache_row.min(groups.len().saturating_sub(1));
+    let rows = body.height as usize;
+    let start = if selected >= rows { selected + 1 - rows } else { 0 };
+    let end = (start + rows).min(groups.len());
+    let hovered = app.hover.clone();
+    for (offset, index) in (start..end).enumerate() {
+        let group = &groups[index];
+        let entries: Vec<_> = app
+            .cache_entries
+            .iter()
+            .filter(|entry| group.prefixes.iter().any(|prefix| entry.key.starts_with(prefix)))
+            .collect();
+        let files = entries.len();
+        let bytes: u64 = entries.iter().map(|entry| entry.bytes).sum();
+        let stale = entries
+            .iter()
+            .filter(|entry| entry.is_stale(now, crate::cache::STALE_CACHE_SECS))
+            .count();
+        let item = Rect::new(body.x, body.y + offset as u16, body.width, 1);
+        let is_selected = index == selected;
+        let action = Action::SelectCacheRow(index);
+        let is_hovered = hovered.as_ref() == Some(&action);
+        if is_selected || is_hovered {
+            fill(
+                frame,
+                item,
+                if is_selected {
+                    theme.color("surface1")
+                } else {
+                    theme.color("surface0")
+                },
+            );
+            fill(
+                frame,
+                Rect::new(item.x, item.y, 1, 1),
+                theme.color(if is_selected { "blue" } else { "surface2" }),
+            );
         }
-        let stats = app.cache_group_stats(index);
-        let selected = index == app.cache_row;
-        let row = Rect::new(inner.x, y, inner.width, 1);
-        if selected {
-            fill(frame, row, theme.color("surface0"));
-        }
-        let label = format!(
-            "{} {:<10}  {:>3} 个文件 · {}",
-            icons::DATABASE,
+        let right = if stale > 0 {
+            format!(
+                "{} {files} 个 · {} ",
+                icons::WARNING,
+                format::format_size(bytes)
+            )
+        } else {
+            format!("{files} 个 · {} ", format::format_size(bytes))
+        };
+        let right_style = if stale > 0 {
+            Style::default().fg(theme.color("peach"))
+        } else if files == 0 {
+            Style::default().fg(theme.color("surface2"))
+        } else {
+            Style::default().fg(theme.color("overlay0"))
+        };
+        let right_width = format::text_width(&right) as u16;
+        let label = format::truncate(
             group.label,
-            stats.files,
-            format::format_size(stats.bytes)
+            item.width.saturating_sub(right_width + 5) as usize,
         );
         frame.render_widget(
-            Paragraph::new(format::truncate(&label, inner.width as usize)).style(if selected {
-                Style::default()
-                    .fg(theme.color("blue"))
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.color("subtext0"))
-            }),
-            row,
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{} ", if is_selected { icons::DATABASE } else { icons::FOLDER_OPEN }),
+                    Style::default().fg(if is_selected {
+                        theme.color("blue")
+                    } else {
+                        theme.color("overlay0")
+                    }),
+                ),
+                Span::styled(
+                    label,
+                    if is_selected {
+                        Style::default()
+                            .fg(theme.color("text"))
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(theme.color("subtext1"))
+                    },
+                ),
+            ])),
+            Rect::new(
+                item.x + 2,
+                item.y,
+                item.width.saturating_sub(right_width + 3),
+                1,
+            ),
         );
-        register(hits, row, Action::SelectCacheRow(index));
+        frame.render_widget(
+            Paragraph::new(right)
+                .alignment(Alignment::Right)
+                .style(right_style),
+            Rect::new(item.x, item.y, item.width.saturating_sub(1), 1),
+        );
+        register(hits, item, action);
+    }
+}
+
+fn draw_cache_detail(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+    now: i64,
+) {
+    fill(frame, area, theme.color("mantle"));
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::INFO),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "分组详情喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let inner = Rect::new(
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
+    );
+    if inner.width < 10 || inner.height < 4 {
+        return;
+    }
+    let groups = cache_groups();
+    let index = app.cache_row.min(groups.len().saturating_sub(1));
+    let group = &groups[index];
+    let entries: Vec<_> = app
+        .cache_entries
+        .iter()
+        .filter(|entry| group.prefixes.iter().any(|prefix| entry.key.starts_with(prefix)))
+        .collect();
+    let files = entries.len();
+    let bytes: u64 = entries.iter().map(|entry| entry.bytes).sum();
+    let stale_files = entries
+        .iter()
+        .filter(|entry| entry.is_stale(now, crate::cache::STALE_CACHE_SECS))
+        .count();
+    let stale_bytes: u64 = entries
+        .iter()
+        .filter(|entry| entry.is_stale(now, crate::cache::STALE_CACHE_SECS))
+        .map(|entry| entry.bytes)
+        .sum();
+    let share = if app.cache_stats.bytes > 0 {
+        bytes * 100 / app.cache_stats.bytes
+    } else {
+        0
+    };
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::DATABASE),
+                Style::default().fg(theme.color("blue")),
+            ),
+            Span::styled(
+                format::truncate(group.label, inner.width.saturating_sub(2) as usize),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    let mut meta = format!(
+        "{files} 个文件  ·  {}  ·  占全部 {share}%",
+        format::format_size(bytes)
+    );
+    if stale_files > 0 {
+        meta.push_str(&format!(
+            "  ·  {} 个旧缓存（{}）",
+            stale_files,
+            format::format_size(stale_bytes)
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(format::truncate(&meta, inner.width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    let prefixes = if group.prefixes.contains(&"") {
+        "匹配全部缓存文件喵~".to_string()
+    } else {
+        format!("匹配前缀：{}", group.prefixes.join(", "))
+    };
+    frame.render_widget(
+        Paragraph::new(format::truncate(&prefixes, inner.width as usize))
+            .style(Style::default().fg(theme.color("overlay0"))),
+        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+    );
+
+    // 按钮：清空本组 / 清 7 天前 / 清全部旧 / 清空全部 / 打开目录 / 复制路径喵~
+    let mut button_x = inner.x;
+    let mut y = inner.y + 4;
+    let buttons = [
+        (
+            icons::label(icons::TRASH, "清空本组喵~"),
+            Action::ClearCacheGroup(index),
+            false,
+        ),
+        (
+            icons::label(icons::CLOCK, "清 7 天前喵~"),
+            Action::PruneCacheGroup(index),
+            false,
+        ),
+        (
+            icons::label(icons::CLOCK, "清全部旧喵~"),
+            Action::PruneCacheAll,
+            false,
+        ),
+        (
+            icons::label(icons::FOLDER_OPEN, "打开目录喵~"),
+            Action::OpenCacheDir,
+            true,
+        ),
+        (
+            icons::label(icons::COPY, "复制路径喵~"),
+            Action::CopyCacheDir,
+            false,
+        ),
+        (
+            icons::label(icons::TRASH, "清空全部喵~"),
+            Action::ClearCacheAll,
+            false,
+        ),
+    ];
+    for (label, action, primary) in buttons {
+        let width = format::text_width(&label) as u16 + 4;
+        if button_x + width > inner.x + inner.width {
+            button_x = inner.x;
+            y += 1;
+            if y >= inner.y + inner.height {
+                break;
+            }
+        }
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(button_x, y, width, 1),
+            &label,
+            action,
+            primary,
+        );
+        button_x += width + 1;
     }
 
-    let mut x = inner.x;
-    let clear_label = icons::label(icons::TRASH, "清选中喵~");
-    let clear_width = format::text_width(&clear_label) as u16 + 4;
-    if x + clear_width <= inner.x + inner.width {
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(x, bottom, clear_width, 1),
-            &clear_label,
-            Action::ClearCacheGroup(app.cache_row),
-            false,
-        );
-        x += clear_width + 1;
+    // 文件清单喵~
+    let list_top = y + 2;
+    let bottom = inner.y + inner.height;
+    if list_top + 2 >= bottom {
+        return;
     }
-    let prune_label = icons::label(icons::CLOCK, "清旧缓存喵~");
-    let prune_width = format::text_width(&prune_label) as u16 + 4;
-    if x + prune_width <= inner.x + inner.width {
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(x, bottom, prune_width, 1),
-            &prune_label,
-            Action::PruneCacheGroup(app.cache_row),
-            false,
+    let viewport = (bottom - list_top - 1).max(1) as usize;
+    let max_scroll = files.saturating_sub(viewport);
+    app.cache_file_scroll = app.cache_file_scroll.min(max_scroll);
+    let start = app.cache_file_scroll;
+    let end = (start + viewport).min(files);
+    let header = if files == 0 {
+        format!("{} 文件喵~ 空空如也喵~", icons::CODE)
+    } else {
+        format!(
+            "{} 文件喵~  {}-{} / {} 个  ·  按新旧排喵~",
+            icons::CODE,
+            start + 1,
+            end,
+            files
+        )
+    };
+    frame.render_widget(
+        Paragraph::new(format::truncate(&header, inner.width as usize))
+            .style(Style::default().fg(theme.color("overlay1"))),
+        Rect::new(inner.x, list_top, inner.width, 1),
+    );
+    if files == 0 {
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "这个分组里还没有缓存文件喵~ 去逛逛就会攒起来啦~",
+                inner.width as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(inner.x, list_top + 1, inner.width, 1),
         );
-        x += prune_width + 1;
+        return;
     }
-    let open_label = icons::label(icons::FOLDER_OPEN, "缓存目录喵~");
-    let open_width = format::text_width(&open_label) as u16 + 4;
-    if x + open_width <= inner.x + inner.width {
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(x, bottom, open_width, 1),
-            &open_label,
-            Action::OpenCacheDir,
-            false,
+    for (offset, entry) in entries[start..end].iter().enumerate() {
+        let row_y = list_top + 1 + offset as u16;
+        let stale = entry.is_stale(now, crate::cache::STALE_CACHE_SECS);
+        let age = entry
+            .fetched_at
+            .map(|at| format::relative_epoch(at, now))
+            .unwrap_or_else(|| "读不出来".to_string());
+        let right = format!("{}  {age} ", format::format_size(entry.bytes));
+        let right_width = format::text_width(&right) as u16;
+        let key_style = if stale {
+            Style::default().fg(theme.color("peach"))
+        } else {
+            Style::default().fg(theme.color("subtext1"))
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{} ", if stale { icons::WARNING } else { icons::DATABASE }),
+                    Style::default().fg(if stale {
+                        theme.color("peach")
+                    } else {
+                        theme.color("blue")
+                    }),
+                ),
+                Span::styled(
+                    format::truncate(
+                        &entry.key,
+                        inner.width.saturating_sub(right_width + 4) as usize,
+                    ),
+                    key_style,
+                ),
+            ])),
+            Rect::new(inner.x, row_y, inner.width.saturating_sub(right_width), 1),
         );
-        x += open_width + 1;
-    }
-    let close_label = "关掉喵~";
-    let close_width = format::text_width(close_label) as u16 + 4;
-    if x + close_width <= inner.x + inner.width {
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(x, bottom, close_width, 1),
-            close_label,
-            Action::CloseOverlay,
-            false,
+        frame.render_widget(
+            Paragraph::new(right)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(inner.x, row_y, inner.width, 1),
         );
     }
-    app.layout.overlay = rect;
+    if max_scroll > 0 {
+        let hint = format!(
+            "PgUp/PgDn 翻文件  ·  {}-{} / {}",
+            start + 1,
+            end,
+            files
+        );
+        frame.render_widget(
+            Paragraph::new(format::truncate(&hint, inner.width as usize))
+                .style(Style::default().fg(theme.color("surface2"))),
+            Rect::new(inner.x, bottom - 1, inner.width, 1),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -27623,6 +28061,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
 
 
 

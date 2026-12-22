@@ -41,6 +41,24 @@ pub struct CacheStats {
     pub bytes: u64,
 }
 
+/// 单个缓存文件的小卡片信息，缓存管理页要摆出来喵~
+#[derive(Debug, Clone)]
+pub struct CacheEntry {
+    pub key: String,
+    pub bytes: u64,
+    pub fetched_at: Option<i64>,
+}
+
+impl CacheEntry {
+    /// 超过 max_age_secs 没更新就算旧缓存喵~ 读不出来的坏文件也当作旧缓存~
+    pub fn is_stale(&self, now: i64, max_age_secs: u64) -> bool {
+        match self.fetched_at {
+            Some(at) => now - at > max_age_secs as i64,
+            None => true,
+        }
+    }
+}
+
 impl Cache {
     pub fn new(dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&dir);
@@ -162,6 +180,45 @@ impl Cache {
 
     pub fn stats(&self) -> CacheStats {
         self.stats_prefixes(&[""])
+    }
+
+    /// 把符合前缀的缓存文件都翻出来，按新旧排好，缓存管理页慢慢看喵~
+    pub fn entries_prefixes(&self, prefixes: &[&str]) -> Vec<CacheEntry> {
+        let mut entries = Vec::new();
+        let Ok(read) = fs::read_dir(&self.dir) else {
+            return entries;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let stem = entry.file_name();
+            let stem = stem.to_string_lossy();
+            if !prefixes.iter().any(|prefix| stem.starts_with(prefix)) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let fetched_at = fs::read(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<Cached<serde_json::Value>>(&raw).ok())
+                .map(|cached| cached.fetched_at);
+            entries.push(CacheEntry {
+                key: stem.trim_end_matches(".json").to_string(),
+                bytes: meta.len(),
+                fetched_at,
+            });
+        }
+        entries.sort_by(|left, right| {
+            right
+                .fetched_at
+                .unwrap_or(i64::MIN)
+                .cmp(&left.fetched_at.unwrap_or(i64::MIN))
+                .then_with(|| left.key.cmp(&right.key))
+        });
+        entries
     }
 
     pub fn dir(&self) -> &std::path::Path {

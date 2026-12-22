@@ -1,5 +1,5 @@
 use crate::api::{ApiClient, SOCIAL_DETAIL_CHUNK};
-use crate::cache::{Cache, CacheStats, STALE_CACHE_SECS, now_epoch, search_key};
+use crate::cache::{Cache, CacheEntry, CacheStats, STALE_CACHE_SECS, now_epoch, search_key};
 use crate::config::{Config, DownloadRecord, Paths};
 use crate::format::{self, base64};
 use crate::icons;
@@ -65,6 +65,8 @@ pub enum Page {
     Stargazers,
     /// 仓库总统计：全屏看一个仓库的语言占比和一堆小数字喵~
     RepoStats,
+    /// 缓存管理：整屏看每个缓存分组和文件，顺手清理喵~
+    Cache,
     LocalClones,
 }
 
@@ -100,6 +102,7 @@ impl Page {
             | Self::UserStars
             | Self::Stargazers
             | Self::RepoStats
+            | Self::Cache
             | Self::Settings
             | Self::Insights => None,
         }
@@ -152,6 +155,7 @@ impl Page {
             Self::UserStars => "用户的星标仓库喵~",
             Self::Stargazers => "星标者名单喵~",
             Self::RepoStats => "仓库总统计喵~",
+            Self::Cache => "缓存管理喵~",
             Self::LocalClones => "本地克隆喵~",
         }
     }
@@ -247,7 +251,6 @@ pub enum Overlay {
     LocalClone,
     LocalBranches,
     DeleteLocalClone,
-    Cache,
     RunWorkflow,
     ForkRepo,
     DeleteRepo,
@@ -752,8 +755,11 @@ pub enum Action {
     FocusActionLogSearch,
     OpenCacheManager,
     ClearCacheGroup(usize),
+    ClearCacheAll,
+    PruneCacheAll,
     SelectCacheRow(usize),
     OpenCacheDir,
+    CopyCacheDir,
     OpenRepoStats,
     ToggleSearchForks,
     OpenTopics,
@@ -2125,6 +2131,10 @@ pub struct App {
     pub config_dirty: bool,
     pub cache_stats: CacheStats,
     cache_stats_at: Option<Instant>,
+    /// 缓存管理页里翻出来的全部缓存文件喵~
+    pub cache_entries: Vec<CacheEntry>,
+    /// 缓存管理页右侧文件列表滚到哪了喵~
+    pub cache_file_scroll: usize,
     pub download_jobs: Vec<DownloadJob>,
     pub download_history: Vec<DownloadRecord>,
     pub download_history_selected: usize,
@@ -2576,6 +2586,8 @@ impl App {
             config_dirty: false,
             cache_stats,
             cache_stats_at: None,
+            cache_entries: Vec::new(),
+            cache_file_scroll: 0,
             download_jobs: Vec::new(),
             download_history,
             download_history_selected: 0,
@@ -5959,8 +5971,21 @@ impl App {
 
     pub fn open_cache_manager(&mut self) {
         self.cache_row = 0;
-        self.overlay = Some(Overlay::Cache);
+        self.cache_file_scroll = 0;
+        if self.page != Page::Cache {
+            self.return_page = self.page;
+        }
+        self.page = Page::Cache;
+        self.overlay = None;
+        self.search_focus = false;
+        self.list_filter_focus = false;
+        self.refresh_cache_page();
+    }
+
+    /// 缓存管理页打开或刷新时，把统计和文件清单都重新翻一遍喵~
+    pub fn refresh_cache_page(&mut self) {
         self.refresh_cache_stats_now();
+        self.cache_entries = self.cache.entries_prefixes(&[""]);
     }
 
     pub fn move_cache_row(&mut self, delta: i32) {
@@ -5981,7 +6006,12 @@ impl App {
         };
         match result {
             Ok(removed) => {
-                self.refresh_cache_stats_now();
+                self.cache_file_scroll = 0;
+                if self.page == Page::Cache {
+                    self.refresh_cache_page();
+                } else {
+                    self.refresh_cache_stats_now();
+                }
                 self.set_status(
                     StatusKind::Ok,
                     &format!(
@@ -6003,7 +6033,12 @@ impl App {
         };
         match self.cache.prune_prefixes(group.prefixes, STALE_CACHE_SECS) {
             Ok(removed) => {
-                self.refresh_cache_stats_now();
+                self.cache_file_scroll = 0;
+                if self.page == Page::Cache {
+                    self.refresh_cache_page();
+                } else {
+                    self.refresh_cache_stats_now();
+                }
                 self.set_status(
                     StatusKind::Ok,
                     &format!(
@@ -6020,11 +6055,33 @@ impl App {
         }
     }
 
-    pub fn cache_group_stats(&self, index: usize) -> CacheStats {
-        cache_groups()
-            .get(index)
-            .map(|group| self.cache.stats_prefixes(group.prefixes))
-            .unwrap_or_default()
+    pub fn prune_all_cache(&mut self) {
+        match self.cache.prune_prefixes(&[""], STALE_CACHE_SECS) {
+            Ok(removed) => {
+                self.cache_file_scroll = 0;
+                if self.page == Page::Cache {
+                    self.refresh_cache_page();
+                } else {
+                    self.refresh_cache_stats_now();
+                }
+                self.set_status(
+                    StatusKind::Ok,
+                    &format!(
+                        "全部旧缓存删了 {} 个文件、{} 喵~",
+                        removed.files,
+                        format::format_size(removed.bytes)
+                    ),
+                );
+            }
+            Err(error) => {
+                self.set_status(StatusKind::Error, &format!("旧缓存没清掉呢：{error}喵~"))
+            }
+        }
+    }
+
+    pub fn copy_cache_dir(&mut self) {
+        let dir = self.cache.dir().display().to_string();
+        self.copy_text(&dir, "缓存目录");
     }
 
     pub fn open_cache_dir(&mut self) {
@@ -7600,22 +7657,6 @@ impl App {
                 _ => {}
             },
             KeyCode::Char('s') => self.save_repo_edit(),
-            _ => {}
-        }
-    }
-
-    fn handle_cache_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
-            KeyCode::Up | KeyCode::Char('k') => self.move_cache_row(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_cache_row(1),
-            KeyCode::Home | KeyCode::Char('g') => self.cache_row = 0,
-            KeyCode::End | KeyCode::Char('G') => {
-                self.cache_row = cache_groups().len().saturating_sub(1);
-            }
-            KeyCode::Enter => self.clear_cache_group(self.cache_row),
-            KeyCode::Char('p') => self.prune_cache_group(self.cache_row),
-            KeyCode::Char('o') => self.open_cache_dir(),
             _ => {}
         }
     }
@@ -9975,6 +10016,7 @@ impl App {
             Page::UserStars => self.fetch_user_stars(true),
             Page::Stargazers => self.fetch_stargazers(true),
             Page::RepoStats => self.fetch_repo_languages(true),
+            Page::Cache => self.refresh_cache_page(),
             Page::IssueDetail => self.refresh_issue_detail(),
             Page::Gists => self.fetch_gists(true),
             Page::Compare => self.fetch_compare(),
@@ -10634,7 +10676,7 @@ impl App {
             },
             PaletteItem {
                 label: "缓存管理".to_string(),
-                hint: "c · 清理缓存".to_string(),
+                hint: "c · 全屏看分组和文件，顺手清理".to_string(),
                 action: Action::OpenCacheManager,
             },
             PaletteItem {
@@ -10758,6 +10800,18 @@ impl App {
             };
             self.issue_open = None;
             self.issue_open_number = None;
+            return;
+        }
+        if self.page == Page::Cache {
+            let target = if self.return_page == Page::Cache {
+                Page::Home
+            } else {
+                self.return_page
+            };
+            self.page = target;
+            if let Some(index) = target.nav_index() {
+                self.nav_offset = index;
+            }
             return;
         }
         if matches!(self.page, Page::Gists | Page::Network) {
@@ -12634,6 +12688,23 @@ impl App {
             }
             return;
         }
+        if self.page == Page::Cache {
+            if delta != 0 {
+                if self.layout.contains(self.layout.detail, x, y) {
+                    let step = delta.signum() * 3;
+                    if step < 0 {
+                        self.cache_file_scroll =
+                            self.cache_file_scroll.saturating_sub((-step) as usize);
+                    } else {
+                        self.cache_file_scroll = self.cache_file_scroll.saturating_add(step as usize);
+                    }
+                } else {
+                    self.move_cache_row(delta.signum());
+                    self.cache_file_scroll = 0;
+                }
+            }
+            return;
+        }
         if self.page == Page::CommitFile {
             self.commit_file_scroll_by(3 * delta);
             return;
@@ -14361,10 +14432,6 @@ impl App {
             self.handle_release_key(key);
             return;
         }
-        if self.overlay == Some(Overlay::Cache) {
-            self.handle_cache_key(key);
-            return;
-        }
         if self.overlay == Some(Overlay::NotificationDetail) {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
@@ -15612,6 +15679,43 @@ impl App {
             return;
         }
 
+        if self.page == Page::Cache {
+            match key.code {
+                KeyCode::Esc => self.go_back(),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.move_cache_row(-1);
+                    self.cache_file_scroll = 0;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.move_cache_row(1);
+                    self.cache_file_scroll = 0;
+                }
+                KeyCode::PageUp => {
+                    self.cache_file_scroll = self.cache_file_scroll.saturating_sub(6);
+                }
+                KeyCode::PageDown => {
+                    self.cache_file_scroll = self.cache_file_scroll.saturating_add(6);
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    self.cache_row = 0;
+                    self.cache_file_scroll = 0;
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    self.cache_row = cache_groups().len().saturating_sub(1);
+                    self.cache_file_scroll = 0;
+                }
+                KeyCode::Enter => self.clear_cache_group(self.cache_row),
+                KeyCode::Char('p') => self.prune_cache_group(self.cache_row),
+                KeyCode::Char('P') => self.prune_all_cache(),
+                KeyCode::Char('X') => self.clear_cache(),
+                KeyCode::Char('o') => self.open_cache_dir(),
+                KeyCode::Char('y') => self.copy_cache_dir(),
+                KeyCode::Char('r') => self.refresh_cache_page(),
+                _ => {}
+            }
+            return;
+        }
+
         if self.page == Page::Stargazers {
             match key.code {
                 KeyCode::Esc => self.go_back(),
@@ -15810,6 +15914,7 @@ impl App {
                 | Page::Forks
                 | Page::RepoStats
                 | Page::Branches
+                | Page::Cache
                 | Page::Network => self.go_back(),
                 Page::Search => {
                     if self.search_submitted.is_some() {
@@ -16621,7 +16726,12 @@ impl App {
     pub fn clear_cache(&mut self) {
         match self.cache.clear() {
             Ok(()) => {
-                self.refresh_cache_stats_now();
+                self.cache_file_scroll = 0;
+                if self.page == Page::Cache {
+                    self.refresh_cache_page();
+                } else {
+                    self.refresh_cache_stats_now();
+                }
                 self.set_status(StatusKind::Ok, "缓存清干净啦，下次人家会重新取喵~");
             }
             Err(error) => self.set_status(StatusKind::Error, &format!("缓存没清掉呢：{error}喵~")),
@@ -17195,10 +17305,14 @@ impl App {
             Action::DownloadFile => self.download_file(),
             Action::OpenCacheManager => self.open_cache_manager(),
             Action::ClearCacheGroup(index) => self.clear_cache_group(index),
+            Action::ClearCacheAll => self.clear_cache(),
             Action::PruneCacheGroup(index) => self.prune_cache_group(index),
+            Action::PruneCacheAll => self.prune_all_cache(),
+            Action::CopyCacheDir => self.copy_cache_dir(),
             Action::SelectCacheRow(index) => {
                 let last = cache_groups().len().saturating_sub(1);
                 self.cache_row = index.min(last);
+                self.cache_file_scroll = 0;
             }
             Action::OpenCacheDir => self.open_cache_dir(),
             Action::OpenRepoStats => self.open_repo_stats(),
