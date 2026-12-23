@@ -100,6 +100,8 @@ GitHub 侧覆盖仓库、收藏、搜索、账号额度、仓库详情和 Action
 - 支持鼠标与真彩色的终端
 - 推荐安装 Nerd Font；没有时图标可能显示成方块
 
+**预编译包：** 只有 Linux（x86_64 / aarch64）。Windows 与 macOS 请照下面自己编译喵~
+
 **构建源码：**
 ```bash
 git clone https://github.com/FLT18355/gitx-tui.git

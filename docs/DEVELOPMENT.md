@@ -64,7 +64,7 @@ cargo clippy --all-targets -- -D warnings
 
 ## 发布
 
-`.github/workflows/release.yml` 在推送 `v*` tag 时构建 Linux/macOS 包并创建 Release。版本号来自 `Cargo.toml`，构建产物为 `gxt`，压缩包名为 `gxt-<version>-<target>.tar.gz`。
+`.github/workflows/release.yml` 在推送 `v*` tag 时构建 Linux 包（x86_64 / aarch64）并创建 Release。版本号来自 `Cargo.toml`，构建产物为 `gxt`，压缩包名为 `gxt-<version>-<target>.tar.gz`。Windows / macOS 不提供预编译包，请自行从源码编译。
 
 发布前确认：
 

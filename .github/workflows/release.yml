@@ -23,9 +23,7 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
-          - os: macos-13
-            target: aarch64-apple-darwin
-            archive: tar.gz
+          # 喵~ 只出 Linux 预编译包，Windows / macOS 请自己 clone 下来编译
     steps:
       - uses: actions/checkout@v4
 
