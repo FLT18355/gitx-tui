@@ -60,5 +60,8 @@ pinned_repos = []
 # 最近访问的仓库，按 owner/name 保存，最多 8 个
 recent_repos = []
 
+# 收藏页的收藏夹分类：[[star_folders]] name = "工具" repos = ["owner/repo"]
+star_folders = []
+
 # 启动页：home / repositories / starred / search / trending / account / notifications / insights
 default_page = "home"

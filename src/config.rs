@@ -54,6 +54,16 @@ impl DownloadRecord {
     }
 }
 
+/// 收藏页的收藏夹分类喵~一个仓库可以放进多个收藏夹里~
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StarFolder {
+    #[serde(default)]
+    pub name: String,
+    /// 存 `owner/name`，比较时不分大小写喵~
+    #[serde(default)]
+    pub repos: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -79,6 +89,8 @@ pub struct Config {
     pub commit_limit: usize,
     pub pinned_repos: Vec<String>,
     pub recent_repos: Vec<String>,
+    /// 收藏页的收藏夹分类喵~
+    pub star_folders: Vec<StarFolder>,
     pub download_history: Vec<DownloadRecord>,
     pub default_page: String,
 }
@@ -107,6 +119,7 @@ impl Default for Config {
             commit_limit: 50,
             pinned_repos: Vec::new(),
             recent_repos: Vec::new(),
+            star_folders: Vec::new(),
             download_history: Vec::new(),
             default_page: "home".to_string(),
         }
@@ -178,6 +191,26 @@ impl Config {
         }
         pinned.truncate(24);
         self.pinned_repos = pinned;
+        let mut folders: Vec<StarFolder> = Vec::new();
+        for folder in self.star_folders.drain(..) {
+            let name = folder.name.trim().to_string();
+            if name.is_empty() || folders.iter().any(|item| item.name.eq_ignore_ascii_case(&name))
+            {
+                continue;
+            }
+            let mut repos: Vec<String> = Vec::new();
+            for repo in folder.repos {
+                let repo = repo.trim().to_string();
+                if !repo.is_empty() && !repos.iter().any(|item| item.eq_ignore_ascii_case(&repo)) {
+                    repos.push(repo);
+                }
+            }
+            folders.push(StarFolder { name, repos });
+            if folders.len() >= 32 {
+                break;
+            }
+        }
+        self.star_folders = folders;
         self.default_page = crate::app::Page::from_default_name(&self.default_page)
             .default_name()
             .to_string();

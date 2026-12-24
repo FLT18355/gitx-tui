@@ -1,6 +1,6 @@
 use crate::api::{ApiClient, SOCIAL_DETAIL_CHUNK};
 use crate::cache::{Cache, CacheEntry, CacheStats, STALE_CACHE_SECS, now_epoch, search_key};
-use crate::config::{Config, DownloadRecord, Paths};
+use crate::config::{Config, DownloadRecord, Paths, StarFolder};
 use crate::format::{self, base64};
 use crate::icons;
 use crate::local::{self, LocalClone};
@@ -242,6 +242,21 @@ impl Page {
     }
 }
 
+/// 收藏页的收藏夹筛选：全部 / 未分类 / 某个收藏夹喵~
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StarFolderFilter {
+    All,
+    Uncategorized,
+    Folder(String),
+}
+
+/// 收藏夹名称输入框现在在干嘛：新建还是重命名喵~
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StarFolderEdit {
+    New,
+    Rename(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overlay {
     Help,
@@ -266,6 +281,8 @@ pub enum Overlay {
     DeleteReleaseAsset,
     NotificationDetail,
     Topics,
+    /// 收藏页的收藏夹管理 / 归类弹窗喵~
+    StarFolders,
     /// 后台任务全屏面板：下载、克隆、本地操作都堆在这里喵~
     Backlog,
 }
@@ -725,6 +742,14 @@ pub enum Action {
     DeleteRepo,
     ConfirmDeleteRepo,
     ToggleStar,
+    OpenStarFolders,
+    SetStarFolder(StarFolderFilter),
+    SelectStarFolder(usize),
+    ToggleStarFolderTarget,
+    ApplyStarFolder,
+    StartNewStarFolder,
+    StartRenameStarFolder,
+    DeleteStarFolder,
     CloseOverlay,
     PrevListPage,
     NextListPage,
@@ -1811,6 +1836,8 @@ pub struct App {
     pub action_runs: Vec<crate::model::WorkflowRun>,
     pub action_runs_loading: bool,
     pub action_runs_fetched_at: Option<i64>,
+    /// 工作流页自动轮询的节流时间喵~
+    action_auto_refresh_at: Option<Instant>,
     pub action_selected: usize,
     pub action_jobs: Vec<crate::model::WorkflowJob>,
     pub action_jobs_loading: Option<u64>,
@@ -2014,6 +2041,16 @@ pub struct App {
     trending_selected: usize,
     pub repo_filter: TextInput,
     pub star_filter: TextInput,
+    /// 收藏页当前挑中的收藏夹筛选喵~
+    pub star_folder_filter: StarFolderFilter,
+    /// 收藏夹弹窗里当前高亮的行（0 全部，1 未分类，2+ 收藏夹）喵~
+    pub star_folders_selected: usize,
+    /// 打开收藏夹弹窗时顺手记下的仓库，用来归类喵~
+    pub star_folder_target: Option<String>,
+    pub star_folder_editing: Option<StarFolderEdit>,
+    pub star_folder_input: TextInput,
+    pub star_folder_pending_delete: Option<String>,
+    pub star_folder_error: Option<String>,
     pub list_filter_focus: bool,
     pub release_filter: TextInput,
     pub release_filter_focus: bool,
@@ -2276,6 +2313,7 @@ impl App {
             action_runs: Vec::new(),
             action_runs_loading: false,
             action_runs_fetched_at: None,
+            action_auto_refresh_at: None,
             action_selected: 0,
             action_jobs: Vec::new(),
             action_jobs_loading: None,
@@ -2474,6 +2512,13 @@ impl App {
             trending_selected: 0,
             repo_filter: TextInput::new(""),
             star_filter: TextInput::new(""),
+            star_folder_filter: StarFolderFilter::All,
+            star_folders_selected: 0,
+            star_folder_target: None,
+            star_folder_editing: None,
+            star_folder_input: TextInput::new(""),
+            star_folder_pending_delete: None,
+            star_folder_error: None,
             list_filter_focus: false,
             release_filter: TextInput::new(""),
             release_filter_focus: false,
@@ -3492,6 +3537,9 @@ impl App {
                             }
                         } else {
                             self.starred.retain(|item| item.display_full_name() != name);
+                            if self.remove_repo_from_star_folders(&name) {
+                                self.persist_star_folders();
+                            }
                         }
                         if let Some(login) = self.login.clone() {
                             let _ = self.cache.save(&starred_cache_key(&login), &self.starred);
@@ -3737,19 +3785,32 @@ impl App {
                 }
             }
             Msg::ActionRuns { name, result } => {
-                self.action_runs_loading = false;
                 if self.action_repo.as_deref() != Some(name.as_str()) {
                     return;
                 }
+                self.action_runs_loading = false;
                 match result {
                     Ok(runs) => {
                         let _ = self.cache.save(&actions_cache_key(&name), &runs);
+                        let selected_id = self.selected_action_run().map(|run| run.id);
+                        let tracked_id = self
+                            .action_run_detail
+                            .as_ref()
+                            .map(|run| run.id)
+                            .or(selected_id);
+                        let before = tracked_id.and_then(|id| {
+                            self.action_runs
+                                .iter()
+                                .find(|run| run.id == id)
+                                .map(|run| (run.status.clone(), run.updated_at.clone()))
+                        });
                         self.action_runs = runs;
                         self.action_runs_fetched_at = Some(now_epoch());
                         self.action_selected = self
                             .action_selected
                             .min(self.action_runs.len().saturating_sub(1));
                         // 详情里看的 run 也要换成最新状态，别让页面停在旧数据喵~
+                        let mut synced = false;
                         if let Some(detail) = self.action_run_detail.as_mut()
                             && let Some(updated) = self
                                 .action_runs
@@ -3762,9 +3823,34 @@ impl App {
                             {
                                 self.action_selected = index;
                             }
+                            synced = true;
+                        }
+                        // 刷新后新记录插到前面时，按 id 找回原来挑中的那条喵~
+                        if !synced
+                            && let Some(index) = selected_id.and_then(|id| {
+                                self.action_runs.iter().position(|run| run.id == id)
+                            })
+                        {
+                            self.action_selected = index;
+                        }
+                        let changed = tracked_id
+                            .and_then(|id| {
+                                self.action_runs
+                                    .iter()
+                                    .find(|run| run.id == id)
+                                    .map(|run| (run.status.clone(), run.updated_at.clone()))
+                            })
+                            .zip(before)
+                            .is_some_and(|(now, old)| now != old);
+                        if changed {
+                            self.action_jobs_fetched_at = None;
+                            self.action_artifacts_fetched_at = None;
                         }
                         self.refresh_cache_stats();
                         self.schedule_action_jobs(false);
+                        if self.page == Page::ActionRunDetail {
+                            self.schedule_action_artifacts(false);
+                        }
                     }
                     Err(error) => {
                         if matches!(self.page, Page::Actions | Page::ActionRunDetail) {
@@ -3787,12 +3873,32 @@ impl App {
                 match result {
                     Ok(jobs) => {
                         let _ = self.cache.save(&action_jobs_cache_key(run_id), &jobs);
-                        if self.selected_action_run().map(|run| run.id) == Some(run_id) {
+                        let current = if self.page == Page::ActionRunDetail {
+                            self.action_run_detail
+                                .as_ref()
+                                .map(|run| run.id)
+                                .or_else(|| self.selected_action_run().map(|run| run.id))
+                        } else {
+                            self.selected_action_run()
+                                .map(|run| run.id)
+                                .or_else(|| self.action_run_detail.as_ref().map(|run| run.id))
+                        };
+                        if current == Some(run_id) {
+                            let same_run = self.action_jobs_for == Some(run_id);
                             self.action_jobs = jobs;
                             self.action_jobs_for = Some(run_id);
                             self.action_jobs_fetched_at = Some(now_epoch());
-                            self.action_jobs_scroll = 0;
-                            self.action_jobs_scroll_max = 0;
+                            if !same_run {
+                                self.action_jobs_scroll = 0;
+                                self.action_jobs_scroll_max = 0;
+                            }
+                            // 日志页上的任务快照也顺手更新，别留着旧状态喵~
+                            if let Some(log_job) = self.action_log_job.as_mut()
+                                && let Some(updated) =
+                                    self.action_jobs.iter().find(|job| job.id == log_job.id)
+                            {
+                                *log_job = updated.clone();
+                            }
                         }
                         self.refresh_cache_stats();
                     }
@@ -3872,10 +3978,10 @@ impl App {
                 }
             }
             Msg::Workflows { name, result } => {
-                self.action_workflows_loading = false;
                 if self.action_repo.as_deref() != Some(name.as_str()) {
                     return;
                 }
+                self.action_workflows_loading = false;
                 match result {
                     Ok(workflows) => {
                         let _ = self.cache.save(&workflows_cache_key(&name), &workflows);
@@ -3905,7 +4011,9 @@ impl App {
                 }
                 match result {
                     Ok(()) => {
-                        self.overlay = None;
+                        if self.overlay == Some(Overlay::RunWorkflow) {
+                            self.overlay = None;
+                        }
                         self.workflow_ref_editing = false;
                         self.workflow_error = None;
                         self.set_status(
@@ -5201,15 +5309,38 @@ impl App {
             self.action_jobs_scroll = 0;
             self.action_jobs_scroll_max = 0;
             self.action_workflows.clear();
+            self.action_workflows_loading = false;
             self.action_workflows_fetched_at = None;
             self.workflow_selected = 0;
             self.workflow_error = None;
+            // 换仓库时把上一家的请求状态也清清，不然新仓库会被卡住不加载喵~
+            self.action_runs_loading = false;
+            self.action_jobs_loading = None;
+            self.action_artifacts_loading = None;
+            self.action_artifacts.clear();
+            self.action_artifacts_for = None;
+            self.action_artifacts_fetched_at = None;
+            self.action_log_job = None;
+            self.action_log_text.clear();
+            self.action_log_loading = None;
+            self.action_log_error = None;
         }
         self.action_repo = Some(name.clone());
         self.return_page = return_page_when_opening(self.page, self.return_page);
         self.page = Page::Actions;
         self.load_actions_cache();
+        // 缓存里还有“进行中”的记录就马上重新拉，别骗主人说它还卡着喵~
+        if self.action_runs.iter().any(|run| run.status != "completed") {
+            self.action_runs_fetched_at = None;
+            self.action_jobs_fetched_at = None;
+        }
+        let selected_running = self
+            .selected_action_run()
+            .is_some_and(|run| run.status != "completed");
         self.fetch_action_runs(false);
+        if selected_running {
+            self.schedule_action_jobs(true);
+        }
     }
 
     fn load_actions_cache(&mut self) {
@@ -5261,7 +5392,14 @@ impl App {
     }
 
     fn schedule_action_jobs(&mut self, force: bool) {
-        let Some(run) = self.selected_action_run() else {
+        let run = if self.page == Page::ActionRunDetail {
+            self.action_run_detail
+                .clone()
+                .or_else(|| self.selected_action_run())
+        } else {
+            self.selected_action_run()
+        };
+        let Some(run) = run else {
             self.action_jobs.clear();
             self.action_jobs_for = None;
             self.action_jobs_fetched_at = None;
@@ -5285,7 +5423,8 @@ impl App {
             .action_jobs_fetched_at
             .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
             .unwrap_or(false);
-        if force || !fresh {
+        let running = run.status != "completed";
+        if force || running || !fresh {
             self.fetch_action_jobs(run.id);
         }
     }
@@ -5638,7 +5777,13 @@ impl App {
             .action_artifacts_fetched_at
             .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
             .unwrap_or(false);
-        if force || !fresh {
+        let running = self
+            .action_run_detail
+            .as_ref()
+            .filter(|run| run.id == run_id)
+            .or_else(|| self.action_runs.iter().find(|run| run.id == run_id))
+            .is_some_and(|run| run.status != "completed");
+        if force || running || !fresh {
             self.fetch_action_artifacts(run_id);
         }
     }
@@ -5755,7 +5900,11 @@ impl App {
             );
             return;
         }
-        let repo = self.page_repo.clone().or_else(|| self.selected_repo());
+        let repo = self
+            .action_repo
+            .as_deref()
+            .and_then(|name| self.repo_by_name(name))
+            .or_else(|| self.context_repo());
         let branch = repo
             .as_ref()
             .map(|repo| repo.default_branch.clone())
@@ -7663,6 +7812,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.sync_overlay_animation();
+        self.tick_action_auto_refresh();
         if self.page == Page::ReleaseDetail
             && self
                 .selected_release_asset()
@@ -7682,6 +7832,64 @@ impl App {
                 self.fetch_pending_commit_detail(pending);
             } else {
                 self.pending_commit_detail = Some(pending);
+            }
+        }
+    }
+
+    /// 工作流还在跑的时候，静静每几秒自己刷新一次，别让页面停在“进行中”喵~
+    fn tick_action_auto_refresh(&mut self) {
+        if !matches!(self.page, Page::Actions | Page::ActionRunDetail) {
+            self.action_auto_refresh_at = None;
+            return;
+        }
+        let active = if self.page == Page::Actions {
+            self.action_runs.iter().any(|run| run.status != "completed")
+                || self
+                    .selected_action_run()
+                    .is_some_and(|run| run.status != "completed")
+        } else {
+            self.action_run_detail
+                .as_ref()
+                .is_some_and(|run| run.status != "completed")
+                || self.action_jobs.iter().any(|job| job.status != "completed")
+        };
+        if !active {
+            self.action_auto_refresh_at = None;
+            return;
+        }
+        let ready = self
+            .action_auto_refresh_at
+            .map(|at| at.elapsed() >= Duration::from_secs(4))
+            .unwrap_or(true);
+        if !ready {
+            return;
+        }
+        self.action_auto_refresh_at = Some(Instant::now());
+        if self.page == Page::Actions {
+            self.fetch_action_runs(true);
+            if let Some(run) = self.selected_action_run()
+                && run.status != "completed"
+            {
+                self.fetch_action_jobs(run.id);
+            }
+        } else {
+            self.sync_action_selection_to_detail();
+            self.fetch_action_runs(true);
+            if let Some(run_id) = self.action_run_detail.as_ref().map(|run| run.id) {
+                let detail_running = self
+                    .action_run_detail
+                    .as_ref()
+                    .is_some_and(|run| run.status != "completed");
+                let jobs_running = self
+                    .action_jobs
+                    .iter()
+                    .any(|job| job.status != "completed");
+                if detail_running || jobs_running {
+                    self.fetch_action_jobs(run_id);
+                }
+                if detail_running {
+                    self.fetch_action_artifacts(run_id);
+                }
             }
         }
     }
@@ -7951,6 +8159,7 @@ impl App {
             || (page == Page::Search && self.search_scope == SearchScope::Repositories);
         (language_active && self.language_filter.is_some())
             || !self.current_filter().value.trim().is_empty()
+            || (page == Page::Starred && self.star_folder_filter_active())
     }
 
     pub fn focus_list_filter(&mut self) {
@@ -8060,6 +8269,7 @@ impl App {
                 language
                     .map(|language| repo.language_label().eq_ignore_ascii_case(language))
                     .unwrap_or(true)
+                    && (page != Page::Starred || self.repo_in_star_folder_filter(repo))
                     && Self::repo_matches_filter(repo, &query)
             })
             .map(|(index, _)| index)
@@ -8300,6 +8510,17 @@ impl App {
     }
 
     fn clamp_selection(&mut self) {
+        let stale_folder = match &self.star_folder_filter {
+            StarFolderFilter::Folder(name) => !self
+                .config
+                .star_folders
+                .iter()
+                .any(|folder| folder.name.eq_ignore_ascii_case(name)),
+            _ => false,
+        };
+        if stale_folder {
+            self.star_folder_filter = StarFolderFilter::All;
+        }
         for page in [
             Page::Repositories,
             Page::Starred,
@@ -8443,6 +8664,509 @@ impl App {
             .len();
         let stars = self.starred.iter().map(|repo| repo.stargazers_count).sum();
         (self.starred.len(), languages, stars)
+    }
+
+    fn star_folder_contains(folder: &StarFolder, name: &str) -> bool {
+        folder.repos.iter().any(|repo| repo.eq_ignore_ascii_case(name))
+    }
+
+    fn repo_in_any_star_folder(&self, name: &str) -> bool {
+        self.config
+            .star_folders
+            .iter()
+            .any(|folder| Self::star_folder_contains(folder, name))
+    }
+
+    fn repo_in_star_folder_filter(&self, repo: &Repo) -> bool {
+        let name = repo.display_full_name();
+        match &self.star_folder_filter {
+            StarFolderFilter::All => true,
+            StarFolderFilter::Uncategorized => !self.repo_in_any_star_folder(&name),
+            StarFolderFilter::Folder(folder_name) => self
+                .config
+                .star_folders
+                .iter()
+                .find(|folder| folder.name.eq_ignore_ascii_case(folder_name))
+                .map(|folder| Self::star_folder_contains(folder, &name))
+                .unwrap_or(true),
+        }
+    }
+
+    pub fn star_folder_filter_active(&self) -> bool {
+        !matches!(self.star_folder_filter, StarFolderFilter::All)
+    }
+
+    pub fn star_folder_filter_label(&self) -> String {
+        match &self.star_folder_filter {
+            StarFolderFilter::All => "全部收藏".to_string(),
+            StarFolderFilter::Uncategorized => "未分类".to_string(),
+            StarFolderFilter::Folder(name) => name.clone(),
+        }
+    }
+
+    pub fn star_folders_len(&self) -> usize {
+        self.config.star_folders.len() + 2
+    }
+
+    pub fn star_folder_membership_count(&self, index: usize) -> usize {
+        match index {
+            0 => self.starred.len(),
+            1 => self
+                .starred
+                .iter()
+                .filter(|repo| !self.repo_in_any_star_folder(&repo.display_full_name()))
+                .count(),
+            _ => {
+                let Some(folder) = self.config.star_folders.get(index - 2) else {
+                    return 0;
+                };
+                self.starred
+                    .iter()
+                    .filter(|repo| Self::star_folder_contains(folder, &repo.display_full_name()))
+                    .count()
+            }
+        }
+    }
+
+    pub fn star_folder_is_active_filter(&self, index: usize) -> bool {
+        match index {
+            0 => matches!(self.star_folder_filter, StarFolderFilter::All),
+            1 => matches!(self.star_folder_filter, StarFolderFilter::Uncategorized),
+            _ => self
+                .config
+                .star_folders
+                .get(index - 2)
+                .is_some_and(|folder| {
+                    matches!(&self.star_folder_filter, StarFolderFilter::Folder(name) if name.eq_ignore_ascii_case(&folder.name))
+                }),
+        }
+    }
+
+    pub fn star_folder_target_in(&self, index: usize) -> bool {
+        let Some(target) = self.star_folder_target.as_deref() else {
+            return false;
+        };
+        self.config
+            .star_folders
+            .get(index.saturating_sub(2))
+            .is_some_and(|folder| index >= 2 && Self::star_folder_contains(folder, target))
+    }
+
+    pub fn star_folder_filter_chip_active(&self, filter: &StarFolderFilter) -> bool {
+        match (filter, &self.star_folder_filter) {
+            (StarFolderFilter::All, StarFolderFilter::All) => true,
+            (StarFolderFilter::Uncategorized, StarFolderFilter::Uncategorized) => true,
+            (StarFolderFilter::Folder(a), StarFolderFilter::Folder(b)) => {
+                a.eq_ignore_ascii_case(b)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn open_star_folders(&mut self) {
+        let target = if self.page == Page::Starred {
+            self.selected_repo().map(|repo| repo.display_full_name())
+        } else {
+            None
+        };
+        if self.page != Page::Starred {
+            self.navigate(Page::Starred);
+        }
+        self.star_folder_target = target;
+        self.star_folders_selected = match &self.star_folder_filter {
+            StarFolderFilter::All => 0,
+            StarFolderFilter::Uncategorized => 1,
+            StarFolderFilter::Folder(name) => self
+                .config
+                .star_folders
+                .iter()
+                .position(|folder| folder.name.eq_ignore_ascii_case(name))
+                .map(|index| index + 2)
+                .unwrap_or(0),
+        };
+        self.star_folders_selected = self
+            .star_folders_selected
+            .min(self.star_folders_len().saturating_sub(1));
+        self.star_folder_editing = None;
+        self.star_folder_input = TextInput::new("");
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+        self.overlay = Some(Overlay::StarFolders);
+    }
+
+    fn close_star_folders(&mut self) {
+        self.overlay = None;
+        self.star_folder_editing = None;
+        self.star_folder_input = TextInput::new("");
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+    }
+
+    pub fn move_star_folder_selection(&mut self, delta: i32) {
+        let len = self.star_folders_len();
+        if len == 0 {
+            return;
+        }
+        self.star_folders_selected = (self.star_folders_selected as i32 + delta)
+            .clamp(0, len as i32 - 1) as usize;
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+    }
+
+    pub fn select_star_folder(&mut self, index: usize) {
+        let len = self.star_folders_len();
+        if len == 0 {
+            self.star_folders_selected = 0;
+        } else {
+            self.star_folders_selected = index.min(len - 1);
+        }
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+    }
+
+    pub fn set_star_folder_filter(&mut self, filter: StarFolderFilter) {
+        let label = match &filter {
+            StarFolderFilter::All => "全部收藏".to_string(),
+            StarFolderFilter::Uncategorized => "未分类".to_string(),
+            StarFolderFilter::Folder(name) => name.clone(),
+        };
+        self.star_folder_filter = filter;
+        self.star_selected = 0;
+        self.list_offset = 0;
+        self.clamp_selection();
+        self.schedule_selected_detail();
+        self.set_status(
+            StatusKind::Info,
+            &format!("收藏夹切到「{label}」啦喵~按左右键还能换下一个哦喵~"),
+        );
+    }
+
+    pub fn cycle_star_folder_filter(&mut self, delta: i32) {
+        let len = self.star_folders_len();
+        if len <= 1 {
+            return;
+        }
+        let current = match &self.star_folder_filter {
+            StarFolderFilter::All => 0,
+            StarFolderFilter::Uncategorized => 1,
+            StarFolderFilter::Folder(name) => self
+                .config
+                .star_folders
+                .iter()
+                .position(|folder| folder.name.eq_ignore_ascii_case(name))
+                .map(|index| index + 2)
+                .unwrap_or(0),
+        };
+        let next = (current as i32 + delta).rem_euclid(len as i32) as usize;
+        let filter = match next {
+            0 => StarFolderFilter::All,
+            1 => StarFolderFilter::Uncategorized,
+            index => StarFolderFilter::Folder(
+                self.config.star_folders[index - 2].name.clone(),
+            ),
+        };
+        self.set_star_folder_filter(filter);
+    }
+
+    pub fn start_new_star_folder(&mut self) {
+        self.star_folder_editing = Some(StarFolderEdit::New);
+        self.star_folder_input = TextInput::new("");
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+    }
+
+    pub fn start_rename_star_folder(&mut self) {
+        let index = self.star_folders_selected;
+        if index < 2 {
+            self.star_folder_error = Some("全部收藏和未分类不能改名喵~".to_string());
+            return;
+        }
+        let Some(name) = self.config.star_folders.get(index - 2).map(|f| f.name.clone()) else {
+            self.star_folder_error = Some("这个收藏夹不见啦喵~".to_string());
+            return;
+        };
+        self.star_folder_editing = Some(StarFolderEdit::Rename(name.clone()));
+        self.star_folder_input = TextInput::new(name);
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+    }
+
+    pub fn delete_star_folder(&mut self) {
+        let index = self.star_folders_selected;
+        if index < 2 {
+            self.star_folder_error = Some("全部收藏和未分类不能删哦喵~".to_string());
+            return;
+        }
+        let Some(name) = self.config.star_folders.get(index - 2).map(|f| f.name.clone()) else {
+            self.star_folder_error = Some("这个收藏夹已经不见啦喵~".to_string());
+            return;
+        };
+        if self.star_folder_pending_delete.as_deref() != Some(name.as_str()) {
+            self.star_folder_pending_delete = Some(name.clone());
+            self.star_folder_error = Some(format!("再按一次 d 就删掉「{name}」啦喵~"));
+            return;
+        }
+        self.config.star_folders.remove(index - 2);
+        if matches!(&self.star_folder_filter, StarFolderFilter::Folder(current) if current.eq_ignore_ascii_case(&name))
+        {
+            self.star_folder_filter = StarFolderFilter::All;
+            self.star_selected = 0;
+        }
+        self.star_folders_selected = self
+            .star_folders_selected
+            .min(self.star_folders_len().saturating_sub(1));
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+        if self.persist_star_folders() {
+            self.clamp_selection();
+            self.schedule_selected_detail();
+            self.set_status(StatusKind::Ok, &format!("收藏夹「{name}」删掉啦喵~"));
+        }
+    }
+
+    pub fn commit_star_folder_edit(&mut self) {
+        let Some(edit) = self.star_folder_editing.clone() else {
+            return;
+        };
+        let name: String = self
+            .star_folder_input
+            .value
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(32)
+            .collect();
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            self.star_folder_error = Some("收藏夹名字不能空着喵~".to_string());
+            return;
+        }
+        match edit {
+            StarFolderEdit::New => {
+                if self
+                    .config
+                    .star_folders
+                    .iter()
+                    .any(|folder| folder.name.eq_ignore_ascii_case(&name))
+                {
+                    self.star_folder_error = Some(format!("已经有叫「{name}」的收藏夹啦喵~"));
+                    return;
+                }
+                if self.config.star_folders.len() >= 32 {
+                    self.star_folder_error = Some("收藏夹太多啦，32 个已经够用喵~".to_string());
+                    return;
+                }
+                let mut repos = Vec::new();
+                if let Some(target) = self.star_folder_target.as_deref()
+                    && self
+                        .starred
+                        .iter()
+                        .any(|repo| repo.display_full_name().eq_ignore_ascii_case(target))
+                {
+                    repos.push(target.to_string());
+                }
+                let added_repo = !repos.is_empty();
+                self.config.star_folders.push(StarFolder {
+                    name: name.clone(),
+                    repos,
+                });
+                self.star_folders_selected = self.config.star_folders.len() + 1;
+                self.star_folder_editing = None;
+                self.star_folder_input = TextInput::new("");
+                self.star_folder_error = None;
+                if self.persist_star_folders() {
+                    self.clamp_selection();
+                    let message = if added_repo {
+                        format!("收藏夹「{name}」建好啦，仓库也放进去啦喵~")
+                    } else {
+                        format!("收藏夹「{name}」建好啦喵~")
+                    };
+                    self.set_status(StatusKind::Ok, &message);
+                }
+            }
+            StarFolderEdit::Rename(old) => {
+                let Some(index) = self
+                    .config
+                    .star_folders
+                    .iter()
+                    .position(|folder| folder.name.eq_ignore_ascii_case(&old))
+                else {
+                    self.star_folder_editing = None;
+                    self.star_folder_error = Some("要改名的收藏夹不见啦喵~".to_string());
+                    return;
+                };
+                if self
+                    .config
+                    .star_folders
+                    .iter()
+                    .enumerate()
+                    .any(|(other, folder)| {
+                        other != index && folder.name.eq_ignore_ascii_case(&name)
+                    })
+                {
+                    self.star_folder_error = Some(format!("已经有叫「{name}」的收藏夹啦喵~"));
+                    return;
+                }
+                self.config.star_folders[index].name = name.clone();
+                if matches!(&self.star_folder_filter, StarFolderFilter::Folder(current) if current.eq_ignore_ascii_case(&old))
+                {
+                    self.star_folder_filter = StarFolderFilter::Folder(name.clone());
+                }
+                self.star_folder_editing = None;
+                self.star_folder_input = TextInput::new("");
+                self.star_folder_error = None;
+                if self.persist_star_folders() {
+                    self.set_status(
+                        StatusKind::Ok,
+                        &format!("收藏夹改名叫「{name}」啦喵~"),
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn toggle_star_folder_target(&mut self) {
+        let index = self.star_folders_selected;
+        if index < 2 {
+            self.star_folder_error =
+                Some("先挑一个收藏夹，再按空格把仓库放进去喵~".to_string());
+            return;
+        }
+        let Some(target) = self.star_folder_target.clone() else {
+            self.star_folder_error =
+                Some("先在收藏页挑一个仓库，人家才知道放哪个喵~".to_string());
+            return;
+        };
+        if !self
+            .starred
+            .iter()
+            .any(|repo| repo.display_full_name().eq_ignore_ascii_case(&target))
+        {
+            self.star_folder_error = Some("只有收藏的仓库才能放进收藏夹哦喵~".to_string());
+            return;
+        }
+        let Some(folder_name) = self
+            .config
+            .star_folders
+            .get(index - 2)
+            .map(|folder| folder.name.clone())
+        else {
+            self.star_folder_error = Some("这个收藏夹不见啦喵~".to_string());
+            return;
+        };
+        let added = if let Some(folder) = self.config.star_folders.get_mut(index - 2) {
+            if let Some(position) = folder
+                .repos
+                .iter()
+                .position(|repo| repo.eq_ignore_ascii_case(&target))
+            {
+                folder.repos.remove(position);
+                false
+            } else {
+                folder.repos.push(target.clone());
+                true
+            }
+        } else {
+            return;
+        };
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+        if self.persist_star_folders() {
+            self.clamp_selection();
+            self.schedule_selected_detail();
+            let message = if added {
+                format!("把 {target} 放进「{folder_name}」啦喵~")
+            } else {
+                format!("把 {target} 从「{folder_name}」拿出来啦喵~")
+            };
+            self.set_status(StatusKind::Ok, &message);
+        }
+    }
+
+    pub fn apply_star_folder_selection(&mut self) {
+        let index = self.star_folders_selected;
+        let filter = match index {
+            0 => StarFolderFilter::All,
+            1 => StarFolderFilter::Uncategorized,
+            _ => match self.config.star_folders.get(index - 2) {
+                Some(folder) => StarFolderFilter::Folder(folder.name.clone()),
+                None => StarFolderFilter::All,
+            },
+        };
+        self.close_star_folders();
+        self.set_star_folder_filter(filter);
+    }
+
+    fn persist_star_folders(&mut self) -> bool {
+        self.config_dirty = true;
+        match self.config.save(&self.paths) {
+            Ok(()) => {
+                self.config_dirty = false;
+                true
+            }
+            Err(error) => {
+                let message = format!("收藏夹没保存进去喵~：{error}");
+                self.star_folder_error = Some(message.clone());
+                self.set_status(StatusKind::Error, &message);
+                false
+            }
+        }
+    }
+
+    fn remove_repo_from_star_folders(&mut self, name: &str) -> bool {
+        let mut changed = false;
+        for folder in &mut self.config.star_folders {
+            let before = folder.repos.len();
+            folder
+                .repos
+                .retain(|repo| !repo.eq_ignore_ascii_case(name));
+            if folder.repos.len() != before {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn handle_star_folders_key(&mut self, key: KeyEvent) {
+        if self.star_folder_editing.is_some() {
+            match key.code {
+                KeyCode::Enter | KeyCode::Char('\r') | KeyCode::Char('\n') => {
+                    self.commit_star_folder_edit()
+                }
+                KeyCode::Esc => {
+                    self.star_folder_editing = None;
+                    self.star_folder_input = TextInput::new("");
+                    self.star_folder_error = None;
+                }
+                KeyCode::Backspace => self.star_folder_input.backspace(),
+                KeyCode::Delete => self.star_folder_input.delete(),
+                KeyCode::Left => self.star_folder_input.left(),
+                KeyCode::Right => self.star_folder_input.right(),
+                KeyCode::Home => self.star_folder_input.home(),
+                KeyCode::End => self.star_folder_input.end(),
+                KeyCode::Char(ch) if !ch.is_control() => self.star_folder_input.insert(ch),
+                _ => {}
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.close_star_folders(),
+            KeyCode::Up | KeyCode::Char('k') => self.move_star_folder_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_star_folder_selection(1),
+            KeyCode::Home | KeyCode::Char('g') => self.select_star_folder(0),
+            KeyCode::End | KeyCode::Char('G') => {
+                let last = self.star_folders_len().saturating_sub(1);
+                self.select_star_folder(last);
+            }
+            KeyCode::Char('n') => self.start_new_star_folder(),
+            KeyCode::Char('e') => self.start_rename_star_folder(),
+            KeyCode::Char('d') => self.delete_star_folder(),
+            KeyCode::Char(' ') => self.toggle_star_folder_target(),
+            KeyCode::Enter | KeyCode::Char('\r') | KeyCode::Char('\n') => {
+                self.apply_star_folder_selection()
+            }
+            _ => {}
+        }
     }
 
     pub fn search_depth_label(&self) -> String {
@@ -10546,6 +11270,11 @@ impl App {
                 label: "星星收藏".to_string(),
                 hint: "收藏的仓库".to_string(),
                 action: Action::Navigate(Page::Starred),
+            },
+            PaletteItem {
+                label: "收藏夹管理".to_string(),
+                hint: "m · 新建收藏夹，把收藏的仓库归类".to_string(),
+                action: Action::OpenStarFolders,
             },
             PaletteItem {
                 label: "搜索仓库 / 用户".to_string(),
@@ -14728,6 +15457,10 @@ impl App {
             self.handle_backlog_key(key);
             return;
         }
+        if self.overlay == Some(Overlay::StarFolders) {
+            self.handle_star_folders_key(key);
+            return;
+        }
         if self.overlay.is_some() {
             if matches!(
                 key.code,
@@ -15648,6 +16381,15 @@ impl App {
             }
             return;
         }
+        if self.page == Page::Starred {
+            match key.code {
+                KeyCode::Char('m') | KeyCode::Char('F') => {
+                    self.open_star_folders();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.page == Page::Actions {
             match key.code {
                 KeyCode::Char('R') => {
@@ -16287,6 +17029,7 @@ impl App {
             Page::Settings => self.adjust_settings(-1),
             Page::Files => self.file_scroll_x(-4),
             Page::Compare => self.focus_compare_side(CompareSide::Base),
+            Page::Starred => self.cycle_star_folder_filter(-1),
             Page::Gists => {}
             _ => {}
         }
@@ -16297,6 +17040,7 @@ impl App {
             Page::Settings => self.adjust_settings(1),
             Page::Files => self.file_scroll_x(4),
             Page::Compare => self.focus_compare_side(CompareSide::Head),
+            Page::Starred => self.cycle_star_folder_filter(1),
             _ => {}
         }
     }
@@ -17093,7 +17837,19 @@ impl App {
             Action::DeleteRepo => self.open_delete_repo(),
             Action::ConfirmDeleteRepo => self.confirm_delete_repo(),
             Action::ToggleStar => self.toggle_current_star(),
+            Action::OpenStarFolders => self.open_star_folders(),
+            Action::SetStarFolder(filter) => self.set_star_folder_filter(filter),
+            Action::SelectStarFolder(index) => self.select_star_folder(index),
+            Action::ToggleStarFolderTarget => self.toggle_star_folder_target(),
+            Action::ApplyStarFolder => self.apply_star_folder_selection(),
+            Action::StartNewStarFolder => self.start_new_star_folder(),
+            Action::StartRenameStarFolder => self.start_rename_star_folder(),
+            Action::DeleteStarFolder => self.delete_star_folder(),
             Action::CloseOverlay => {
+                if self.overlay == Some(Overlay::StarFolders) {
+                    self.close_star_folders();
+                    return;
+                }
                 if self.overlay == Some(Overlay::NewIssue) && self.new_issue_saving {
                     return;
                 }

@@ -27,6 +27,7 @@ clone_dir = "~/gitx-tui/clones"
 local_clone_dir = "~/gitx-tui/local"
 pinned_repos = []
 recent_repos = []
+star_folders = []
 default_page = "home"
 ```
 
@@ -49,6 +50,7 @@ default_page = "home"
 | `local_clone_dir` | 本地克隆管理页的专用目录，和普通克隆分开；在本地页按 `e` 修改 |
 | `pinned_repos` | 首页置顶仓库，`owner/name` 数组，最多 24 个 |
 | `recent_repos` | 首页最近访问的仓库，`owner/name` 数组，最多 8 个，打开仓库时自动记录 |
+| `star_folders` | 收藏页的收藏夹分类数组，每项是 `{ name = "工具", repos = ["owner/repo"] }`，仓库可同时属于多个收藏夹，最多 32 个收藏夹 |
 | `default_page` | 启动页：`home`、`repositories`、`starred`、`search`、`trending`、`account`、`notifications`、`gists`、`local`、`insights`，默认 `home` |
 
 ## 主题
