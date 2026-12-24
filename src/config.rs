@@ -64,6 +64,132 @@ pub struct StarFolder {
     pub repos: Vec<String>,
 }
 
+/// 收藏夹现在单独住在 `star_folders.toml` 里，方便整份复制、分享和迁移喵~
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StarFoldersFile {
+    pub version: u32,
+    pub folders: Vec<StarFolder>,
+}
+
+impl Default for StarFoldersFile {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            folders: Vec::new(),
+        }
+    }
+}
+
+impl StarFoldersFile {
+    pub fn load(paths: &Paths) -> Self {
+        let path = paths.star_folders_file();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(mut file) = toml::from_str::<StarFoldersFile>(&raw) {
+                file.normalize();
+                return file;
+            }
+        }
+
+        // 从旧版 config.toml 里的 [[star_folders]] 自动搬家一次喵~
+        #[derive(Debug, Default, Deserialize)]
+        struct LegacyConfig {
+            #[serde(default)]
+            star_folders: Vec<StarFolder>,
+        }
+        let mut folders = fs::read_to_string(paths.config_file())
+            .ok()
+            .and_then(|raw| toml::from_str::<LegacyConfig>(&raw).ok())
+            .map(|legacy| legacy.star_folders)
+            .unwrap_or_default();
+        normalize_star_folders(&mut folders);
+        let file = Self {
+            version: 1,
+            folders,
+        };
+        if !file.folders.is_empty() {
+            let _ = file.save(paths);
+        }
+        file
+    }
+
+    pub fn save(&self, paths: &Paths) -> std::io::Result<()> {
+        fs::create_dir_all(paths.config_dir())?;
+        secure_dir(paths.config_dir());
+        let body = toml::to_string_pretty(self)
+            .map_err(|err| std::io::Error::other(format!("serialize star folders: {err}")))?;
+        let raw = format!(
+            "# gitx-tui 收藏夹文件喵~\n# 可以整份复制到另一台设备的 ~/.config/gitx-tui/star_folders.toml\n# repos 里的 owner/name 不要求已经点过星星，未收藏的项目也会显示在收藏夹里喵~\n\n{body}"
+        );
+        let path = paths.star_folders_file();
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, raw)?;
+        secure_file(&tmp);
+        fs::rename(tmp, path)
+    }
+
+    fn normalize(&mut self) {
+        self.version = 1;
+        normalize_star_folders(&mut self.folders);
+    }
+}
+
+/// 收藏夹名和仓库清单都去掉空白、去重，并限制最多 32 个收藏夹喵~
+pub fn normalize_star_folders(folders: &mut Vec<StarFolder>) {
+    let mut clean: Vec<StarFolder> = Vec::new();
+    for folder in folders.drain(..) {
+        let name = folder.name.trim().to_string();
+        if name.is_empty() || clean.iter().any(|item| item.name.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        let mut repos: Vec<String> = Vec::new();
+        for repo in folder.repos {
+            let repo = repo.trim().to_string();
+            let repo = normalize_repo_full_name(&repo).unwrap_or(repo);
+            if !repo.is_empty() && !repos.iter().any(|item| item.eq_ignore_ascii_case(&repo)) {
+                repos.push(repo);
+            }
+        }
+        clean.push(StarFolder { name, repos });
+        if clean.len() >= 32 {
+            break;
+        }
+    }
+    *folders = clean;
+}
+
+/// 手动加仓库时把 GitHub 地址、`git@` 地址或带 `.git` 的写法都收拾成 owner/name 喵~
+pub fn normalize_repo_full_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let value = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))
+        .unwrap_or(trimmed)
+        .trim()
+        .trim_end_matches('/');
+    let value = value.strip_suffix(".git").unwrap_or(value);
+    let mut parts = value.split('/').filter(|part| !part.trim().is_empty());
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if parts.next().is_some() {
+        return None;
+    }
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    };
+    if !valid(owner) || !valid(repo) {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -89,8 +215,6 @@ pub struct Config {
     pub commit_limit: usize,
     pub pinned_repos: Vec<String>,
     pub recent_repos: Vec<String>,
-    /// 收藏页的收藏夹分类喵~
-    pub star_folders: Vec<StarFolder>,
     pub download_history: Vec<DownloadRecord>,
     pub default_page: String,
 }
@@ -119,7 +243,6 @@ impl Default for Config {
             commit_limit: 50,
             pinned_repos: Vec::new(),
             recent_repos: Vec::new(),
-            star_folders: Vec::new(),
             download_history: Vec::new(),
             default_page: "home".to_string(),
         }
@@ -137,6 +260,8 @@ impl Config {
             let _ = fs::write(&path, DEFAULT_CONFIG);
             secure_file(&path);
         }
+        // 先确保旧版 config.toml 里的收藏夹搬到独立文件，CLI 改配置时也不会漏掉喵~
+        let _ = StarFoldersFile::load(paths);
         let mut config = fs::read_to_string(&path)
             .ok()
             .and_then(|raw| toml::from_str::<Config>(&raw).ok())
@@ -191,26 +316,6 @@ impl Config {
         }
         pinned.truncate(24);
         self.pinned_repos = pinned;
-        let mut folders: Vec<StarFolder> = Vec::new();
-        for folder in self.star_folders.drain(..) {
-            let name = folder.name.trim().to_string();
-            if name.is_empty() || folders.iter().any(|item| item.name.eq_ignore_ascii_case(&name))
-            {
-                continue;
-            }
-            let mut repos: Vec<String> = Vec::new();
-            for repo in folder.repos {
-                let repo = repo.trim().to_string();
-                if !repo.is_empty() && !repos.iter().any(|item| item.eq_ignore_ascii_case(&repo)) {
-                    repos.push(repo);
-                }
-            }
-            folders.push(StarFolder { name, repos });
-            if folders.len() >= 32 {
-                break;
-            }
-        }
-        self.star_folders = folders;
         self.default_page = crate::app::Page::from_default_name(&self.default_page)
             .default_name()
             .to_string();
@@ -294,6 +399,10 @@ impl Paths {
 
     pub fn config_file(&self) -> PathBuf {
         self.config_dir.join("config.toml")
+    }
+
+    pub fn star_folders_file(&self) -> PathBuf {
+        self.config_dir.join("star_folders.toml")
     }
 
     pub fn themes_dir(&self) -> PathBuf {

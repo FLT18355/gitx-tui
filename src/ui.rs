@@ -560,7 +560,7 @@ fn hints_for(app: &App) -> &'static str {
             "j/k 挑  ←/→ 换收藏夹  m 收藏夹  [ ] 翻页  Enter 打开  / 筛选  f 收藏  l 语言喵~"
         }
         Page::StarFolders => {
-            "j/k 挑  n 新建  e 改名  d 删除  Space 归类/移出  Enter 只看  r 刷新  Esc 返回喵~"
+            "j/k 挑  n 新建  a 加仓库  e 改名  d 删除  Space 归类  Enter 只看  y 清单  Y 路径  o 文件喵~"
         }
         Page::Search => {
             "Enter 搜索  u 仓库/用户  / 筛选  j/k 挑  [ ] 翻页  Enter 打开  x 清历史  Esc 回起始页喵~"
@@ -599,7 +599,9 @@ fn hints_for(app: &App) -> &'static str {
         Page::CommitDetail => {
             "j/k 滚说明  Tab 选文件  Enter 看 diff  o GitHub  y 复制哈希  r 刷新  Esc 回提交列表喵~"
         }
-        Page::CommitFile => "j/k 滚动 diff  PgUp/PgDn 翻页  g/G 首尾  o GitHub  Esc 返回喵~",
+        Page::CommitFile => {
+            "j/k 滚动 diff  PgUp/PgDn 翻页  [ ] 换文件  g/G 首尾  r 刷新  o GitHub  Esc 返回喵~"
+        }
         Page::ReleaseDetail => {
             "j/k 挑文件  Enter 下载  y 复制链接  e 编辑  D 删附件  o GitHub  PgUp/PgDn 说明喵~"
         }
@@ -1088,7 +1090,14 @@ fn draw_starred_main(
     let visible = app.visible_indices().len();
     let count_line = if app.language_filter.is_some() || app.star_folder_filter_active() {
         let folder = app.star_folder_filter_label();
-        format!("人家这里收着 {count} 个仓库 · 「{folder}」里 {visible} 个喵~")
+        let unstarred = app.star_folder_filter_unstarred_count();
+        if unstarred > 0 {
+            format!(
+                "人家这里收着 {count} 个仓库 · 「{folder}」里 {visible} 个收藏，另有 {unstarred} 个未收藏喵~"
+            )
+        } else {
+            format!("人家这里收着 {count} 个仓库 · 「{folder}」里 {visible} 个喵~")
+        }
     } else {
         format!("人家这里收着 {count} 个仓库呢喵~")
     };
@@ -1227,7 +1236,7 @@ fn draw_star_folder_chips(
             app.star_folder_filter_chip_active(&StarFolderFilter::Uncategorized),
         ),
     ];
-    for folder in &app.config.star_folders {
+    for folder in &app.star_folders {
         let filter = StarFolderFilter::Folder(folder.name.clone());
         chips.push((
             folder.name.clone(),
@@ -1351,7 +1360,7 @@ fn draw_star_folders_page(
     let selected = app
         .star_folders_selected
         .min(app.star_folders_len().saturating_sub(1));
-    let folder_count = app.config.star_folders.len();
+    let folder_count = app.star_folders.len();
     let pill_text = format!("{} {folder_count} 个收藏夹", icons::FOLDER_OPEN);
     let pill_width = format::text_width(&pill_text) + 2;
     let selected_name = format::clean_text(&app.star_folder_name(selected));
@@ -1399,10 +1408,14 @@ fn draw_star_folders_page(
 
     let (total, languages, stars) = app.starred_stats();
     let uncategorized = app.star_folder_membership_count(1);
+    let unstarred_total = app.star_folder_unstarred_total();
     let mut stats = format!(
         "共 {total} 个收藏  ·  未分类 {uncategorized} 个  ·  {languages} 种语言  ·  {} 星标",
         format::human_count(stars)
     );
+    if unstarred_total > 0 {
+        stats.push_str(&format!("  ·  收藏夹里还有 {unstarred_total} 个未收藏项目"));
+    }
     if app.star_folder_filter_active() {
         stats.push_str(&format!(
             "  ·  收藏页筛选：{}",
@@ -1420,13 +1433,17 @@ fn draw_star_folders_page(
 
     let input_y = hero.y + 3;
     if let Some(edit) = app.star_folder_editing.clone() {
-        let label = match edit {
-            StarFolderEdit::New => "新建收藏夹喵~",
-            StarFolderEdit::Rename(_) => "新的名字喵~",
+        let label = match &edit {
+            StarFolderEdit::New => "新建收藏夹喵~".to_string(),
+            StarFolderEdit::Rename(_) => "新的名字喵~".to_string(),
+            StarFolderEdit::AddRepo(folder) => format!(
+                "往「{}」加仓库喵~",
+                format::truncate(&format::clean_text(folder), 18)
+            ),
         };
-        let label_width = format::text_width(label) as u16;
+        let label_width = format::text_width(&label) as u16;
         frame.render_widget(
-            Paragraph::new(format::truncate(label, hero_width as usize))
+            Paragraph::new(format::truncate(&label, hero_width as usize))
                 .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(hero_x, input_y, hero_width, 1),
         );
@@ -1439,7 +1456,10 @@ fn draw_star_folders_page(
             let (shown, cursor_offset) =
                 visible_input(&app.star_folder_input, true, field_width);
             let shown = if empty {
-                "收藏夹名字喵~".to_string()
+                match &edit {
+                    StarFolderEdit::AddRepo(_) => "owner/name 或 GitHub 地址喵~".to_string(),
+                    _ => "收藏夹名字喵~".to_string(),
+                }
             } else {
                 shown
             };
@@ -1475,7 +1495,7 @@ fn draw_star_folders_page(
     } else {
         frame.render_widget(
             Paragraph::new(format::truncate(
-                "先在收藏页选一个仓库，再回来把它放进收藏夹喵~",
+                "在仓库页按 Ctrl+K 打开收藏夹管理，或在这里按 a 手动加仓库喵~",
                 hero_width as usize,
             ))
             .style(Style::default().fg(theme.color("overlay0"))),
@@ -1490,19 +1510,22 @@ fn draw_star_folders_page(
                 .style(Style::default().fg(theme.color("red"))),
             Rect::new(hero_x, hint_y, hero_width, 1),
         );
-    } else if app.star_folder_editing.is_some() {
+    } else if let Some(edit) = app.star_folder_editing.as_ref() {
+        let editing_hint = match edit {
+            StarFolderEdit::AddRepo(_) => {
+                "Enter 保存  ·  Esc 取消  ·  支持 owner/name、GitHub 地址和 .git 结尾喵~"
+            }
+            _ => "Enter 保存  ·  Esc 取消  ·  最多 32 个字喵~",
+        };
         frame.render_widget(
-            Paragraph::new(format::truncate(
-                "Enter 保存  ·  Esc 取消  ·  最多 32 个字喵~",
-                hero_width as usize,
-            ))
-            .style(Style::default().fg(theme.color("overlay0"))),
+            Paragraph::new(format::truncate(editing_hint, hero_width as usize))
+                .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(hero_x, hint_y, hero_width, 1),
         );
     } else {
         frame.render_widget(
             Paragraph::new(format::truncate(
-                "j/k 挑收藏夹  ·  n 新建  ·  e 改名  ·  d 删除  ·  Space 归类/移出  ·  Enter 只看  ·  r 刷新喵~",
+                "j/k 挑  n 新建  a 加仓库  e 改名  d 删除  Space 归类  Enter 只看  y 清单  Y 路径  o 文件喵~",
                 hero_width as usize,
             ))
             .style(Style::default().fg(theme.color("overlay0"))),
@@ -1675,10 +1698,17 @@ fn draw_star_folder_list(
         );
 
         let count = app.star_folder_membership_count(index);
+        let unstarred = app.star_folder_unstarred_count(index);
         let mut meta = match index {
             0 => format!("全部收藏 · {count} 个仓库"),
             1 => format!("未分类 · {count} 个仓库"),
-            _ => format!("包含 {count} 个收藏仓库"),
+            _ => {
+                let mut meta = format!("包含 {count} 个仓库");
+                if unstarred > 0 {
+                    meta.push_str(&format!("  ·  {unstarred} 个未收藏"));
+                }
+                meta
+            }
         };
         if index >= 2 && app.star_folder_target.is_some() {
             if app.star_folder_target_in(index) {
@@ -1712,8 +1742,8 @@ fn draw_star_folder_list(
             )
         } else {
             format!(
-                "共 {} 个收藏夹 · 在收藏页按 m 随时回来喵~",
-                app.config.star_folders.len()
+                "共 {} 个收藏夹 · star_folders.toml · y 复制仓库清单喵~",
+                app.star_folders.len()
             )
         };
         frame.render_widget(
@@ -1827,7 +1857,7 @@ fn draw_star_folder_preview(
     let description = match index {
         0 => "全部收藏的仓库都乖乖排在这里喵~",
         1 => "还没有放进任何收藏夹的仓库喵~",
-        _ => "这个收藏夹里收着的仓库名单喵~",
+        _ => "收藏和未收藏的项目都会显示，方便分享和迁移喵~",
     };
     if y < list_bottom {
         frame.render_widget(
@@ -1839,7 +1869,12 @@ fn draw_star_folder_preview(
     }
 
     let count = app.star_folder_membership_count(index);
-    let mut stat = format!("{count} 个收藏仓库");
+    let unstarred = app.star_folder_unstarred_count(index);
+    let mut stat = if unstarred > 0 {
+        format!("{count} 个仓库 · {unstarred} 个未收藏")
+    } else {
+        format!("{count} 个收藏仓库")
+    };
     if let Some(target) = app.star_folder_target.as_deref() {
         let target_short = format::truncate(&format::clean_text(target), 24);
         if index >= 2 {
@@ -1866,6 +1901,7 @@ fn draw_star_folder_preview(
     if list_height > 0 {
         let repos = app.star_folder_repos(index);
         let target = app.star_folder_target.clone();
+        let starred_status_known = app.starred_status_known();
         if repos.is_empty() {
             let (title, detail) = match index {
                 0 => (
@@ -1878,7 +1914,7 @@ fn draw_star_folder_preview(
                 ),
                 _ => (
                     "这个收藏夹还空空的喵~",
-                    "在收藏页挑个仓库，回来按 Space 放进来喵~",
+                    "按 a 手动加 owner/name，没收藏也能放进来喵~",
                 ),
             };
             draw_center_message(
@@ -1896,27 +1932,36 @@ fn draw_star_folder_preview(
                 list_height as usize
             };
             let shown = repos.len().min(max_rows);
-            for (offset, repo) in repos.iter().take(shown).enumerate() {
+            for (offset, (full_name, repo)) in repos.iter().take(shown).enumerate() {
                 let row_y = list_top + offset as u16;
                 let row = Rect::new(x, row_y, width, 1);
-                let full_name = repo.display_full_name();
+                let full_name = full_name.as_str();
                 let is_target = target
                     .as_deref()
-                    .is_some_and(|value| value.eq_ignore_ascii_case(&full_name));
+                    .is_some_and(|value| value.eq_ignore_ascii_case(full_name));
+                let starred = repo.is_some();
                 if is_target {
                     fill(frame, row, theme.color("surface0"));
+                } else if !starred {
+                    fill(frame, row, theme.color("mantle"));
                 }
                 let target_width = if is_target {
                     format::text_width(&format!("{} 目标 ", icons::CHECK_CIRCLE)) as u16
                 } else {
                     0
                 };
-                let meta = format!(
-                    "{} · {} {}",
-                    repo.language_label(),
-                    icons::STAR,
-                    format::human_count(repo.stargazers_count)
-                );
+                let meta = if let Some(repo) = repo {
+                    format!(
+                        "{} · {} {}",
+                        repo.language_label(),
+                        icons::STAR,
+                        format::human_count(repo.stargazers_count)
+                    )
+                } else if starred_status_known {
+                    format!("{} 未收藏", icons::STAR_EMPTY)
+                } else {
+                    format!("{} 收藏状态读取中", icons::CLOCK)
+                };
                 let meta_width = format::text_width(&meta) as u16;
                 let prefix_width = 2 + target_width;
                 let show_meta = width >= prefix_width + meta_width + 4;
@@ -1936,8 +1981,10 @@ fn draw_star_folder_preview(
                     format!("{} ", icons::REPO),
                     Style::default().fg(if is_target {
                         theme.color("mauve")
-                    } else {
+                    } else if starred {
                         theme.color("overlay0")
+                    } else {
+                        theme.color("yellow")
                     }),
                 )];
                 if is_target {
@@ -1949,10 +1996,7 @@ fn draw_star_folder_preview(
                     ));
                 }
                 spans.push(Span::styled(
-                    format::truncate(
-                        &format::clean_text(&full_name),
-                        name_budget,
-                    ),
+                    format::truncate(&format::clean_text(full_name), name_budget),
                     name_style,
                 ));
                 frame.render_widget(Paragraph::new(Line::from(spans)), row);
@@ -1960,7 +2004,13 @@ fn draw_star_folder_preview(
                     frame.render_widget(
                         Paragraph::new(format::truncate(&meta, width as usize))
                             .alignment(Alignment::Right)
-                            .style(Style::default().fg(theme.color("overlay0"))),
+                            .style(Style::default().fg(if starred {
+                                theme.color("overlay0")
+                            } else if starred_status_known {
+                                theme.color("yellow")
+                            } else {
+                                theme.color("overlay0")
+                            })),
                         row,
                     );
                 }
@@ -1983,11 +2033,12 @@ fn draw_star_folder_preview(
         let buttons_y = bottom - 1;
         let mut bx = x;
         for (label, action, primary) in [
-            ("新建喵~", Action::StartNewStarFolder, false),
-            ("归类喵~", Action::ToggleStarFolderTarget, false),
-            ("只看喵~", Action::ApplyStarFolder, true),
-            ("改名喵~", Action::StartRenameStarFolder, false),
-            ("删除喵~", Action::DeleteStarFolder, false),
+            ("新建", Action::StartNewStarFolder, false),
+            ("加仓库", Action::StartAddStarFolderRepo, false),
+            ("归类", Action::ToggleStarFolderTarget, false),
+            ("只看", Action::ApplyStarFolder, true),
+            ("改名", Action::StartRenameStarFolder, false),
+            ("删除", Action::DeleteStarFolder, false),
         ] {
             let button_width = format::text_width(label) as u16 + 4;
             if bx.saturating_add(button_width) > x + width {
@@ -2009,7 +2060,7 @@ fn draw_star_folder_preview(
             let hint_y = buttons_y.saturating_sub(1);
             frame.render_widget(
                 Paragraph::new(format::truncate(
-                    "Space 归类/移出当前仓库 · Enter 只看选中收藏夹并回收藏页喵~",
+                    "Space 归类 · a 加仓库 · y 复制清单 · Y 文件路径 · o 打开文件喵~",
                     width as usize,
                 ))
                 .style(Style::default().fg(theme.color("overlay0"))),
@@ -4803,10 +4854,17 @@ fn draw_empty_state(
         && app.star_folder_filter_active()
         && app.star_filter.value.trim().is_empty()
     {
-        (
-            "这个收藏夹还空着喵~",
-            "按 m 打开收藏夹，把喜欢的仓库放进来嘛喵~",
-        )
+        if app.star_folder_filter_unstarred_count() > 0 {
+            (
+                "这个收藏夹里只有未收藏的项目喵~",
+                "按 m 打开收藏夹页看完整清单，点星星收藏后就会出现在这里喵~",
+            )
+        } else {
+            (
+                "这个收藏夹还空着喵~",
+                "按 m 打开收藏夹，把喜欢的仓库放进来嘛喵~",
+            )
+        }
     } else if app.list_filter_active() {
         (
             "没有匹配的仓库喵~",
@@ -9074,6 +9132,15 @@ fn draw_commit_detail(
                     .style(Style::default().fg(theme.color("peach"))),
                 Rect::new(inner.x, y, inner.width, 1),
             );
+        } else {
+            frame.render_widget(
+                Paragraph::new(format::truncate(
+                    "按 r 把改动文件读出来喵~",
+                    inner.width as usize,
+                ))
+                .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(inner.x, y, inner.width, 1),
+            );
         }
     }
     let open = icons::label(icons::EXTERNAL, "去 GitHub 看喵~");
@@ -9245,7 +9312,8 @@ fn draw_commit_detail_page(
     );
     // 有标签就单独占一行，标签名字长也不怕挤到别的信息喵~
     let commit_tags = app.commit_tags_for(&commit.sha);
-    if !commit_tags.is_empty() {
+    let has_commit_tags = !commit_tags.is_empty();
+    if has_commit_tags {
         let mut tag_line = vec![Span::styled(
             format!("{} 标签 ", icons::TAG),
             Style::default().fg(theme.color("overlay0")),
@@ -9262,7 +9330,7 @@ fn draw_commit_detail_page(
     }
 
     let bottom = inner.y + inner.height;
-    let content_top = inner.y + 3;
+    let content_top = inner.y + if has_commit_tags { 3 } else { 2 };
     let message = format::clean_text(&commit.commit.message);
     let (file_total, additions, deletions) = app
         .commit_detail
@@ -9495,6 +9563,7 @@ fn draw_commit_detail_page(
                 .style(Style::default().fg(theme.color("overlay0"))),
             Rect::new(inner.x, y, inner.width, 1),
         );
+        y += 1;
     } else {
         let scroll = app.commit_scroll as usize;
         for (row, line) in lines.iter().skip(scroll).take(message_budget).enumerate() {
@@ -9706,10 +9775,16 @@ fn draw_commit_file_page(
         );
         return;
     }
+    let selected_sha = app.selected_commit().map(|commit| commit.sha);
     let data = app
         .commit_file
         .zip(app.commit_detail.as_ref())
         .and_then(|(index, detail)| {
+            if selected_sha.as_deref().is_some_and(|sha| {
+                !detail.sha.is_empty() && detail.sha.as_str() != sha
+            }) {
+                return None;
+            }
             detail.files.get(index).map(|file| {
                 (
                     index,

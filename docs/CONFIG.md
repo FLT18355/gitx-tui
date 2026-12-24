@@ -27,7 +27,6 @@ clone_dir = "~/gitx-tui/clones"
 local_clone_dir = "~/gitx-tui/local"
 pinned_repos = []
 recent_repos = []
-star_folders = []
 default_page = "home"
 ```
 
@@ -50,8 +49,27 @@ default_page = "home"
 | `local_clone_dir` | 本地克隆管理页的专用目录，和普通克隆分开；在本地页按 `e` 修改 |
 | `pinned_repos` | 首页置顶仓库，`owner/name` 数组，最多 24 个 |
 | `recent_repos` | 首页最近访问的仓库，`owner/name` 数组，最多 8 个，打开仓库时自动记录 |
-| `star_folders` | 收藏页的收藏夹分类数组，每项是 `{ name = "工具", repos = ["owner/repo"] }`，仓库可同时属于多个收藏夹，最多 32 个收藏夹 |
 | `default_page` | 启动页：`home`、`repositories`、`starred`、`search`、`trending`、`account`、`notifications`、`gists`、`local`、`insights`，默认 `home` |
+
+## 收藏夹文件
+
+收藏夹分类现在单独存放在 `~/.config/gitx-tui/star_folders.toml`，不再写进 `config.toml`。可以整份复制到另一台设备，或者直接分享给朋友：
+
+```toml
+version = 1
+
+[[folders]]
+name = "工具"
+repos = [
+  "owner/repo",
+  "another-owner/another-repo",
+]
+```
+
+- 一个仓库可以同时属于多个收藏夹，最多 32 个收藏夹。
+- `repos` 里的 `owner/name` 不要求已经点过星星：取消收藏、从别处迁移过来的项目也会继续显示在收藏夹里。
+- 收藏夹页可以用 `a` 手动加仓库（支持 `owner/name`、GitHub 地址和 `.git` 结尾），`y` 复制当前收藏夹的仓库清单，`Y` 复制文件路径，`o` 用系统默认程序打开文件，`r` 从磁盘重新读取。
+- 旧版本写在 `config.toml` 里的 `[[star_folders]]` 会在第一次启动时自动迁移到新文件。
 
 ## 主题
 

@@ -1,6 +1,8 @@
 use crate::api::{ApiClient, SOCIAL_DETAIL_CHUNK};
 use crate::cache::{Cache, CacheEntry, CacheStats, STALE_CACHE_SECS, now_epoch, search_key};
-use crate::config::{Config, DownloadRecord, Paths, StarFolder};
+use crate::config::{
+    Config, DownloadRecord, Paths, StarFolder, StarFoldersFile, normalize_repo_full_name,
+};
 use crate::format::{self, base64};
 use crate::icons;
 use crate::local::{self, LocalClone};
@@ -259,6 +261,8 @@ pub enum StarFolderFilter {
 pub enum StarFolderEdit {
     New,
     Rename(String),
+    /// 手动往某个收藏夹里加 `owner/name`，没收藏过的仓库也能加喵~
+    AddRepo(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -751,6 +755,7 @@ pub enum Action {
     ApplyStarFolder,
     StartNewStarFolder,
     StartRenameStarFolder,
+    StartAddStarFolderRepo,
     DeleteStarFolder,
     CloseOverlay,
     PrevListPage,
@@ -2043,6 +2048,8 @@ pub struct App {
     trending_selected: usize,
     pub repo_filter: TextInput,
     pub star_filter: TextInput,
+    /// 收藏夹分类住在单独的 `star_folders.toml` 里喵~
+    pub star_folders: Vec<StarFolder>,
     /// 收藏页当前挑中的收藏夹筛选喵~
     pub star_folder_filter: StarFolderFilter,
     /// 收藏夹页里当前高亮的行（0 全部，1 未分类，2+ 收藏夹）喵~
@@ -2276,6 +2283,7 @@ impl App {
 
     fn build(paths: Paths, theme_override: Option<String>, settings_only: bool) -> Self {
         let config = Config::load(&paths);
+        let star_folders = StarFoldersFile::load(&paths).folders;
         let theme_name = theme_override
             .filter(|value| Theme::exists(&paths, value))
             .unwrap_or_else(|| config.theme.clone());
@@ -2514,6 +2522,7 @@ impl App {
             trending_selected: 0,
             repo_filter: TextInput::new(""),
             star_filter: TextInput::new(""),
+            star_folders,
             star_folder_filter: StarFolderFilter::All,
             star_folders_selected: 0,
             star_folder_target: None,
@@ -3063,13 +3072,16 @@ impl App {
                 page,
                 result,
             } => {
-                if self.commits_loading.as_ref().is_some_and(
+                // 旧仓库 / 旧分支 / 被刷新顶替的响应直接丢掉，别把新列表搅乱喵~
+                let matches_loading = self.commits_loading.as_ref().is_some_and(
                     |(loading_name, loading_branch, loading_page)| {
                         loading_name == &name && loading_branch == &branch && *loading_page == page
                     },
-                ) {
-                    self.commits_loading = None;
+                );
+                if !matches_loading {
+                    return;
                 }
+                self.commits_loading = None;
                 let current = self.commit_repo.as_ref().map(Repo::display_full_name);
                 if current.as_deref() != Some(name.as_str()) || self.commit_branch != branch {
                     return;
@@ -3078,8 +3090,16 @@ impl App {
                     Ok(mut items) => {
                         sort_commits_by_date(&mut items);
                         let count = items.len();
+                        let previous_sha = if page <= 1 {
+                            self.selected_commit().map(|commit| commit.sha)
+                        } else {
+                            None
+                        };
+                        let added;
                         if page <= 1 {
+                            added = items.len();
                             self.commits = items;
+                            self.commits_page = 1;
                         } else {
                             // 下一页接在后面，重复的提交只留一份喵~
                             let known: std::collections::HashSet<String> = self
@@ -3087,40 +3107,60 @@ impl App {
                                 .iter()
                                 .map(|commit| commit.sha.clone())
                                 .collect();
+                            let before = self.commits.len();
                             self.commits.extend(
                                 items
                                     .into_iter()
                                     .filter(|commit| !known.contains(&commit.sha)),
                             );
+                            added = self.commits.len().saturating_sub(before);
                             sort_commits_by_date(&mut self.commits);
+                            self.commits_page = page;
                         }
                         let page_size = self.config.commit_limit.clamp(10, 100);
-                        self.commits_page = self.commits_page.max(page);
-                        self.commits_has_more = count >= page_size;
+                        self.commits_has_more = count >= page_size && (page <= 1 || added > 0);
                         self.commits_fetched_at = Some(now_epoch());
                         let _ = self
                             .cache
                             .save(&commits_cache_key(&name, &branch), &self.commits);
-                        self.clamp_commit_selection();
-                        self.commit_scroll = 0;
-                        self.commit_scroll_max = 0;
+                        if let Some(sha) = previous_sha.as_deref() {
+                            let filtered = self.commit_indices();
+                            let restored = filtered.iter().position(|index| {
+                                self.commits
+                                    .get(*index)
+                                    .is_some_and(|commit| commit.sha.as_str() == sha)
+                            });
+                            if let Some(position) = restored {
+                                self.commit_selected = position;
+                            } else {
+                                self.clamp_commit_selection();
+                            }
+                        } else {
+                            self.clamp_commit_selection();
+                        }
+                        if page <= 1 {
+                            self.commit_scroll = 0;
+                            self.commit_scroll_max = 0;
+                        }
                         self.refresh_cache_stats();
                         self.fetch_commit_statuses();
                         if matches!(
                             self.page,
                             Page::Commits | Page::CommitDetail | Page::CommitFile
                         ) {
-                            self.schedule_commit_detail(false);
                             if page <= 1 {
+                                self.schedule_commit_detail(false);
                                 self.set_status(
                                     StatusKind::Ok,
                                     &format!("{} 个提交已经摆好啦喵~", self.commits.len()),
                                 );
-                            } else {
+                            } else if added > 0 {
                                 self.set_status(
                                     StatusKind::Ok,
                                     &format!("又接上啦，现在一共 {} 个提交喵~", self.commits.len()),
                                 );
+                            } else {
+                                self.set_status(StatusKind::Info, "已经到底啦，没有更多提交了喵~");
                             }
                         }
                     }
@@ -3539,23 +3579,21 @@ impl App {
                             }
                         } else {
                             self.starred.retain(|item| item.display_full_name() != name);
-                            if self.remove_repo_from_star_folders(&name) {
-                                self.persist_star_folders();
-                            }
                         }
+                        let kept_in_folders = self.repo_in_any_star_folder(&name);
                         if let Some(login) = self.login.clone() {
                             let _ = self.cache.save(&starred_cache_key(&login), &self.starred);
                         }
                         self.clamp_selection();
                         self.refresh_cache_stats();
-                        self.set_status(
-                            StatusKind::Ok,
-                            if starred {
-                                "收藏好啦，这颗星星已经记在人家的小本本上啦喵~"
-                            } else {
-                                "取消收藏啦，星星还给 GitHub 了喵~"
-                            },
-                        );
+                        let message = if starred {
+                            "收藏好啦，这颗星星已经记在人家的小本本上啦喵~".to_string()
+                        } else if kept_in_folders {
+                            "取消收藏啦，收藏夹里的分类还留着喵~".to_string()
+                        } else {
+                            "取消收藏啦，星星还给 GitHub 了喵~".to_string()
+                        };
+                        self.set_status(StatusKind::Ok, &message);
                         self.schedule_selected_detail();
                     }
                     Err(error) => self.set_status(StatusKind::Error, &error),
@@ -4188,6 +4226,20 @@ impl App {
                             .save(&commit_detail_cache_key(&repo, &sha), &detail);
                         self.commit_detail = Some(detail);
                         self.commit_detail_for = Some(sha);
+                        if matches!(self.page, Page::CommitDetail | Page::CommitFile) {
+                            let files_len = self
+                                .commit_detail
+                                .as_ref()
+                                .map(|detail| detail.files.len())
+                                .unwrap_or(0);
+                            if files_len == 0 {
+                                self.commit_file = None;
+                            } else {
+                                self.commit_file = Some(
+                                    self.commit_file.unwrap_or(0).min(files_len - 1),
+                                );
+                            }
+                        }
                         self.refresh_cache_stats();
                     }
                     Err(error) => {
@@ -4213,9 +4265,9 @@ impl App {
                 if current.as_deref() != Some(name.as_str()) || self.commit_branch != branch {
                     return;
                 }
-                // CI 状态只是装饰，失败就保持灰球，不打断主人看提交喵~
+                // CI 状态只是装饰，失败就保持灰球，分批回来也合并着用不互相盖掉喵~
                 if let Ok(statuses) = result {
-                    self.commit_statuses = statuses;
+                    self.commit_statuses.extend(statuses);
                 }
             }
             Msg::Notifications { all, result } => {
@@ -8513,9 +8565,7 @@ impl App {
 
     fn clamp_selection(&mut self) {
         let stale_folder = match &self.star_folder_filter {
-            StarFolderFilter::Folder(name) => !self
-                .config
-                .star_folders
+            StarFolderFilter::Folder(name) => !self.star_folders
                 .iter()
                 .any(|folder| folder.name.eq_ignore_ascii_case(name)),
             _ => false,
@@ -8673,8 +8723,7 @@ impl App {
     }
 
     fn repo_in_any_star_folder(&self, name: &str) -> bool {
-        self.config
-            .star_folders
+        self.star_folders
             .iter()
             .any(|folder| Self::star_folder_contains(folder, name))
     }
@@ -8684,9 +8733,7 @@ impl App {
         match &self.star_folder_filter {
             StarFolderFilter::All => true,
             StarFolderFilter::Uncategorized => !self.repo_in_any_star_folder(&name),
-            StarFolderFilter::Folder(folder_name) => self
-                .config
-                .star_folders
+            StarFolderFilter::Folder(folder_name) => self.star_folders
                 .iter()
                 .find(|folder| folder.name.eq_ignore_ascii_case(folder_name))
                 .map(|folder| Self::star_folder_contains(folder, &name))
@@ -8707,70 +8754,169 @@ impl App {
     }
 
     pub fn star_folders_len(&self) -> usize {
-        self.config.star_folders.len() + 2
+        self.star_folders.len() + 2
     }
 
     pub fn star_folder_name(&self, index: usize) -> String {
         match index {
             0 => "全部收藏".to_string(),
             1 => "未分类".to_string(),
-            _ => self
-                .config
-                .star_folders
+            _ => self.star_folders
                 .get(index - 2)
                 .map(|folder| folder.name.clone())
                 .unwrap_or_default(),
         }
     }
 
-    /// 收藏夹页右侧速览用：当前收藏夹里装着的收藏仓库喵~
-    pub fn star_folder_repos(&self, index: usize) -> Vec<&Repo> {
+    pub fn is_repo_starred(&self, name: &str) -> bool {
+        self.starred
+            .iter()
+            .any(|repo| repo.display_full_name().eq_ignore_ascii_case(name))
+    }
+
+    /// 收藏夹里所有仓库名，包括已经取消星星、只留在收藏夹文件里的项目喵~
+    pub fn star_folder_repo_names(&self, index: usize) -> Vec<String> {
         match index {
-            0 => self.starred.iter().collect(),
+            0 => self
+                .starred
+                .iter()
+                .map(Repo::display_full_name)
+                .collect(),
             1 => self
                 .starred
                 .iter()
                 .filter(|repo| !self.repo_in_any_star_folder(&repo.display_full_name()))
+                .map(Repo::display_full_name)
+                .collect(),
+            _ => self
+                .star_folders
+                .get(index.saturating_sub(2))
+                .map(|folder| folder.repos.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// 收藏夹页右侧速览用：仓库名和已经加载到的详情；未收藏的项目详情是 None 喵~
+    pub fn star_folder_repos(&self, index: usize) -> Vec<(String, Option<Repo>)> {
+        match index {
+            0 | 1 => self
+                .star_folder_repo_names(index)
+                .into_iter()
+                .map(|name| {
+                    let repo = self
+                        .starred
+                        .iter()
+                        .find(|repo| repo.display_full_name().eq_ignore_ascii_case(&name))
+                        .cloned();
+                    (name, repo)
+                })
                 .collect(),
             _ => {
-                let Some(folder) = self.config.star_folders.get(index.saturating_sub(2)) else {
+                let Some(folder) = self.star_folders.get(index.saturating_sub(2)) else {
                     return Vec::new();
                 };
-                self.starred
+                // 收藏夹可能很大，先把星星列表做成小字典，再逐项找喵~
+                let lookup: std::collections::HashMap<String, &Repo> = self
+                    .starred
                     .iter()
-                    .filter(|repo| Self::star_folder_contains(folder, &repo.display_full_name()))
+                    .map(|repo| (repo.display_full_name().to_ascii_lowercase(), repo))
+                    .collect();
+                folder
+                    .repos
+                    .iter()
+                    .map(|name| {
+                        let repo = lookup
+                            .get(&name.to_ascii_lowercase())
+                            .map(|repo| (*repo).clone());
+                        (name.clone(), repo)
+                    })
                     .collect()
             }
         }
     }
 
-    pub fn star_folder_membership_count(&self, index: usize) -> usize {
-        match index {
-            0 => self.starred.len(),
-            1 => self
-                .starred
-                .iter()
-                .filter(|repo| !self.repo_in_any_star_folder(&repo.display_full_name()))
-                .count(),
-            _ => {
-                let Some(folder) = self.config.star_folders.get(index - 2) else {
-                    return 0;
-                };
-                self.starred
+    /// 星星列表没读回来之前，不要急着把收藏夹里的项目标成「未收藏」喵~
+    pub fn starred_status_known(&self) -> bool {
+        self.fetched_starred_at.is_some()
+    }
+
+    pub fn star_folder_unstarred_count(&self, index: usize) -> usize {
+        if index < 2 || !self.starred_status_known() {
+            return 0;
+        }
+        let starred: std::collections::HashSet<String> = self
+            .starred
+            .iter()
+            .map(|repo| repo.display_full_name().to_ascii_lowercase())
+            .collect();
+        self.star_folders
+            .get(index - 2)
+            .map(|folder| {
+                folder
+                    .repos
                     .iter()
-                    .filter(|repo| Self::star_folder_contains(folder, &repo.display_full_name()))
+                    .filter(|name| !starred.contains(&name.to_ascii_lowercase()))
                     .count()
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn star_folder_filter_unstarred_count(&self) -> usize {
+        if !self.starred_status_known() {
+            return 0;
+        }
+        let StarFolderFilter::Folder(name) = &self.star_folder_filter else {
+            return 0;
+        };
+        let Some(folder) = self
+            .star_folders
+            .iter()
+            .find(|folder| folder.name.eq_ignore_ascii_case(name))
+        else {
+            return 0;
+        };
+        let starred: std::collections::HashSet<String> = self
+            .starred
+            .iter()
+            .map(|repo| repo.display_full_name().to_ascii_lowercase())
+            .collect();
+        folder
+            .repos
+            .iter()
+            .filter(|repo| !starred.contains(&repo.to_ascii_lowercase()))
+            .count()
+    }
+
+    /// 所有收藏夹里不重复的未收藏项目数，分享 / 迁移时一眼知道带了多少喵~
+    pub fn star_folder_unstarred_total(&self) -> usize {
+        if !self.starred_status_known() {
+            return 0;
+        }
+        let starred: std::collections::HashSet<String> = self
+            .starred
+            .iter()
+            .map(|repo| repo.display_full_name().to_ascii_lowercase())
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for folder in &self.star_folders {
+            for repo in &folder.repos {
+                if !starred.contains(&repo.to_ascii_lowercase()) {
+                    seen.insert(repo.to_ascii_lowercase());
+                }
             }
         }
+        seen.len()
+    }
+
+    pub fn star_folder_membership_count(&self, index: usize) -> usize {
+        self.star_folder_repo_names(index).len()
     }
 
     pub fn star_folder_is_active_filter(&self, index: usize) -> bool {
         match index {
             0 => matches!(self.star_folder_filter, StarFolderFilter::All),
             1 => matches!(self.star_folder_filter, StarFolderFilter::Uncategorized),
-            _ => self
-                .config
-                .star_folders
+            _ => self.star_folders
                 .get(index - 2)
                 .is_some_and(|folder| {
                     matches!(&self.star_folder_filter, StarFolderFilter::Folder(name) if name.eq_ignore_ascii_case(&folder.name))
@@ -8782,8 +8928,7 @@ impl App {
         let Some(target) = self.star_folder_target.as_deref() else {
             return false;
         };
-        self.config
-            .star_folders
+        self.star_folders
             .get(index.saturating_sub(2))
             .is_some_and(|folder| index >= 2 && Self::star_folder_contains(folder, target))
     }
@@ -8803,6 +8948,10 @@ impl App {
         let target = match self.page {
             Page::Starred => self.selected_repo().map(|repo| repo.display_full_name()),
             Page::StarFolders => self.star_folder_target.clone(),
+            page if page.is_repo_page() => self
+                .context_repo()
+                .map(|repo| repo.display_full_name())
+                .or_else(|| self.selected_repo().map(|repo| repo.display_full_name())),
             _ => None,
         };
         if !matches!(self.page, Page::Starred | Page::StarFolders) {
@@ -8812,9 +8961,7 @@ impl App {
         self.star_folders_selected = match &self.star_folder_filter {
             StarFolderFilter::All => 0,
             StarFolderFilter::Uncategorized => 1,
-            StarFolderFilter::Folder(name) => self
-                .config
-                .star_folders
+            StarFolderFilter::Folder(name) => self.star_folders
                 .iter()
                 .position(|folder| folder.name.eq_ignore_ascii_case(name))
                 .map(|index| index + 2)
@@ -8892,9 +9039,7 @@ impl App {
         let current = match &self.star_folder_filter {
             StarFolderFilter::All => 0,
             StarFolderFilter::Uncategorized => 1,
-            StarFolderFilter::Folder(name) => self
-                .config
-                .star_folders
+            StarFolderFilter::Folder(name) => self.star_folders
                 .iter()
                 .position(|folder| folder.name.eq_ignore_ascii_case(name))
                 .map(|index| index + 2)
@@ -8905,7 +9050,7 @@ impl App {
             0 => StarFolderFilter::All,
             1 => StarFolderFilter::Uncategorized,
             index => StarFolderFilter::Folder(
-                self.config.star_folders[index - 2].name.clone(),
+                self.star_folders[index - 2].name.clone(),
             ),
         };
         self.set_star_folder_filter(filter);
@@ -8924,12 +9069,29 @@ impl App {
             self.star_folder_error = Some("全部收藏和未分类不能改名喵~".to_string());
             return;
         }
-        let Some(name) = self.config.star_folders.get(index - 2).map(|f| f.name.clone()) else {
+        let Some(name) = self.star_folders.get(index - 2).map(|f| f.name.clone()) else {
             self.star_folder_error = Some("这个收藏夹不见啦喵~".to_string());
             return;
         };
         self.star_folder_editing = Some(StarFolderEdit::Rename(name.clone()));
         self.star_folder_input = TextInput::new(name);
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+    }
+
+    pub fn start_add_star_folder_repo(&mut self) {
+        let index = self.star_folders_selected;
+        if index < 2 {
+            self.star_folder_error =
+                Some("先挑一个收藏夹，再按 a 往里面加仓库喵~".to_string());
+            return;
+        }
+        let Some(name) = self.star_folders.get(index - 2).map(|f| f.name.clone()) else {
+            self.star_folder_error = Some("这个收藏夹不见啦喵~".to_string());
+            return;
+        };
+        self.star_folder_editing = Some(StarFolderEdit::AddRepo(name));
+        self.star_folder_input = TextInput::new("");
         self.star_folder_pending_delete = None;
         self.star_folder_error = None;
     }
@@ -8940,7 +9102,7 @@ impl App {
             self.star_folder_error = Some("全部收藏和未分类不能删哦喵~".to_string());
             return;
         }
-        let Some(name) = self.config.star_folders.get(index - 2).map(|f| f.name.clone()) else {
+        let Some(name) = self.star_folders.get(index - 2).map(|f| f.name.clone()) else {
             self.star_folder_error = Some("这个收藏夹已经不见啦喵~".to_string());
             return;
         };
@@ -8949,7 +9111,7 @@ impl App {
             self.star_folder_error = Some(format!("再按一次 d 就删掉「{name}」啦喵~"));
             return;
         }
-        self.config.star_folders.remove(index - 2);
+        self.star_folders.remove(index - 2);
         if matches!(&self.star_folder_filter, StarFolderFilter::Folder(current) if current.eq_ignore_ascii_case(&name))
         {
             self.star_folder_filter = StarFolderFilter::All;
@@ -8971,6 +9133,49 @@ impl App {
         let Some(edit) = self.star_folder_editing.clone() else {
             return;
         };
+
+        // 手动加仓库：不要求已经点过星星，分享 / 迁移过来时可以先把清单补全喵~
+        if let StarFolderEdit::AddRepo(folder_name) = &edit {
+            let Some(repo) = normalize_repo_full_name(&self.star_folder_input.value) else {
+                self.star_folder_error =
+                    Some("仓库要写成 owner/name 或 GitHub 地址喵~".to_string());
+                return;
+            };
+            let Some(index) = self
+                .star_folders
+                .iter()
+                .position(|folder| folder.name.eq_ignore_ascii_case(folder_name))
+            else {
+                self.star_folder_editing = None;
+                self.star_folder_error = Some("这个收藏夹不见啦喵~".to_string());
+                return;
+            };
+            if self.star_folders[index]
+                .repos
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&repo))
+            {
+                self.star_folder_error =
+                    Some(format!("{repo} 已经在这个收藏夹里啦喵~"));
+                return;
+            }
+            let starred = self.is_repo_starred(&repo);
+            self.star_folders[index].repos.push(repo.clone());
+            self.star_folder_editing = None;
+            self.star_folder_input = TextInput::new("");
+            self.star_folder_error = None;
+            if self.persist_star_folders() {
+                self.clamp_selection();
+                let message = if starred {
+                    format!("把 {repo} 放进「{folder_name}」啦喵~")
+                } else {
+                    format!("把未收藏的 {repo} 记进「{folder_name}」啦，以后也会一直显示喵~")
+                };
+                self.set_status(StatusKind::Ok, &message);
+            }
+            return;
+        }
+
         let name: String = self
             .star_folder_input
             .value
@@ -8987,7 +9192,6 @@ impl App {
         match edit {
             StarFolderEdit::New => {
                 if self
-                    .config
                     .star_folders
                     .iter()
                     .any(|folder| folder.name.eq_ignore_ascii_case(&name))
@@ -8995,25 +9199,22 @@ impl App {
                     self.star_folder_error = Some(format!("已经有叫「{name}」的收藏夹啦喵~"));
                     return;
                 }
-                if self.config.star_folders.len() >= 32 {
+                if self.star_folders.len() >= 32 {
                     self.star_folder_error = Some("收藏夹太多啦，32 个已经够用喵~".to_string());
                     return;
                 }
                 let mut repos = Vec::new();
-                if let Some(target) = self.star_folder_target.as_deref()
-                    && self
-                        .starred
-                        .iter()
-                        .any(|repo| repo.display_full_name().eq_ignore_ascii_case(target))
-                {
-                    repos.push(target.to_string());
+                if let Some(target) = self.star_folder_target.as_deref() {
+                    if let Some(repo) = normalize_repo_full_name(target) {
+                        repos.push(repo);
+                    }
                 }
                 let added_repo = !repos.is_empty();
-                self.config.star_folders.push(StarFolder {
+                self.star_folders.push(StarFolder {
                     name: name.clone(),
                     repos,
                 });
-                self.star_folders_selected = self.config.star_folders.len() + 1;
+                self.star_folders_selected = self.star_folders.len() + 1;
                 self.star_folder_editing = None;
                 self.star_folder_input = TextInput::new("");
                 self.star_folder_error = None;
@@ -9029,7 +9230,6 @@ impl App {
             }
             StarFolderEdit::Rename(old) => {
                 let Some(index) = self
-                    .config
                     .star_folders
                     .iter()
                     .position(|folder| folder.name.eq_ignore_ascii_case(&old))
@@ -9039,7 +9239,6 @@ impl App {
                     return;
                 };
                 if self
-                    .config
                     .star_folders
                     .iter()
                     .enumerate()
@@ -9050,7 +9249,7 @@ impl App {
                     self.star_folder_error = Some(format!("已经有叫「{name}」的收藏夹啦喵~"));
                     return;
                 }
-                self.config.star_folders[index].name = name.clone();
+                self.star_folders[index].name = name.clone();
                 if matches!(&self.star_folder_filter, StarFolderFilter::Folder(current) if current.eq_ignore_ascii_case(&old))
                 {
                     self.star_folder_filter = StarFolderFilter::Folder(name.clone());
@@ -9065,6 +9264,7 @@ impl App {
                     );
                 }
             }
+            StarFolderEdit::AddRepo(_) => {}
         }
     }
 
@@ -9077,19 +9277,10 @@ impl App {
         }
         let Some(target) = self.star_folder_target.clone() else {
             self.star_folder_error =
-                Some("先在收藏页挑一个仓库，人家才知道放哪个喵~".to_string());
+                Some("先在仓库页或收藏页挑一个仓库，人家才知道放哪个喵~".to_string());
             return;
         };
-        if !self
-            .starred
-            .iter()
-            .any(|repo| repo.display_full_name().eq_ignore_ascii_case(&target))
-        {
-            self.star_folder_error = Some("只有收藏的仓库才能放进收藏夹哦喵~".to_string());
-            return;
-        }
         let Some(folder_name) = self
-            .config
             .star_folders
             .get(index - 2)
             .map(|folder| folder.name.clone())
@@ -9097,7 +9288,8 @@ impl App {
             self.star_folder_error = Some("这个收藏夹不见啦喵~".to_string());
             return;
         };
-        let added = if let Some(folder) = self.config.star_folders.get_mut(index - 2) {
+        let starred = self.is_repo_starred(&target);
+        let added = if let Some(folder) = self.star_folders.get_mut(index - 2) {
             if let Some(position) = folder
                 .repos
                 .iter()
@@ -9118,7 +9310,11 @@ impl App {
             self.clamp_selection();
             self.schedule_selected_detail();
             let message = if added {
-                format!("把 {target} 放进「{folder_name}」啦喵~")
+                if starred {
+                    format!("把 {target} 放进「{folder_name}」啦喵~")
+                } else {
+                    format!("把未收藏的 {target} 记进「{folder_name}」啦喵~")
+                }
             } else {
                 format!("把 {target} 从「{folder_name}」拿出来啦喵~")
             };
@@ -9131,7 +9327,7 @@ impl App {
         let filter = match index {
             0 => StarFolderFilter::All,
             1 => StarFolderFilter::Uncategorized,
-            _ => match self.config.star_folders.get(index - 2) {
+            _ => match self.star_folders.get(index - 2) {
                 Some(folder) => StarFolderFilter::Folder(folder.name.clone()),
                 None => StarFolderFilter::All,
             },
@@ -9141,12 +9337,12 @@ impl App {
     }
 
     fn persist_star_folders(&mut self) -> bool {
-        self.config_dirty = true;
-        match self.config.save(&self.paths) {
-            Ok(()) => {
-                self.config_dirty = false;
-                true
-            }
+        let file = StarFoldersFile {
+            folders: self.star_folders.clone(),
+            ..Default::default()
+        };
+        match file.save(&self.paths) {
+            Ok(()) => true,
             Err(error) => {
                 let message = format!("收藏夹没保存进去喵~：{error}");
                 self.star_folder_error = Some(message.clone());
@@ -9156,18 +9352,63 @@ impl App {
         }
     }
 
-    fn remove_repo_from_star_folders(&mut self, name: &str) -> bool {
-        let mut changed = false;
-        for folder in &mut self.config.star_folders {
-            let before = folder.repos.len();
-            folder
-                .repos
-                .retain(|repo| !repo.eq_ignore_ascii_case(name));
-            if folder.repos.len() != before {
-                changed = true;
-            }
+    /// 从磁盘重新读收藏夹文件，方便主人直接改文件再按 r 回来喵~
+    pub fn reload_star_folders(&mut self) {
+        let file = StarFoldersFile::load(&self.paths);
+        self.star_folders = file.folders;
+        self.star_folder_editing = None;
+        self.star_folder_input = TextInput::new("");
+        self.star_folder_pending_delete = None;
+        self.star_folder_error = None;
+        self.star_folders_selected = self
+            .star_folders_selected
+            .min(self.star_folders_len().saturating_sub(1));
+        self.clamp_selection();
+        self.set_status(
+            StatusKind::Ok,
+            &format!("收藏夹文件重新读好啦，一共 {} 个收藏夹喵~", self.star_folders.len()),
+        );
+    }
+
+    pub fn copy_star_folder_repo_list(&mut self) {
+        let index = self.star_folders_selected;
+        if index < 2 {
+            self.set_status(
+                StatusKind::Info,
+                "先挑一个具体收藏夹，再把里面的仓库清单复制走喵~",
+            );
+            return;
         }
-        changed
+        let Some(folder) = self.star_folders.get(index - 2) else {
+            self.set_status(StatusKind::Info, "这个收藏夹不见啦喵~");
+            return;
+        };
+        if folder.repos.is_empty() {
+            self.set_status(StatusKind::Info, "这个收藏夹还空空的喵~");
+            return;
+        }
+        let text = folder.repos.join("\n");
+        let label = format!("「{}」的仓库清单喵~", folder.name);
+        self.copy_text(&text, &label);
+    }
+
+    pub fn copy_star_folders_path(&mut self) {
+        let path = self.paths.star_folders_file().display().to_string();
+        self.copy_text(&path, "收藏夹文件路径喵~");
+    }
+
+    pub fn open_star_folders_file(&mut self) {
+        let path = self.paths.star_folders_file();
+        if !path.exists() && !self.persist_star_folders() {
+            return;
+        }
+        match open_external(&path.display().to_string()) {
+            Ok(()) => self.set_status(
+                StatusKind::Ok,
+                &format!("已经把 {} 交给系统打开啦喵~", path.display()),
+            ),
+            Err(error) => self.set_status(StatusKind::Error, &error),
+        }
     }
 
     pub fn handle_star_folders_key(&mut self, key: KeyEvent) {
@@ -9195,7 +9436,13 @@ impl App {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.close_star_folders(),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
-            KeyCode::Char('r') => self.fetch_starred_if_needed(true),
+            KeyCode::Char('r') => {
+                self.reload_star_folders();
+                self.fetch_starred_if_needed(true);
+            }
+            KeyCode::Char('y') => self.copy_star_folder_repo_list(),
+            KeyCode::Char('Y') => self.copy_star_folders_path(),
+            KeyCode::Char('o') => self.open_star_folders_file(),
             KeyCode::Up | KeyCode::Char('k') => self.move_star_folder_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_star_folder_selection(1),
             KeyCode::PageUp => self.move_star_folder_selection(-5),
@@ -9206,6 +9453,7 @@ impl App {
                 self.select_star_folder(last);
             }
             KeyCode::Char('n') => self.start_new_star_folder(),
+            KeyCode::Char('a') => self.start_add_star_folder_repo(),
             KeyCode::Char('e') => self.start_rename_star_folder(),
             KeyCode::Char('d') => self.delete_star_folder(),
             KeyCode::Char(' ') => self.toggle_star_folder_target(),
@@ -10307,9 +10555,15 @@ impl App {
         self.commit_detail_for = None;
         self.commit_detail_loading = None;
         self.pending_commit_detail = None;
+        self.commit_scroll = 0;
+        self.commit_scroll_max = 0;
+        self.commit_file = None;
+        self.commit_file_from_detail = false;
+        self.commit_file_scroll = 0;
+        self.commit_file_scroll_max = 0;
+        self.commit_detail_focus_files = false;
         self.tree_scroll = 0;
         self.readme_scroll = 0;
-        self.commit_scroll = 0;
         self.set_status(StatusKind::Ok, &format!("切到 {branch} 分支啦喵~"));
         self.schedule_repo_extras(&repo, true);
         if matches!(
@@ -10335,18 +10589,18 @@ impl App {
         };
         let name = repo.display_full_name();
         let branch = self.branch_for(&repo);
-        if self
+        let repo_changed = self
             .commit_repo
             .as_ref()
             .map(Repo::display_full_name)
             .as_deref()
-            != Some(name.as_str())
-            || self.commit_branch != branch
-        {
+            != Some(name.as_str());
+        if repo_changed || self.commit_branch != branch {
             self.commits.clear();
             self.commits_page = 0;
             self.commits_has_more = true;
             self.commits_fetched_at = None;
+            self.commits_loading = None;
             self.commit_selected = 0;
             self.commit_scroll = 0;
             self.commit_scroll_max = 0;
@@ -10358,6 +10612,15 @@ impl App {
             self.commit_detail_for = None;
             self.commit_detail_loading = None;
             self.pending_commit_detail = None;
+            self.commit_file = None;
+            self.commit_file_from_detail = false;
+            self.commit_file_scroll = 0;
+            self.commit_file_scroll_max = 0;
+            self.commit_detail_focus_files = false;
+            if repo_changed {
+                self.commit_filter = TextInput::new("");
+                self.commit_filter_focus = false;
+            }
             self.commit_repo = Some(repo);
             self.commit_branch = branch.clone();
             if let Some(cached) = self
@@ -10461,7 +10724,14 @@ impl App {
         };
         let name = repo.display_full_name();
         let branch = self.commit_branch.clone();
-        if self.commits_loading.is_some() {
+        // 手动刷新第一页可以顶掉正在加载的下一页，旧响应会被 loading 标记挡掉喵~
+        // 已经在加载第一页时就不重复发，免得两次同页响应互相抢喵~
+        let can_supersede = page == 1
+            && reset
+            && self.commits_loading.as_ref().map_or(true, |(loading_name, loading_branch, loading_page)| {
+                loading_name != &name || loading_branch != &branch || *loading_page > 1
+            });
+        if self.commits_loading.is_some() && !can_supersede {
             return;
         }
         if page == 1 && !force && !self.commits.is_empty() {
@@ -10567,7 +10837,7 @@ impl App {
             .enumerate()
             .filter(|(_, commit)| {
                 query.is_empty()
-                    || commit.summary().to_lowercase().contains(&query)
+                    || commit.commit.message.to_lowercase().contains(&query)
                     || commit.author_name().to_lowercase().contains(&query)
                     || commit.sha.to_lowercase().contains(&query)
             })
@@ -10707,6 +10977,13 @@ impl App {
         self.commit_file = Some((current + delta).clamp(0, len as i32 - 1) as usize);
     }
 
+    /// 文件差异页里直接换前一个 / 后一个文件，滚动位置也重新开始喵~
+    pub fn switch_commit_file(&mut self, delta: i32) {
+        self.move_commit_view_file(delta);
+        self.commit_file_scroll = 0;
+        self.commit_file_scroll_max = 0;
+    }
+
     pub fn open_commit_view_file(&mut self) {
         let Some(index) = self.commit_file else {
             return;
@@ -10772,7 +11049,7 @@ impl App {
                 self.schedule_commit_detail(true);
             }
             Page::CommitDetail | Page::CommitFile => {
-                self.fetch_commits(true);
+                self.refresh_commits();
                 self.refresh_commit_tags();
                 self.schedule_commit_detail(true);
             }
@@ -11320,7 +11597,7 @@ impl App {
             },
             PaletteItem {
                 label: "收藏夹管理".to_string(),
-                hint: "m · 全屏管理收藏夹，把收藏的仓库归类".to_string(),
+                hint: "m · 全屏管理收藏夹，未收藏项目也能归类".to_string(),
                 action: Action::OpenStarFolders,
             },
             PaletteItem {
@@ -15243,7 +15520,11 @@ impl App {
                 KeyCode::End | KeyCode::Char('G') => {
                     self.commit_file_scroll = self.commit_file_scroll_max;
                 }
+                KeyCode::Char('[') => self.switch_commit_file(-1),
+                KeyCode::Char(']') => self.switch_commit_file(1),
                 KeyCode::Char('o') => self.open_selected_commit(),
+                KeyCode::Char('r') => self.refresh_current(),
+                KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
                 _ => {}
             }
             return;
@@ -15303,6 +15584,8 @@ impl App {
                 KeyCode::Enter => self.open_commit_view_file(),
                 KeyCode::Char('o') => self.open_selected_commit(),
                 KeyCode::Char('y') => self.copy_commit_sha(),
+                KeyCode::Char('r') => self.refresh_current(),
+                KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
                 _ => {}
             }
             return;
@@ -16102,6 +16385,7 @@ impl App {
         }
 
         if self.commit_filter_focus {
+            let before_filter = self.commit_filter.value.clone();
             match key.code {
                 KeyCode::Enter | KeyCode::Esc => self.commit_filter_focus = false,
                 KeyCode::Tab => {
@@ -16117,8 +16401,12 @@ impl App {
                 KeyCode::Char(ch) => self.commit_filter.insert(ch),
                 _ => {}
             }
-            self.commit_selected = 0;
-            self.schedule_commit_detail(false);
+            if self.commit_filter.value != before_filter {
+                self.commit_selected = 0;
+                self.commit_scroll = 0;
+                self.commit_scroll_max = 0;
+                self.schedule_commit_detail(false);
+            }
             return;
         }
 
@@ -17186,6 +17474,8 @@ impl App {
         let next = (self.config.commit_limit as i64 + step).clamp(10, 100);
         self.config.commit_limit = next as usize;
         self.config_dirty = true;
+        // 每页条数变了，下次打开提交页就按新条数重新读第一页喵~
+        self.commits_fetched_at = None;
         self.settings_category = 1;
         self.settings_row = 3;
         self.set_status(
@@ -17900,6 +18190,7 @@ impl App {
             Action::ToggleStarFolderTarget => self.toggle_star_folder_target(),
             Action::ApplyStarFolder => self.apply_star_folder_selection(),
             Action::StartNewStarFolder => self.start_new_star_folder(),
+            Action::StartAddStarFolderRepo => self.start_add_star_folder_repo(),
             Action::StartRenameStarFolder => self.start_rename_star_folder(),
             Action::DeleteStarFolder => self.delete_star_folder(),
             Action::CloseOverlay => {
