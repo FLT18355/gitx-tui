@@ -31,6 +31,8 @@ pub enum Page {
     Home,
     Repositories,
     Starred,
+    /// 收藏夹管理页：整屏管理收藏夹和归类喵~
+    StarFolders,
     Search,
     Trending,
     Account,
@@ -101,6 +103,7 @@ impl Page {
             | Self::Forks
             | Self::UserStars
             | Self::Stargazers
+            | Self::StarFolders
             | Self::RepoStats
             | Self::Cache
             | Self::Settings
@@ -128,6 +131,7 @@ impl Page {
             Self::Home => "首页喵~",
             Self::Repositories => "人家的仓库喵~",
             Self::Starred => "星星收藏喵~",
+            Self::StarFolders => "收藏夹喵~",
             Self::Search => "找仓库喵~",
             Self::Trending => "热门仓库喵~",
             Self::Account => "账号喵~",
@@ -281,8 +285,6 @@ pub enum Overlay {
     DeleteReleaseAsset,
     NotificationDetail,
     Topics,
-    /// 收藏页的收藏夹管理 / 归类弹窗喵~
-    StarFolders,
     /// 后台任务全屏面板：下载、克隆、本地操作都堆在这里喵~
     Backlog,
 }
@@ -2043,9 +2045,9 @@ pub struct App {
     pub star_filter: TextInput,
     /// 收藏页当前挑中的收藏夹筛选喵~
     pub star_folder_filter: StarFolderFilter,
-    /// 收藏夹弹窗里当前高亮的行（0 全部，1 未分类，2+ 收藏夹）喵~
+    /// 收藏夹页里当前高亮的行（0 全部，1 未分类，2+ 收藏夹）喵~
     pub star_folders_selected: usize,
-    /// 打开收藏夹弹窗时顺手记下的仓库，用来归类喵~
+    /// 打开收藏夹页时顺手记下的仓库，用来归类喵~
     pub star_folder_target: Option<String>,
     pub star_folder_editing: Option<StarFolderEdit>,
     pub star_folder_input: TextInput,
@@ -8708,6 +8710,40 @@ impl App {
         self.config.star_folders.len() + 2
     }
 
+    pub fn star_folder_name(&self, index: usize) -> String {
+        match index {
+            0 => "全部收藏".to_string(),
+            1 => "未分类".to_string(),
+            _ => self
+                .config
+                .star_folders
+                .get(index - 2)
+                .map(|folder| folder.name.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// 收藏夹页右侧速览用：当前收藏夹里装着的收藏仓库喵~
+    pub fn star_folder_repos(&self, index: usize) -> Vec<&Repo> {
+        match index {
+            0 => self.starred.iter().collect(),
+            1 => self
+                .starred
+                .iter()
+                .filter(|repo| !self.repo_in_any_star_folder(&repo.display_full_name()))
+                .collect(),
+            _ => {
+                let Some(folder) = self.config.star_folders.get(index.saturating_sub(2)) else {
+                    return Vec::new();
+                };
+                self.starred
+                    .iter()
+                    .filter(|repo| Self::star_folder_contains(folder, &repo.display_full_name()))
+                    .collect()
+            }
+        }
+    }
+
     pub fn star_folder_membership_count(&self, index: usize) -> usize {
         match index {
             0 => self.starred.len(),
@@ -8764,12 +8800,12 @@ impl App {
     }
 
     pub fn open_star_folders(&mut self) {
-        let target = if self.page == Page::Starred {
-            self.selected_repo().map(|repo| repo.display_full_name())
-        } else {
-            None
+        let target = match self.page {
+            Page::Starred => self.selected_repo().map(|repo| repo.display_full_name()),
+            Page::StarFolders => self.star_folder_target.clone(),
+            _ => None,
         };
-        if self.page != Page::Starred {
+        if !matches!(self.page, Page::Starred | Page::StarFolders) {
             self.navigate(Page::Starred);
         }
         self.star_folder_target = target;
@@ -8791,11 +8827,18 @@ impl App {
         self.star_folder_input = TextInput::new("");
         self.star_folder_pending_delete = None;
         self.star_folder_error = None;
-        self.overlay = Some(Overlay::StarFolders);
+        self.overlay = None;
+        self.page = Page::StarFolders;
+        self.return_page = Page::Starred;
+        self.page_repo = None;
+        self.list_filter_focus = false;
+        self.pending_detail = None;
     }
 
     fn close_star_folders(&mut self) {
-        self.overlay = None;
+        self.page = Page::Starred;
+        self.return_page = Page::Starred;
+        self.nav_offset = 2;
         self.star_folder_editing = None;
         self.star_folder_input = TextInput::new("");
         self.star_folder_pending_delete = None;
@@ -9151,8 +9194,12 @@ impl App {
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.close_star_folders(),
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
+            KeyCode::Char('r') => self.fetch_starred_if_needed(true),
             KeyCode::Up | KeyCode::Char('k') => self.move_star_folder_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_star_folder_selection(1),
+            KeyCode::PageUp => self.move_star_folder_selection(-5),
+            KeyCode::PageDown => self.move_star_folder_selection(5),
             KeyCode::Home | KeyCode::Char('g') => self.select_star_folder(0),
             KeyCode::End | KeyCode::Char('G') => {
                 let last = self.star_folders_len().saturating_sub(1);
@@ -10690,7 +10737,7 @@ impl App {
     pub fn refresh_current(&mut self) {
         match self.page {
             Page::Repositories => self.fetch_repos_if_needed(true),
-            Page::Starred => self.fetch_starred_if_needed(true),
+            Page::Starred | Page::StarFolders => self.fetch_starred_if_needed(true),
             Page::Search => {
                 if self.search_submitted.is_some() {
                     self.perform_search(true);
@@ -11273,7 +11320,7 @@ impl App {
             },
             PaletteItem {
                 label: "收藏夹管理".to_string(),
-                hint: "m · 新建收藏夹，把收藏的仓库归类".to_string(),
+                hint: "m · 全屏管理收藏夹，把收藏的仓库归类".to_string(),
                 action: Action::OpenStarFolders,
             },
             PaletteItem {
@@ -11500,6 +11547,10 @@ impl App {
 
     pub fn go_back(&mut self) {
         self.release_asset_filter_focus = false;
+        if self.page == Page::StarFolders {
+            self.close_star_folders();
+            return;
+        }
         if self.page == Page::ActionJobLog {
             self.action_log_search_focus = false;
             self.page = Page::ActionRunDetail;
@@ -13408,6 +13459,12 @@ impl App {
         if self.page == Page::UserStars {
             if delta != 0 {
                 self.move_user_star_selection(delta.signum());
+            }
+            return;
+        }
+        if self.page == Page::StarFolders {
+            if delta != 0 && self.star_folder_editing.is_none() {
+                self.move_star_folder_selection(delta.signum());
             }
             return;
         }
@@ -15457,10 +15514,6 @@ impl App {
             self.handle_backlog_key(key);
             return;
         }
-        if self.overlay == Some(Overlay::StarFolders) {
-            self.handle_star_folders_key(key);
-            return;
-        }
         if self.overlay.is_some() {
             if matches!(
                 key.code,
@@ -15471,6 +15524,10 @@ impl App {
             return;
         }
 
+        if self.page == Page::StarFolders {
+            self.handle_star_folders_key(key);
+            return;
+        }
         if self.page == Page::IssueDetail && self.issue_comment_focus {
             match key.code {
                 KeyCode::Esc => self.issue_comment_focus = false,
@@ -17846,10 +17903,6 @@ impl App {
             Action::StartRenameStarFolder => self.start_rename_star_folder(),
             Action::DeleteStarFolder => self.delete_star_folder(),
             Action::CloseOverlay => {
-                if self.overlay == Some(Overlay::StarFolders) {
-                    self.close_star_folders();
-                    return;
-                }
                 if self.overlay == Some(Overlay::NewIssue) && self.new_issue_saving {
                     return;
                 }

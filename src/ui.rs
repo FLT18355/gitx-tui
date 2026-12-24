@@ -47,6 +47,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Home => draw_home_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Repositories => draw_repositories_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Starred => draw_starred_page(frame, app, &theme, chunks[1], &mut hits),
+        Page::StarFolders => draw_star_folders_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Search => draw_search_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Trending => draw_trending_page(frame, app, &theme, chunks[1], &mut hits),
         Page::Account => draw_account_page(frame, app, &theme, chunks[1], &mut hits),
@@ -136,9 +137,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         Some(Overlay::NotificationDetail) => {
             draw_notification_detail_overlay(frame, app, &theme, area, &mut hits)
-        }
-        Some(Overlay::StarFolders) => {
-            draw_star_folders_overlay(frame, app, &theme, area, &mut hits)
         }
         Some(Overlay::Backlog) => draw_backlog_overlay(frame, app, &theme, area, &mut hits),
         None => app.layout.overlay = Rect::default(),
@@ -560,6 +558,9 @@ fn hints_for(app: &App) -> &'static str {
         }
         Page::Starred => {
             "j/k 挑  ←/→ 换收藏夹  m 收藏夹  [ ] 翻页  Enter 打开  / 筛选  f 收藏  l 语言喵~"
+        }
+        Page::StarFolders => {
+            "j/k 挑  n 新建  e 改名  d 删除  Space 归类/移出  Enter 只看  r 刷新  Esc 返回喵~"
         }
         Page::Search => {
             "Enter 搜索  u 仓库/用户  / 筛选  j/k 挑  [ ] 翻页  Enter 打开  x 清历史  Esc 回起始页喵~"
@@ -1266,170 +1267,158 @@ fn draw_star_folder_chips(
     }
 }
 
-fn draw_star_folders_overlay(
+/// 收藏夹管理页：整屏看收藏夹列表和右侧速览，像提交页一样舒舒服服喵~
+fn draw_star_folders_page(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    let width = area.width.saturating_sub(10).min(78);
-    let height = area.height.saturating_sub(6).min(26);
-    if width < 40 || height < 14 {
+    fill(frame, area, theme.color("base"));
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.height < 12 || inner.width < 36 {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "这里有点挤喵~",
+            "把终端拉大一点，人家才摆得下收藏夹页喵~",
+        );
         return;
     }
-    let rect = Rect::new(
-        area.x + (area.width.saturating_sub(width)) / 2,
-        area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    );
-    frame.render_widget(Clear, rect);
-    fill(frame, rect, theme.color("mantle"));
+
+    // 顶栏：返回、标题、刷新喵~
+    let back_label = icons::label(icons::BACK, "返回喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
+    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::Back);
     frame.render_widget(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_type(ratatui::widgets::BorderType::Rounded)
-            .border_style(Style::default().fg(theme.color("blue"))),
-        rect,
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        }),
+        back_rect,
     );
-    let inner = Rect::new(
-        rect.x + 2,
-        rect.y + 1,
-        rect.width.saturating_sub(4),
-        rect.height.saturating_sub(2),
+    register(hits, back_rect, Action::Back);
+
+    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(refresh_x, inner.y, refresh_width, 1),
+        &refresh_label,
+        Action::Refresh,
+        false,
     );
+    let title_width = refresh_x.saturating_sub(inner.x + back_width + 2);
     frame.render_widget(
-        Paragraph::new(icons::label(icons::FOLDER_OPEN, "收藏夹喵~")).style(
+        Paragraph::new(format::truncate(
+            &format!("{} 收藏夹喵~", icons::FOLDER_OPEN),
+            title_width as usize,
+        ))
+        .style(
             Style::default()
                 .fg(theme.color("text"))
                 .add_modifier(Modifier::BOLD),
         ),
-        Rect::new(inner.x, inner.y, inner.width, 1),
+        Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
     );
-    let subtitle = match app.star_folder_target.as_deref() {
-        Some(target) => format!(
-            "正在归类：{}  ·  Space 把仓库放进/移出收藏夹，Enter 只看选中的收藏夹喵~",
-            format::truncate(target, 28)
-        ),
-        None => "管理收藏的仓库分类喵~ Space 归类，Enter 只看选中的收藏夹喵~".to_string(),
-    };
+
+    // ── Hero 圆角卡片：统计、输入框和小抄都住这里喵~ ─────────
+    let accent = theme.color("mauve");
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 6);
+    fill(frame, hero, theme.color("mantle"));
     frame.render_widget(
-        Paragraph::new(format::truncate(&subtitle, inner.width as usize))
-            .style(Style::default().fg(theme.color("subtext0"))),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
+    );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+    let selected = app
+        .star_folders_selected
+        .min(app.star_folders_len().saturating_sub(1));
+    let folder_count = app.config.star_folders.len();
+    let pill_text = format!("{} {folder_count} 个收藏夹", icons::FOLDER_OPEN);
+    let pill_width = format::text_width(&pill_text) + 2;
+    let selected_name = format::clean_text(&app.star_folder_name(selected));
+    let target_extra = app
+        .star_folder_target
+        .as_deref()
+        .map(|target| format::text_width(&format!("{} {}", icons::REPO, target)) + 4)
+        .unwrap_or(0);
+    let name_budget = (hero_width as usize)
+        .saturating_sub(pill_width + 3 + target_extra)
+        .max(6);
+    let mut heading = vec![
+        Span::styled(
+            format!(" {pill_text} "),
+            Style::default()
+                .bg(accent)
+                .fg(theme.on_accent())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            format::truncate(&selected_name, name_budget),
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some(target) = app.star_folder_target.as_deref() {
+        heading.push(Span::raw("  "));
+        heading.push(Span::styled(
+            format!(
+                " {} {} ",
+                icons::REPO,
+                format::truncate(&format::clean_text(target), 22)
+            ),
+            Style::default()
+                .fg(theme.color("blue"))
+                .bg(theme.color("surface1")),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(heading)),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
     );
 
-    let list_top = inner.y + 3;
-    let list_height = inner.height.saturating_sub(7).max(1);
-    let list_area = Rect::new(inner.x, list_top, inner.width, list_height);
-    let len = app.star_folders_len();
-    if len > 0 {
-        let rows = list_height as usize;
-        let selected = app.star_folders_selected.min(len - 1);
-        let start = selected
-            .saturating_sub(rows.saturating_sub(1))
-            .min(len.saturating_sub(rows));
-        let end = (start + rows).min(len);
-        for (offset, index) in (start..end).enumerate() {
-            let y = list_area.y + offset as u16;
-            let row = Rect::new(list_area.x, y, list_area.width, 1);
-            let action = Action::SelectStarFolder(index);
-            let active_filter = app.star_folder_is_active_filter(index);
-            let hovered = app.hover.as_ref() == Some(&action);
-            if index == selected {
-                fill(frame, row, theme.color("surface1"));
-            } else if active_filter || hovered {
-                fill(frame, row, theme.color("surface0"));
-            }
-            if active_filter {
-                fill(
-                    frame,
-                    Rect::new(row.x, row.y, 1, 1),
-                    theme.color("blue"),
-                );
-            }
-            let icon = if index == 0 {
-                icons::STAR
-            } else {
-                icons::FOLDER_OPEN
-            };
-            let icon_color = match index {
-                0 => theme.color("blue"),
-                1 => theme.color("overlay0"),
-                _ => theme.color("mauve"),
-            };
-            let mut spans = vec![Span::styled(
-                format!("{icon} "),
-                Style::default().fg(icon_color),
-            )];
-            if index >= 2 && app.star_folder_target.is_some() {
-                let checked = app.star_folder_target_in(index);
-                spans.push(Span::styled(
-                    format!(
-                        "{} ",
-                        if checked {
-                            icons::CHECK_SQUARE
-                        } else {
-                            icons::SQUARE
-                        }
-                    ),
-                    Style::default().fg(if checked {
-                        theme.color("green")
-                    } else {
-                        theme.color("overlay0")
-                    }),
-                ));
-            } else {
-                spans.push(Span::raw("  "));
-            }
-            let name = match index {
-                0 => "全部收藏".to_string(),
-                1 => "未分类".to_string(),
-                _ => app
-                    .config
-                    .star_folders
-                    .get(index - 2)
-                    .map(|folder| folder.name.clone())
-                    .unwrap_or_default(),
-            };
-            let marker = if active_filter { " · 当前" } else { "" };
-            let name_width = row.width.saturating_sub(16) as usize;
-            let name_style = if active_filter || index == selected {
-                Style::default()
-                    .fg(theme.color("text"))
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.color("subtext0"))
-            };
-            spans.push(Span::styled(
-                format::truncate(&format!("{}{marker}", format::clean_text(&name)), name_width),
-                name_style,
-            ));
-            frame.render_widget(
-                Paragraph::new(Line::from(spans)),
-                Rect::new(row.x + 2, row.y, row.width.saturating_sub(2), 1),
-            );
-            let count = format!("{} 个喵~", app.star_folder_membership_count(index));
-            frame.render_widget(
-                Paragraph::new(count)
-                    .alignment(Alignment::Right)
-                    .style(Style::default().fg(if active_filter {
-                        theme.color("blue")
-                    } else {
-                        theme.color("overlay0")
-                    })),
-                Rect::new(row.x, row.y, row.width.saturating_sub(2), 1),
-            );
-            register(hits, row, action);
-        }
+    let (total, languages, stars) = app.starred_stats();
+    let uncategorized = app.star_folder_membership_count(1);
+    let mut stats = format!(
+        "共 {total} 个收藏  ·  未分类 {uncategorized} 个  ·  {languages} 种语言  ·  {} 星标",
+        format::human_count(stars)
+    );
+    if app.star_folder_filter_active() {
+        stats.push_str(&format!(
+            "  ·  收藏页筛选：{}",
+            format::clean_text(&app.star_folder_filter_label())
+        ));
     }
+    if app.starred_loading {
+        stats.push_str(&format!("  ·  {} 刷新中", app.spinner()));
+    }
+    frame.render_widget(
+        Paragraph::new(format::truncate(&stats, hero_width as usize))
+            .style(Style::default().fg(theme.color("subtext0"))),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
+    );
 
-    let buttons_y = inner.y + inner.height.saturating_sub(1);
-    let hint_y = buttons_y.saturating_sub(1);
-    let error_y = buttons_y.saturating_sub(2);
-    let input_y = buttons_y.saturating_sub(3);
-
+    let input_y = hero.y + 3;
     if let Some(edit) = app.star_folder_editing.clone() {
         let label = match edit {
             StarFolderEdit::New => "新建收藏夹喵~",
@@ -1437,20 +1426,22 @@ fn draw_star_folders_overlay(
         };
         let label_width = format::text_width(label) as u16;
         frame.render_widget(
-            Paragraph::new(format::truncate(label, inner.width as usize))
+            Paragraph::new(format::truncate(label, hero_width as usize))
                 .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(inner.x, input_y, inner.width, 1),
+            Rect::new(hero_x, input_y, hero_width, 1),
         );
-        let field_x = inner.x + label_width.saturating_add(2);
-        let field_width = inner.width.saturating_sub(label_width.saturating_add(2));
+        let field_x = hero_x + label_width.saturating_add(2);
+        let field_width = hero_width.saturating_sub(label_width.saturating_add(2));
         if field_width > 0 {
             let field_rect = Rect::new(field_x, input_y, field_width, 1);
             fill(frame, field_rect, theme.color("surface1"));
             let empty = app.star_folder_input.is_empty();
+            let (shown, cursor_offset) =
+                visible_input(&app.star_folder_input, true, field_width);
             let shown = if empty {
                 "收藏夹名字喵~".to_string()
             } else {
-                format::truncate(&app.star_folder_input.value, field_width as usize)
+                shown
             };
             frame.render_widget(
                 Paragraph::new(shown).style(if empty {
@@ -1463,81 +1454,569 @@ fn draw_star_folders_overlay(
             let cursor_x = if empty {
                 field_x
             } else {
-                field_x + (app.star_folder_input.cursor as u16).min(field_width.saturating_sub(1))
+                field_x
+                    + cursor_offset.min(field_width.saturating_sub(1))
             };
             frame.set_cursor_position(Position::new(cursor_x, input_y));
         }
     } else if let Some(target) = app.star_folder_target.as_deref() {
         frame.render_widget(
             Paragraph::new(format::truncate(
-                &format!("{} 当前仓库：{}喵~", icons::REPO, format::clean_text(target)),
-                inner.width as usize,
+                &format!(
+                    "{} 当前仓库：{}喵~",
+                    icons::REPO,
+                    format::clean_text(target)
+                ),
+                hero_width as usize,
             ))
             .style(Style::default().fg(theme.color("subtext0"))),
-            Rect::new(inner.x, input_y, inner.width, 1),
+            Rect::new(hero_x, input_y, hero_width, 1),
         );
     } else {
         frame.render_widget(
             Paragraph::new(format::truncate(
                 "先在收藏页选一个仓库，再回来把它放进收藏夹喵~",
-                inner.width as usize,
+                hero_width as usize,
             ))
             .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(inner.x, input_y, inner.width, 1),
+            Rect::new(hero_x, input_y, hero_width, 1),
         );
     }
 
+    let hint_y = hero.y + 4;
     if let Some(error) = app.star_folder_error.as_deref() {
         frame.render_widget(
-            Paragraph::new(format::truncate(error, inner.width as usize))
+            Paragraph::new(format::truncate(error, hero_width as usize))
                 .style(Style::default().fg(theme.color("red"))),
-            Rect::new(inner.x, error_y, inner.width, 1),
+            Rect::new(hero_x, hint_y, hero_width, 1),
         );
     } else if app.star_folder_editing.is_some() {
         frame.render_widget(
             Paragraph::new(format::truncate(
-                "Enter 保存 · Esc 取消 · 最多 32 个字喵~",
-                inner.width as usize,
+                "Enter 保存  ·  Esc 取消  ·  最多 32 个字喵~",
+                hero_width as usize,
             ))
             .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(inner.x, error_y, inner.width, 1),
+            Rect::new(hero_x, hint_y, hero_width, 1),
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "j/k 挑收藏夹  ·  n 新建  ·  e 改名  ·  d 删除  ·  Space 归类/移出  ·  Enter 只看  ·  r 刷新喵~",
+                hero_width as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(hero_x, hint_y, hero_width, 1),
         );
     }
-    frame.render_widget(
-        Paragraph::new(format::truncate(
-            "j/k 挑  n 新建  e 改名  d 删除  Space 归类/移出  Enter 只看这个  Esc 关掉喵~",
-            inner.width as usize,
-        ))
-        .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(inner.x, hint_y, inner.width, 1),
-    );
 
-    let mut x = inner.x;
-    for (label, action, primary) in [
-        ("新建喵~", Action::StartNewStarFolder, false),
-        ("归类喵~", Action::ToggleStarFolderTarget, false),
-        ("只看喵~", Action::ApplyStarFolder, true),
-        ("改名喵~", Action::StartRenameStarFolder, false),
-        ("删除喵~", Action::DeleteStarFolder, false),
-        ("关掉喵~", Action::CloseOverlay, false),
-    ] {
-        let button_width = format::text_width(label) as u16 + 4;
-        if x + button_width > inner.x + inner.width {
+    // ── 左右圆角面板：收藏夹列表 + 速览喵~ ───────────────
+    let content_top = hero.y + hero.height + 1;
+    let content = Rect::new(
+        inner.x,
+        content_top,
+        inner.width,
+        (inner.y + inner.height).saturating_sub(content_top),
+    );
+    if content.height < 5 {
+        return;
+    }
+    let left_width = if content.width >= 96 {
+        (content.width * 2 / 5).max(34)
+    } else if content.width >= 64 {
+        content.width / 2
+    } else {
+        content.width
+    };
+    let right_width = if left_width < content.width {
+        content.width.saturating_sub(left_width + 2)
+    } else {
+        0
+    };
+    let left = Rect::new(content.x, content.y, left_width, content.height);
+    app.layout.list = left;
+    draw_star_folder_list(frame, app, theme, left, hits);
+    if right_width >= 24 {
+        let right = Rect::new(
+            content.x + left_width + 2,
+            content.y,
+            right_width,
+            content.height,
+        );
+        app.layout.detail = right;
+        draw_star_folder_preview(frame, app, theme, right, hits);
+    }
+}
+
+/// 左边一列收藏夹：每项两行，和提交列表同款节奏喵~
+fn draw_star_folder_list(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    if area.width < 12 || area.height < 3 {
+        return;
+    }
+    let len = app.star_folders_len();
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::FOLDER_OPEN),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "收藏夹列表喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {len} 项 "),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    if inner.height < 2 || inner.width < 8 || len == 0 {
+        return;
+    }
+    let body = Rect::new(
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
+    );
+    let footer_height = if body.height >= 5 { 1 } else { 0 };
+    let list_height = body.height.saturating_sub(footer_height);
+    let rows = (list_height / 2).max(1) as usize;
+    let selected = app.star_folders_selected.min(len - 1);
+    let start = selected
+        .saturating_sub(rows.saturating_sub(1))
+        .min(len.saturating_sub(rows));
+    let end = (start + rows).min(len);
+    let hovered = app.hover.clone();
+    for (offset, index) in (start..end).enumerate() {
+        let y = body.y + offset as u16 * 2;
+        if y + 1 >= body.y + list_height {
             break;
         }
-        draw_button(
-            frame,
-            app,
-            theme,
-            hits,
-            Rect::new(x, buttons_y, button_width, 1),
-            label,
-            action,
-            primary,
+        let rect = Rect::new(body.x, y, body.width, 2);
+        let action = Action::SelectStarFolder(index);
+        let active_filter = app.star_folder_is_active_filter(index);
+        let is_selected = index == selected;
+        if is_selected {
+            fill(frame, rect, theme.color("surface0"));
+            fill(
+                frame,
+                Rect::new(rect.x, rect.y, 1, rect.height),
+                theme.color("mauve"),
+            );
+        } else if hovered.as_ref() == Some(&action) {
+            fill(frame, rect, theme.color("surface1"));
+        }
+        let icon = if index == 0 {
+            icons::STAR
+        } else {
+            icons::FOLDER_OPEN
+        };
+        let icon_color = match index {
+            0 => theme.color("blue"),
+            1 => theme.color("overlay0"),
+            _ => theme.color("mauve"),
+        };
+        let mut spans = vec![Span::styled(
+            format!("{icon} "),
+            Style::default().fg(icon_color),
+        )];
+        if index >= 2 && app.star_folder_target.is_some() {
+            let checked = app.star_folder_target_in(index);
+            spans.push(Span::styled(
+                format!(
+                    "{} ",
+                    if checked {
+                        icons::CHECK_SQUARE
+                    } else {
+                        icons::SQUARE
+                    }
+                ),
+                Style::default().fg(if checked {
+                    theme.color("green")
+                } else {
+                    theme.color("overlay0")
+                }),
+            ));
+        } else {
+            spans.push(Span::raw("  "));
+        }
+        let name = format::clean_text(&app.star_folder_name(index));
+        let marker = if active_filter { "  · 当前" } else { "" };
+        let name_style = if active_filter || is_selected {
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        };
+        spans.push(Span::styled(
+            format::truncate(
+                &format!("{name}{marker}"),
+                rect.width.saturating_sub(6) as usize,
+            ),
+            name_style,
+        ));
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect::new(rect.x + 2, y, rect.width.saturating_sub(2), 1),
         );
-        x += button_width + 1;
+
+        let count = app.star_folder_membership_count(index);
+        let mut meta = match index {
+            0 => format!("全部收藏 · {count} 个仓库"),
+            1 => format!("未分类 · {count} 个仓库"),
+            _ => format!("包含 {count} 个收藏仓库"),
+        };
+        if index >= 2 && app.star_folder_target.is_some() {
+            if app.star_folder_target_in(index) {
+                meta.push_str(&format!("  ·  {} 已归类", icons::CHECK_CIRCLE));
+            } else {
+                meta.push_str(&format!("  ·  {} 未归类", icons::SQUARE));
+            }
+        } else if active_filter {
+            meta.push_str("  ·  当前筛选");
+        }
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &format!("   {meta}"),
+                rect.width.saturating_sub(2) as usize,
+            ))
+            .style(Style::default().fg(if active_filter {
+                theme.color("blue")
+            } else {
+                theme.color("overlay0")
+            })),
+            Rect::new(rect.x + 2, y + 1, rect.width.saturating_sub(2), 1),
+        );
+        register(hits, rect, action);
     }
-    app.layout.overlay = rect;
+
+    if footer_height > 0 {
+        let footer = if let Some(target) = app.star_folder_target.as_deref() {
+            format!(
+                "当前仓库：{}喵~",
+                format::clean_text(target)
+            )
+        } else {
+            format!(
+                "共 {} 个收藏夹 · 在收藏页按 m 随时回来喵~",
+                app.config.star_folders.len()
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                &footer,
+                body.width.saturating_sub(2) as usize,
+            ))
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(body.x, body.y + body.height - 1, body.width, 1),
+        );
+    }
+}
+
+/// 右边速览：选中收藏夹的说明、成员仓库和快捷按钮喵~
+fn draw_star_folder_preview(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<HitBox>,
+) {
+    if area.width < 18 || area.height < 4 {
+        return;
+    }
+    let index = app
+        .star_folders_selected
+        .min(app.star_folders_len().saturating_sub(1));
+    let name = app.star_folder_name(index);
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::FOLDER_OPEN),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                format::truncate(
+                    &format!("{} 喵~", format::clean_text(&name)),
+                    area.width.saturating_sub(10) as usize,
+                ),
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                " 速览 ",
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    if inner.height < 4 || inner.width < 10 {
+        return;
+    }
+    let x = inner.x + 1;
+    let width = inner.width.saturating_sub(2);
+    let bottom = inner.y + inner.height;
+    let reserved = if inner.height >= 8 {
+        2
+    } else if inner.height >= 5 {
+        1
+    } else {
+        0
+    };
+    let list_bottom = bottom.saturating_sub(reserved);
+    let mut y = inner.y;
+
+    let active_filter = app.star_folder_is_active_filter(index);
+    let icon = if index == 0 {
+        icons::STAR
+    } else {
+        icons::FOLDER_OPEN
+    };
+    let icon_color = match index {
+        0 => theme.color("blue"),
+        1 => theme.color("overlay0"),
+        _ => theme.color("mauve"),
+    };
+    let mut heading = vec![
+        Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
+        Span::styled(
+            format::truncate(
+                &format::clean_text(&name),
+                width.saturating_sub(12) as usize,
+            ),
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if active_filter {
+        heading.push(Span::raw(" "));
+        heading.push(Span::styled(
+            " 当前筛选 ",
+            Style::default()
+                .bg(theme.color("blue"))
+                .fg(theme.on_accent())
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if y < list_bottom {
+        frame.render_widget(
+            Paragraph::new(Line::from(heading)),
+            Rect::new(x, y, width, 1),
+        );
+        y += 1;
+    }
+
+    let description = match index {
+        0 => "全部收藏的仓库都乖乖排在这里喵~",
+        1 => "还没有放进任何收藏夹的仓库喵~",
+        _ => "这个收藏夹里收着的仓库名单喵~",
+    };
+    if y < list_bottom {
+        frame.render_widget(
+            Paragraph::new(format::truncate(description, width as usize))
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(x, y, width, 1),
+        );
+        y += 1;
+    }
+
+    let count = app.star_folder_membership_count(index);
+    let mut stat = format!("{count} 个收藏仓库");
+    if let Some(target) = app.star_folder_target.as_deref() {
+        let target_short = format::truncate(&format::clean_text(target), 24);
+        if index >= 2 {
+            let inside = app.star_folder_target_in(index);
+            stat.push_str(&format!(
+                "  ·  当前仓库{}：{target_short}",
+                if inside { "已包含" } else { "未包含" }
+            ));
+        } else {
+            stat.push_str(&format!("  ·  当前仓库：{target_short}"));
+        }
+    }
+    if y < list_bottom {
+        frame.render_widget(
+            Paragraph::new(format::truncate(&stat, width as usize))
+                .style(Style::default().fg(theme.color("subtext0"))),
+            Rect::new(x, y, width, 1),
+        );
+        y += 1;
+    }
+
+    let list_top = (y + 1).min(list_bottom);
+    let list_height = list_bottom.saturating_sub(list_top);
+    if list_height > 0 {
+        let repos = app.star_folder_repos(index);
+        let target = app.star_folder_target.clone();
+        if repos.is_empty() {
+            let (title, detail) = match index {
+                0 => (
+                    "还没有收藏的仓库喵~",
+                    "去逛逛仓库，按 f 点颗星星吧喵~",
+                ),
+                1 => (
+                    "未分类里空空的喵~",
+                    "每一颗收藏都乖乖住进收藏夹啦喵~",
+                ),
+                _ => (
+                    "这个收藏夹还空空的喵~",
+                    "在收藏页挑个仓库，回来按 Space 放进来喵~",
+                ),
+            };
+            draw_center_message(
+                frame,
+                theme,
+                Rect::new(x, list_top, width, list_height),
+                title,
+                detail,
+            );
+        } else {
+            let show_more = repos.len() > list_height as usize && list_height > 1;
+            let max_rows = if show_more {
+                list_height as usize - 1
+            } else {
+                list_height as usize
+            };
+            let shown = repos.len().min(max_rows);
+            for (offset, repo) in repos.iter().take(shown).enumerate() {
+                let row_y = list_top + offset as u16;
+                let row = Rect::new(x, row_y, width, 1);
+                let full_name = repo.display_full_name();
+                let is_target = target
+                    .as_deref()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(&full_name));
+                if is_target {
+                    fill(frame, row, theme.color("surface0"));
+                }
+                let target_width = if is_target {
+                    format::text_width(&format!("{} 目标 ", icons::CHECK_CIRCLE)) as u16
+                } else {
+                    0
+                };
+                let meta = format!(
+                    "{} · {} {}",
+                    repo.language_label(),
+                    icons::STAR,
+                    format::human_count(repo.stargazers_count)
+                );
+                let meta_width = format::text_width(&meta) as u16;
+                let prefix_width = 2 + target_width;
+                let show_meta = width >= prefix_width + meta_width + 4;
+                let name_budget = width
+                    .saturating_sub(
+                        prefix_width + if show_meta { meta_width + 2 } else { 0 },
+                    )
+                    .max(4) as usize;
+                let name_style = if is_target {
+                    Style::default()
+                        .fg(theme.color("text"))
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.color("text"))
+                };
+                let mut spans = vec![Span::styled(
+                    format!("{} ", icons::REPO),
+                    Style::default().fg(if is_target {
+                        theme.color("mauve")
+                    } else {
+                        theme.color("overlay0")
+                    }),
+                )];
+                if is_target {
+                    spans.push(Span::styled(
+                        format!("{} 目标 ", icons::CHECK_CIRCLE),
+                        Style::default()
+                            .fg(theme.color("green"))
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+                spans.push(Span::styled(
+                    format::truncate(
+                        &format::clean_text(&full_name),
+                        name_budget,
+                    ),
+                    name_style,
+                ));
+                frame.render_widget(Paragraph::new(Line::from(spans)), row);
+                if show_meta {
+                    frame.render_widget(
+                        Paragraph::new(format::truncate(&meta, width as usize))
+                            .alignment(Alignment::Right)
+                            .style(Style::default().fg(theme.color("overlay0"))),
+                        row,
+                    );
+                }
+            }
+            if show_more {
+                let remaining = repos.len().saturating_sub(shown);
+                frame.render_widget(
+                    Paragraph::new(format::truncate(
+                        &format!("... 还有 {remaining} 个喵~"),
+                        width as usize,
+                    ))
+                    .style(Style::default().fg(theme.color("overlay0"))),
+                    Rect::new(x, list_top + max_rows as u16, width, 1),
+                );
+            }
+        }
+    }
+
+    if reserved >= 1 && inner.height >= 5 {
+        let buttons_y = bottom - 1;
+        let mut bx = x;
+        for (label, action, primary) in [
+            ("新建喵~", Action::StartNewStarFolder, false),
+            ("归类喵~", Action::ToggleStarFolderTarget, false),
+            ("只看喵~", Action::ApplyStarFolder, true),
+            ("改名喵~", Action::StartRenameStarFolder, false),
+            ("删除喵~", Action::DeleteStarFolder, false),
+        ] {
+            let button_width = format::text_width(label) as u16 + 4;
+            if bx.saturating_add(button_width) > x + width {
+                break;
+            }
+            draw_button(
+                frame,
+                app,
+                theme,
+                hits,
+                Rect::new(bx, buttons_y, button_width, 1),
+                label,
+                action,
+                primary,
+            );
+            bx += button_width + 1;
+        }
+        if reserved >= 2 {
+            let hint_y = buttons_y.saturating_sub(1);
+            frame.render_widget(
+                Paragraph::new(format::truncate(
+                    "Space 归类/移出当前仓库 · Enter 只看选中收藏夹并回收藏页喵~",
+                    width as usize,
+                ))
+                .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(x, hint_y, width, 1),
+            );
+        }
+    }
 }
 
 fn draw_search_page(
