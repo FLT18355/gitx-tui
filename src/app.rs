@@ -1920,6 +1920,7 @@ pub struct App {
     pub issue_action_loading: bool,
     pub issue_pr_files: Vec<PullFile>,
     pub issue_pr_files_loading: Option<u64>,
+    pub issue_pr_files_fetched_at: Option<i64>,
     pub issue_pr_files_scroll: u16,
     pub gists: Vec<Gist>,
     pub gists_loading: bool,
@@ -2396,6 +2397,7 @@ impl App {
             issue_action_loading: false,
             issue_pr_files: Vec::new(),
             issue_pr_files_loading: None,
+            issue_pr_files_fetched_at: None,
             issue_pr_files_scroll: 0,
             gists: Vec::new(),
             gists_loading: false,
@@ -4491,6 +4493,24 @@ impl App {
                         if let Some(issue) = self.issue_open.as_mut() {
                             issue.comments = issue.comments.saturating_add(1);
                         }
+                        // 评论和计数都要写回缓存，不然重进详情又会看到旧的喵~
+                        if let Some(issue) = self.issue_open.as_ref() {
+                            let _ = self
+                                .cache
+                                .save(&issue_detail_cache_key(&name, number), issue);
+                        }
+                        let _ = self.cache.save(
+                            &issue_comments_cache_key(&name, number),
+                            &self.issue_comments,
+                        );
+                        if let Some(item) = self.issues.iter_mut().find(|item| item.number == number)
+                        {
+                            item.comments = item.comments.saturating_add(1);
+                        }
+                        let _ = self
+                            .cache
+                            .save(&issues_cache_key(&name, self.issue_state), &self.issues);
+                        self.refresh_cache_stats();
                         self.issue_scroll = u16::MAX;
                         self.set_status(StatusKind::Ok, "评论发出去啦喵~");
                     }
@@ -4519,11 +4539,19 @@ impl App {
                         {
                             *item = issue.clone();
                         }
+                        // 详情缓存也要跟着改，不然缓存还没过期时会翻出旧状态喵~
+                        let _ = self
+                            .cache
+                            .save(&issue_detail_cache_key(&name, number), &issue);
                         self.set_status(
                             StatusKind::Ok,
                             &format!("议题 #{} 现在是「{}」喵~", number, issue.state_label()),
                         );
                         self.issue_open = Some(issue);
+                        self.fetch_issue_timeline(true);
+                        let _ = self
+                            .cache
+                            .save(&issues_cache_key(&name, self.issue_state), &self.issues);
                         self.fetch_issues(true);
                     }
                     Err(error) => self.set_status(StatusKind::Error, &error),
@@ -4548,8 +4576,13 @@ impl App {
                 }
                 match result {
                     Ok(files) => {
+                        let _ = self
+                            .cache
+                            .save(&pull_files_cache_key(&name, number), &files);
                         self.issue_pr_files = files;
+                        self.issue_pr_files_fetched_at = Some(now_epoch());
                         self.issue_pr_files_scroll = 0;
+                        self.refresh_cache_stats();
                     }
                     Err(error) => {
                         if self.page == Page::IssueDetail {
@@ -4576,9 +4609,31 @@ impl App {
                 match result {
                     Ok(message) => {
                         self.set_status(StatusKind::Ok, &format!("{message} 喵~"));
+                        // 合并完马上把本地状态抹成已合并，列表也跟着刷新喵~
+                        if let Some(issue) = self.issue_open.as_mut() {
+                            issue.state = "closed".to_string();
+                            if let Some(link) = issue.pull_request.as_mut() {
+                                link.merged_at = Some("merged".to_string());
+                            }
+                        }
+                        for issue in self.issues.iter_mut().filter(|item| item.number == number) {
+                            issue.state = "closed".to_string();
+                            if let Some(link) = issue.pull_request.as_mut() {
+                                link.merged_at = Some("merged".to_string());
+                            }
+                        }
+                        if let Some(issue) = self.issue_open.as_ref() {
+                            let _ = self
+                                .cache
+                                .save(&issue_detail_cache_key(&name, number), issue);
+                        }
+                        let _ = self
+                            .cache
+                            .save(&issues_cache_key(&name, self.issue_state), &self.issues);
+                        self.fetch_issues(true);
                         self.fetch_issue_detail(true);
                         self.fetch_issue_timeline(true);
-                        self.fetch_pull_files();
+                        self.fetch_pull_files(true);
                     }
                     Err(error) => self.set_status(StatusKind::Error, &error),
                 }
@@ -5315,7 +5370,12 @@ impl App {
 
     fn context_repo(&self) -> Option<Repo> {
         match self.page {
-            Page::Repo | Page::ReleaseDetail | Page::Tags => {
+            Page::Tags => self
+                .tag_repo
+                .clone()
+                .or_else(|| self.page_repo.clone())
+                .or_else(|| self.detail.clone()),
+            Page::Repo | Page::ReleaseDetail => {
                 self.page_repo.clone().or_else(|| self.detail.clone())
             }
             Page::Actions | Page::ActionRunDetail | Page::ActionJobLog => self
@@ -6492,7 +6552,9 @@ impl App {
             self.issues.clear();
             self.issues_fetched_at = None;
             self.issue_selected = 0;
+            self.issue_filter = TextInput::new("");
         }
+        self.issue_filter_focus = false;
         self.issue_repo = Some(repo);
         self.issue_kind = kind;
         self.return_page = return_page_when_opening(self.page, self.return_page);
@@ -6560,10 +6622,17 @@ impl App {
             .enumerate()
             .filter(|(_, issue)| self.issue_kind.matches(issue))
             .filter(|(_, issue)| {
-                query.is_empty()
-                    || issue.title.to_lowercase().contains(&query)
+                if query.is_empty() {
+                    return true;
+                }
+                let number = format!("#{}", issue.number);
+                issue.title.to_lowercase().contains(&query)
                     || issue.author().to_lowercase().contains(&query)
                     || issue.labels_label().to_lowercase().contains(&query)
+                    || number == query
+                    || number[1..] == query
+                    || issue.state_label().to_lowercase().contains(&query)
+                    || issue.kind_label().to_lowercase().contains(&query)
             })
             .map(|(index, _)| index)
             .collect()
@@ -9918,6 +9987,10 @@ impl App {
         self.tag_repo = Some(repo.clone());
         self.return_page = return_page_when_opening(self.page, self.return_page);
         self.page = Page::Tags;
+        self.search_focus = false;
+        self.list_filter_focus = false;
+        self.release_filter_focus = false;
+        self.issue_filter_focus = false;
         self.load_tags_cache();
         self.fetch_tags(false);
     }
@@ -13879,6 +13952,12 @@ impl App {
             }
             return;
         }
+        if self.page == Page::Tags {
+            if layout.contains(layout.list, x, y) && delta != 0 {
+                self.move_tag_selection(delta.signum());
+            }
+            return;
+        }
         if self.page == Page::IssueDetail {
             if delta != 0 {
                 self.issue_scroll_by(3 * delta.signum());
@@ -15086,6 +15165,7 @@ impl App {
         self.issue_comments.clear();
         self.issue_timeline.clear();
         self.issue_pr_files.clear();
+        self.issue_pr_files_fetched_at = None;
         self.issue_comment_input = TextInput::new("");
         self.issue_comment_focus = false;
         self.issue_comment_saving = false;
@@ -15097,7 +15177,7 @@ impl App {
         self.fetch_issue_comments(false);
         self.fetch_issue_timeline(false);
         if issue.is_pull_request() {
-            self.fetch_pull_files();
+            self.fetch_pull_files(false);
         }
     }
 
@@ -15124,6 +15204,13 @@ impl App {
             .load::<Vec<IssueTimelineEvent>>(&issue_timeline_cache_key(&name, number))
         {
             self.issue_timeline = cached.data;
+        }
+        if let Some(cached) = self
+            .cache
+            .load::<Vec<PullFile>>(&pull_files_cache_key(&name, number))
+        {
+            self.issue_pr_files = cached.data;
+            self.issue_pr_files_fetched_at = Some(cached.fetched_at);
         }
     }
 
@@ -15220,15 +15307,26 @@ impl App {
         });
     }
 
-    fn fetch_pull_files(&mut self) {
+    fn fetch_pull_files(&mut self, force: bool) {
         let (Some(repo), Some(number)) = (self.issue_repo.clone(), self.issue_open_number) else {
             return;
         };
         if self.issue_pr_files_loading == Some(number) {
             return;
         }
-        self.issue_pr_files_loading = Some(number);
         let name = repo.display_full_name();
+        // PR 文件比较重，缓存还没过期就先用缓存喵~
+        if !force
+            && let Some(cached) = self
+                .cache
+                .load::<Vec<PullFile>>(&pull_files_cache_key(&name, number))
+            && cached.is_fresh(self.config.detail_ttl_secs)
+        {
+            self.issue_pr_files = cached.data;
+            self.issue_pr_files_fetched_at = Some(cached.fetched_at);
+            return;
+        }
+        self.issue_pr_files_loading = Some(number);
         let private = repo.private;
         let tx = self.tx.clone();
         let client = self.client.clone();
@@ -15247,7 +15345,7 @@ impl App {
         self.fetch_issue_comments(true);
         self.fetch_issue_timeline(true);
         if self.issue_open.as_ref().is_some_and(Issue::is_pull_request) {
-            self.fetch_pull_files();
+            self.fetch_pull_files(true);
         }
     }
 
@@ -15294,6 +15392,14 @@ impl App {
         let Some(issue) = self.issue_open.clone() else {
             return;
         };
+        if issue.is_merged() {
+            self.set_status(StatusKind::Info, "已经合并的合并请求改不了状态喵~");
+            return;
+        }
+        if !self.client.token_present() {
+            self.set_status(StatusKind::Info, "还没有登录 GitHub，改不了议题状态哦喵~");
+            return;
+        }
         let (Some(repo), Some(number)) = (self.issue_repo.clone(), self.issue_open_number) else {
             return;
         };
@@ -15327,6 +15433,10 @@ impl App {
         }
         if issue.is_merged() || issue.state != "open" {
             self.set_status(StatusKind::Info, "这个合并请求已经结束啦喵~");
+            return;
+        }
+        if !self.client.token_present() {
+            self.set_status(StatusKind::Info, "还没有登录 GitHub，合并不了喵~");
             return;
         }
         self.overlay = Some(Overlay::MergePr);
@@ -15363,18 +15473,20 @@ impl App {
 
     pub fn handle_issue_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Esc => {
-                if self.issue_comment_focus {
-                    self.issue_comment_focus = false;
-                } else {
-                    self.go_back();
-                }
-            }
-            KeyCode::Char('c') if !self.issue_comment_focus => self.start_issue_comment(),
-            KeyCode::Char('x') if !self.issue_comment_focus => self.toggle_issue_state(),
-            KeyCode::Char('M') if !self.issue_comment_focus => self.open_merge_confirm(),
-            KeyCode::Char('o') if !self.issue_comment_focus => self.open_issue_browser(),
-            KeyCode::Char('r') if !self.issue_comment_focus => self.refresh_issue_detail(),
+            KeyCode::Esc => self.go_back(),
+            KeyCode::Char('q') => self.quit(),
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
+            KeyCode::Char('c') | KeyCode::Enter => self.start_issue_comment(),
+            KeyCode::Char('x') => self.toggle_issue_state(),
+            KeyCode::Char('M') => self.open_merge_confirm(),
+            KeyCode::Char('o') => self.open_issue_browser(),
+            KeyCode::Char('r') => self.refresh_issue_detail(),
+            KeyCode::Up | KeyCode::Char('k') => self.issue_scroll_by(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.issue_scroll_by(1),
+            KeyCode::PageUp => self.issue_scroll_by(-10),
+            KeyCode::PageDown => self.issue_scroll_by(10),
+            KeyCode::Home | KeyCode::Char('g') => self.issue_scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => self.issue_scroll = self.issue_scroll_max,
             _ => {}
         }
     }
@@ -15812,6 +15924,9 @@ impl App {
             return;
         }
         if self.page == Page::IssueDetail && self.issue_comment_focus {
+            if self.issue_comment_saving {
+                return;
+            }
             match key.code {
                 KeyCode::Esc => self.issue_comment_focus = false,
                 KeyCode::Enter => self.issue_comment_input.insert('\n'),
@@ -15827,17 +15942,9 @@ impl App {
             return;
         }
         if self.page == Page::IssueDetail {
-            match key.code {
-                KeyCode::Char('c')
-                | KeyCode::Char('x')
-                | KeyCode::Char('M')
-                | KeyCode::Char('o')
-                | KeyCode::Char('r') => {
-                    self.handle_issue_key(key);
-                    return;
-                }
-                _ => {}
-            }
+            // 详情页自己吃掉所有键，免得按 s / b 时意外跳去搜索或分支页喵~
+            self.handle_issue_key(key);
+            return;
         }
         if self.page == Page::LocalClones {
             match key.code {
@@ -16605,8 +16712,11 @@ impl App {
             match key.code {
                 KeyCode::Esc => self.go_back(),
                 KeyCode::Char('q') => self.quit(),
+                KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
                 KeyCode::Char('j') | KeyCode::Down => self.move_tag_selection(1),
                 KeyCode::Char('k') | KeyCode::Up => self.move_tag_selection(-1),
+                KeyCode::PageUp => self.move_tag_selection(-5),
+                KeyCode::PageDown => self.move_tag_selection(5),
                 KeyCode::Char('g') | KeyCode::Home => self.select_tag(0),
                 KeyCode::Char('G') | KeyCode::End => {
                     self.select_tag(self.tags.len().saturating_sub(1))
@@ -16616,6 +16726,7 @@ impl App {
                 KeyCode::Char('z') => self.download_selected_tag_archive(true),
                 KeyCode::Char('Z') => self.download_selected_tag_archive(false),
                 KeyCode::Char('u') => self.copy_ssh_clone(),
+                KeyCode::Char('N') => self.copy_full_name(),
                 KeyCode::Char('r') => self.fetch_tags(true),
                 _ => {}
             }
@@ -17916,7 +18027,42 @@ impl App {
             }
             return;
         }
+        if self.overlay == Some(Overlay::NewPull) {
+            if !self.pull_saving {
+                let multiline = self.pull_field == PullField::Body;
+                let input = if self.pull_field == PullField::Title {
+                    &mut self.pull_title
+                } else {
+                    &mut self.pull_body
+                };
+                for ch in text.chars() {
+                    if ch == '\r' {
+                        continue;
+                    }
+                    if ch == '\n' && !multiline {
+                        continue;
+                    }
+                    if !ch.is_control() || ch == '\n' {
+                        input.insert(ch);
+                    }
+                }
+            }
+            return;
+        }
         if self.overlay.is_some() {
+            return;
+        }
+        if self.page == Page::IssueDetail && self.issue_comment_focus {
+            if !self.issue_comment_saving {
+                for ch in text.chars() {
+                    if ch == '\r' {
+                        continue;
+                    }
+                    if !ch.is_control() || ch == '\n' {
+                        self.issue_comment_input.insert(ch);
+                    }
+                }
+            }
             return;
         }
         if self.editing_download_dir {
@@ -18627,6 +18773,10 @@ fn issue_comments_cache_key(name: &str, number: u64) -> String {
 
 fn issue_timeline_cache_key(name: &str, number: u64) -> String {
     format!("issues_timeline_{}_{number}", key_part(name))
+}
+
+fn pull_files_cache_key(name: &str, number: u64) -> String {
+    format!("pr_files_{}_{number}", key_part(name))
 }
 
 fn notifications_cache_key(all: bool) -> String {
@@ -19539,6 +19689,115 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(app.page, Page::IssueDetail);
         assert_eq!(app.issue_open_number, Some(3));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn issue_keyword_matches_number_state_and_kind() {
+        let root = std::env::temp_dir().join(format!("gitx-issue-filter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::for_test(root.join("config"), root.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.issues = vec![
+            Issue {
+                number: 12,
+                title: "bug".to_string(),
+                state: "open".to_string(),
+                ..Default::default()
+            },
+            Issue {
+                number: 34,
+                title: "feature".to_string(),
+                state: "open".to_string(),
+                pull_request: Some(PullRequestLink::default()),
+                ..Default::default()
+            },
+        ];
+        app.issue_filter = TextInput::new("#12");
+        assert_eq!(app.issue_indices(), vec![0]);
+        app.issue_filter = TextInput::new("34");
+        assert_eq!(app.issue_indices(), vec![1]);
+        app.issue_filter = TextInput::new("合并请求");
+        assert_eq!(app.issue_indices(), vec![1]);
+        app.issue_filter = TextInput::new("打开");
+        assert_eq!(app.issue_indices(), vec![0, 1]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn issue_detail_keeps_its_keys_and_scrolls() {
+        let root = std::env::temp_dir().join(format!("gitx-issue-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::for_test(root.join("config"), root.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.page = Page::IssueDetail;
+        app.issue_open = Some(Issue {
+            number: 1,
+            title: "demo".to_string(),
+            state: "open".to_string(),
+            ..Default::default()
+        });
+        app.issue_scroll_max = 20;
+        for ch in ['s', 'b', 'i', 'C', 'm', 'L', 'a', 'n'] {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+            assert_eq!(app.page, Page::IssueDetail, "key {ch} should stay in detail");
+        }
+        app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        assert_eq!(app.issue_scroll, 10);
+        app.handle_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
+        assert_eq!(app.issue_scroll, 20);
+        app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        assert_eq!(app.issue_scroll, 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tags_scroll_moves_tags_not_hidden_repo_list() {
+        let root = std::env::temp_dir().join(format!("gitx-tags-scroll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::for_test(root.join("config"), root.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.page = Page::Tags;
+        app.return_page = Page::Repositories;
+        app.tags = (0..4)
+            .map(|index| Tag {
+                name: format!("v1.{index}"),
+                ..Default::default()
+            })
+            .collect();
+        app.tag_selected = 2;
+        app.repo_selected = 1;
+        app.layout.list = Rect::new(0, 0, 40, 10);
+        app.scroll(1, 1, -1);
+        assert_eq!(app.tag_selected, 1);
+        assert_eq!(app.repo_selected, 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn new_pull_and_comment_accept_paste() {
+        let root = std::env::temp_dir().join(format!("gitx-paste-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::for_test(root.join("config"), root.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.overlay = Some(Overlay::NewPull);
+        app.pull_field = PullField::Body;
+        app.handle_paste("第一行\n第二行");
+        assert_eq!(app.pull_body.value, "第一行\n第二行");
+        app.overlay = None;
+        app.page = Page::IssueDetail;
+        app.issue_open = Some(Issue {
+            number: 1,
+            title: "demo".to_string(),
+            ..Default::default()
+        });
+        app.issue_comment_focus = true;
+        app.handle_paste("评论一\n评论二");
+        assert_eq!(app.issue_comment_input.value, "评论一\n评论二");
         let _ = std::fs::remove_dir_all(root);
     }
 

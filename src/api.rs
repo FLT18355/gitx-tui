@@ -225,11 +225,12 @@ impl ApiClient {
     }
 
     pub fn tags(&self, full_name: &str, private: bool) -> Result<Vec<Tag>, String> {
+        // 标签多的仓库会超过一页，乖乖翻完再回来喵~
         let url = format!("{API}/repos/{full_name}/tags?per_page=100");
         if private {
-            self.get_json(&url, true)
+            self.get_pages(&url, true)
         } else {
-            self.get_public_with_fallback(&url)
+            self.get_public_pages(&url)
         }
     }
 
@@ -414,14 +415,15 @@ impl ApiClient {
         state: IssueState,
         private: bool,
     ) -> Result<Vec<Issue>, String> {
+        // 议题和 PR 混在同一份列表里，要翻完全部页才不会漏喵~
         let url = format!(
             "{API}/repos/{full_name}/issues?state={}&sort=updated&direction=desc&per_page=100",
             state.api_value()
         );
         if private {
-            self.get_json(&url, true)
+            self.get_pages(&url, true)
         } else {
-            self.get_public_with_fallback(&url)
+            self.get_public_pages(&url)
         }
     }
 

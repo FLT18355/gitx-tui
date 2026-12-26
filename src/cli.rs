@@ -1,3 +1,4 @@
+use crate::model::IssueState;
 use crate::paint::{self, Paint};
 use crate::theme::{FLAVORS, is_valid_name};
 use std::path::PathBuf;
@@ -47,9 +48,21 @@ pub enum Command {
     Issues {
         repo: String,
         limit: usize,
+        state: IssueState,
     },
     Pulls {
         repo: String,
+        limit: usize,
+        state: IssueState,
+    },
+    Issue {
+        repo: String,
+        number: u64,
+        limit: usize,
+    },
+    Pr {
+        repo: String,
+        number: u64,
         limit: usize,
     },
     Readme {
@@ -64,6 +77,10 @@ pub enum Command {
     },
     Tags {
         path: PathBuf,
+    },
+    RemoteTags {
+        repo: String,
+        limit: usize,
     },
     Push {
         path: PathBuf,
@@ -184,17 +201,52 @@ const HELP_TOPICS: &[HelpTopic] = &[
     },
     HelpTopic {
         name: "issues",
-        summary: "列出打开的议题喵~",
-        usage: &["gxt issues <owner/repo> [-n <条数>]"],
-        notes: &["只列打开的议题，不含合并请求喵~"],
-        examples: &["gxt issues ratatui/ratatui -n 5"],
+        summary: "列出仓库议题喵~",
+        usage: &["gxt issues <owner/repo> [-n <条数>] [--state open|closed|all]"],
+        notes: &[
+            "只列议题，不含合并请求喵~",
+            "默认看打开状态，--state 可以换成 closed 或 all 喵~",
+            "会自动翻完所有页再取前 -n 条喵~",
+        ],
+        examples: &[
+            "gxt issues ratatui/ratatui -n 5",
+            "gxt issues ratatui/ratatui --state closed",
+        ],
     },
     HelpTopic {
         name: "pulls",
-        summary: "列出打开的合并请求喵~",
-        usage: &["gxt pulls <owner/repo> [-n <条数>]"],
-        notes: &["只列打开的 PR，不含普通议题喵~"],
-        examples: &["gxt pulls ratatui/ratatui -n 5"],
+        summary: "列出合并请求喵~",
+        usage: &["gxt pulls <owner/repo> [-n <条数>] [--state open|closed|all]"],
+        notes: &[
+            "只列 PR，不含普通议题喵~",
+            "默认看打开状态，--state 可以换成 closed 或 all 喵~",
+            "会自动翻完所有页再取前 -n 条喵~",
+        ],
+        examples: &[
+            "gxt pulls ratatui/ratatui -n 5",
+            "gxt pulls ratatui/ratatui --state all",
+        ],
+    },
+    HelpTopic {
+        name: "issue",
+        summary: "看一条议题或合并请求的详情喵~",
+        usage: &["gxt issue <owner/repo> <编号> [-n <条数>]"],
+        notes: &[
+            "编号可以写 12 或 #12 喵~",
+            "打印状态、作者、标签、正文、评论，PR 还会列改动文件喵~",
+            "-n 控制评论和改动文件最多显示多少条，默认 20 喵~",
+        ],
+        examples: &["gxt issue ratatui/ratatui 12", "gxt issue ratatui/ratatui #12 -n 5"],
+    },
+    HelpTopic {
+        name: "pr",
+        summary: "看一条合并请求的详情喵~",
+        usage: &["gxt pr <owner/repo> <编号> [-n <条数>]"],
+        notes: &[
+            "和 gxt issue 一样打印正文、评论，但只接受合并请求编号喵~",
+            "改动文件最多显示 -n 条，默认 20 喵~",
+        ],
+        examples: &["gxt pr ratatui/ratatui 3089", "gxt pr ratatui/ratatui #3089 -n 10"],
     },
     HelpTopic {
         name: "readme",
@@ -222,10 +274,20 @@ const HELP_TOPICS: &[HelpTopic] = &[
     },
     HelpTopic {
         name: "tags",
-        summary: "看本地标签喵~",
-        usage: &["gxt tags [路径]"],
-        notes: &["按 git 返回顺序显示标签和指向说明喵~"],
-        examples: &["gxt tags", "gxt tags ~/code/ratatui"],
+        summary: "看本地或远端标签喵~",
+        usage: &[
+            "gxt tags [路径]",
+            "gxt tags --remote <owner/repo> [-n <条数>]",
+        ],
+        notes: &[
+            "不带 --remote 时按 git 返回顺序显示本地标签和指向说明喵~",
+            "带 --remote 时看远端仓库标签，自动翻页，默认显示 20 条喵~",
+        ],
+        examples: &[
+            "gxt tags",
+            "gxt tags ~/code/ratatui",
+            "gxt tags --remote ratatui/ratatui -n 10",
+        ],
     },
     HelpTopic {
         name: "add",
@@ -324,7 +386,7 @@ const HELP_TOPICS: &[HelpTopic] = &[
         ],
         notes: &[
             "show 直接打印配置文件原文喵~",
-            "get/set 支持 theme、proxy、transparent、各 TTL、路径和发行版默认值喵~",
+            "get/set 支持 theme、proxy、transparent、各 TTL、路径、搜索 Fork、发行版默认值和默认页喵~",
         ],
         examples: &[
             "gxt config show",
@@ -366,6 +428,8 @@ where
     let mut iter = args.into_iter();
     let mut theme = None;
     let mut limit = 20;
+    let mut state: Option<IssueState> = None;
+    let mut remote = false;
     let mut positional: Vec<String> = Vec::new();
     let mut help = false;
     while let Some(arg) = iter.next() {
@@ -393,6 +457,17 @@ where
                     .filter(|value| *value > 0)
                     .ok_or_else(|| format!("条数要写正整数喵~：{value}"))?;
             }
+            "--state" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--state 后面要写 open / closed / all 喵~".to_string())?;
+                state = Some(parse_issue_state(&value)?);
+            }
+            _ if arg.starts_with("--state=") => {
+                let value = arg.trim_start_matches("--state=").to_string();
+                state = Some(parse_issue_state(&value)?);
+            }
+            "--remote" => remote = true,
             _ if arg.starts_with('-') && arg != "-" => {
                 match positional.first().map(String::as_str) {
                     Some("commit" | "add" | "tag" | "pull" | "fetch") => positional.push(arg),
@@ -467,11 +542,38 @@ where
         [one, rest @ ..] if one == "issues" => Ok(Command::Issues {
             repo: repo_arg(one, rest)?,
             limit,
+            state: state.unwrap_or(IssueState::Open),
         }),
         [one, rest @ ..] if one == "pulls" => Ok(Command::Pulls {
             repo: repo_arg(one, rest)?,
             limit,
+            state: state.unwrap_or(IssueState::Open),
         }),
+        [one, rest @ ..] if one == "issue" || one == "pr" => {
+            let [repo, number] = rest else {
+                return Err(format!("{one} 后面要写 owner/repo 和编号喵~"));
+            };
+            let number = number
+                .trim_start_matches('#')
+                .parse::<u64>()
+                .ok()
+                .filter(|number| *number > 0)
+                .ok_or_else(|| format!("编号要写正整数喵~：{number}"))?;
+            let repo = repo_name(repo)?;
+            if one == "pr" {
+                Ok(Command::Pr {
+                    repo,
+                    number,
+                    limit,
+                })
+            } else {
+                Ok(Command::Issue {
+                    repo,
+                    number,
+                    limit,
+                })
+            }
+        }
         [one, rest @ ..] if one == "readme" => Ok(Command::Readme {
             repo: repo_arg(one, rest)?,
         }),
@@ -485,8 +587,24 @@ where
             path: path(two),
             limit,
         }),
-        [one] if one == "tags" => Ok(Command::Tags { path: path(".") }),
-        [one, two] if one == "tags" => Ok(Command::Tags { path: path(two) }),
+        [one, rest @ ..] if one == "tags" => {
+            if remote {
+                match rest {
+                    [repo] => Ok(Command::RemoteTags {
+                        repo: repo_name(repo)?,
+                        limit,
+                    }),
+                    [] => Err("tags --remote 后面要写 owner/repo 喵~".to_string()),
+                    _ => Err("tags --remote 只要一个 owner/repo 喵~".to_string()),
+                }
+            } else {
+                match rest {
+                    [] => Ok(Command::Tags { path: path(".") }),
+                    [one] => Ok(Command::Tags { path: path(one) }),
+                    _ => Err("tags 最多带一个路径喵~".to_string()),
+                }
+            }
+        }
         [one] if one == "push" => Ok(Command::Push { path: path(".") }),
         [one, two] if one == "push" => Ok(Command::Push { path: path(two) }),
         [one, rest @ ..] if one == "add" => parse_add(rest),
@@ -731,6 +849,15 @@ fn parse_tag(rest: &[String]) -> Result<Command, String> {
     }
 }
 
+fn parse_issue_state(value: &str) -> Result<IssueState, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "open" | "opened" => Ok(IssueState::Open),
+        "closed" | "close" => Ok(IssueState::Closed),
+        "all" => Ok(IssueState::All),
+        other => Err(format!("--state 只支持 open / closed / all 喵~：{other}")),
+    }
+}
+
 fn validate_theme(value: String) -> Result<String, String> {
     let theme = value.trim().to_ascii_lowercase();
     if FLAVORS.contains(&theme.as_str()) || is_valid_name(&theme) {
@@ -827,8 +954,11 @@ fn print_global_help(p: Paint) {
     section("远端概览");
     row("gxt info <仓库>", "仓库简介、星标和语言喵~");
     row("gxt releases <仓库> [-n <条数>]", "看发行版喵~");
-    row("gxt issues <仓库> [-n <条数>]", "看打开的议题喵~");
-    row("gxt pulls <仓库> [-n <条数>]", "看打开的合并请求喵~");
+    row("gxt issues <仓库> [-n <条数>] [--state ...]", "看议题喵~");
+    row("gxt pulls <仓库> [-n <条数>] [--state ...]", "看合并请求喵~");
+    row("gxt issue <仓库> <编号>", "看一条议题/PR 的正文和评论喵~");
+    row("gxt pr <仓库> <编号>", "看一条合并请求的详情和改动文件喵~");
+    row("gxt tags --remote <仓库> [-n <条数>]", "看远端仓库标签喵~");
     row("gxt readme <仓库>", "直接打印 README 喵~");
     row("gxt commits <仓库> [-n <条数>]", "看远端仓库提交喵~");
     row("gxt branches <仓库>", "看远端仓库分支喵~");
@@ -845,7 +975,9 @@ fn print_global_help(p: Paint) {
 
     println!();
     section("选项");
-    row("-n, --limit <条数>", "log 显示条数，默认 20 喵~");
+    row("-n, --limit <条数>", "显示条数，默认 20 喵~");
+    row("--state <open|closed|all>", "issues / pulls 的状态筛选喵~");
+    row("--remote", "给 tags 用：改看远端仓库喵~");
     row(
         "--theme <主题>",
         "latte / frappe / macchiato / mocha / violet 或自定义名喵~",
@@ -912,6 +1044,14 @@ mod tests {
         assert!(matches!(
             parse(args(&["help"])).unwrap(),
             Command::Help { topic: None }
+        ));
+        assert!(matches!(
+            parse(args(&["help", "issue"])).unwrap(),
+            Command::Help { topic: Some(topic) } if topic == "issue"
+        ));
+        assert!(matches!(
+            parse(args(&["pr", "-h"])).unwrap(),
+            Command::Help { topic: Some(topic) } if topic == "pr"
         ));
         assert!(parse(args(&["help", "nope"])).is_err());
         assert!(parse(args(&["help", "clone", "extra"])).is_err());
@@ -1087,16 +1227,46 @@ mod tests {
         ));
         assert!(matches!(
             parse(args(&["issues", "ratatui/ratatui"])).unwrap(),
-            Command::Issues { repo, limit: 20 } if repo == "ratatui/ratatui"
+            Command::Issues { repo, limit: 20, state: IssueState::Open } if repo == "ratatui/ratatui"
         ));
+        assert!(matches!(
+            parse(args(&["issues", "ratatui/ratatui", "--state", "closed"])).unwrap(),
+            Command::Issues { repo, state: IssueState::Closed, .. } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["issues", "ratatui/ratatui", "--state=all"])).unwrap(),
+            Command::Issues { state: IssueState::All, .. }
+        ));
+        assert!(parse(args(&["issues", "ratatui/ratatui", "--state", "nope"])).is_err());
         assert!(matches!(
             parse(args(&["pulls", "ratatui/ratatui"])).unwrap(),
-            Command::Pulls { repo, limit: 20 } if repo == "ratatui/ratatui"
+            Command::Pulls { repo, limit: 20, state: IssueState::Open } if repo == "ratatui/ratatui"
         ));
         assert!(matches!(
-            parse(args(&["readme", "ratatui/ratatui"])).unwrap(),
-            Command::Readme { repo } if repo == "ratatui/ratatui"
+            parse(args(&["pulls", "ratatui/ratatui", "--state", "all"])).unwrap(),
+            Command::Pulls { state: IssueState::All, .. }
         ));
+        assert!(matches!(
+            parse(args(&["issue", "ratatui/ratatui", "#12", "-n", "5"])).unwrap(),
+            Command::Issue { repo, number: 12, limit: 5 } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["pr", "ratatui/ratatui", "3089"])).unwrap(),
+            Command::Pr { repo, number: 3089, limit: 20 } if repo == "ratatui/ratatui"
+        ));
+        assert!(parse(args(&["issue", "ratatui/ratatui", "0"])).is_err());
+        assert!(parse(args(&["issue", "ratatui/ratatui", "abc"])).is_err());
+        assert!(parse(args(&["issue", "ratatui/ratatui"])).is_err());
+        assert!(matches!(
+            parse(args(&["tags", "--remote", "ratatui/ratatui", "-n", "9"])).unwrap(),
+            Command::RemoteTags { repo, limit: 9 } if repo == "ratatui/ratatui"
+        ));
+        assert!(matches!(
+            parse(args(&["tags", "."])).unwrap(),
+            Command::Tags { path } if path == std::path::Path::new(".")
+        ));
+        assert!(parse(args(&["tags", "--remote"])).is_err());
+        assert!(parse(args(&["readme", "ratatui/ratatui"])).is_ok());
         assert!(parse(args(&["info"])).is_err());
         assert!(parse(args(&["releases"])).is_err());
         assert!(parse(args(&["readme", "a/b", "extra"])).is_err());

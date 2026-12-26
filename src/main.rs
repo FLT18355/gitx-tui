@@ -47,6 +47,9 @@ fn main() -> Result<()> {
         Command::Status { path } => return finish(commands::status(&path)),
         Command::Log { path, limit } => return finish(commands::log(&path, limit)),
         Command::Tags { path } => return finish(commands::tags(&path)),
+        Command::RemoteTags { repo, limit } => {
+            return finish(commands::remote_tags(&repo, limit));
+        }
         Command::Push { path } => return finish(commands::push(&path)),
         Command::Add { paths } => return finish(commands::add(&paths)),
         Command::Commit {
@@ -80,8 +83,18 @@ fn main() -> Result<()> {
         Command::Releases { repo, limit } => {
             return finish(commands::repo_releases(&repo, limit));
         }
-        Command::Issues { repo, limit } => return finish(commands::repo_issues(&repo, limit)),
-        Command::Pulls { repo, limit } => return finish(commands::repo_pulls(&repo, limit)),
+        Command::Issues { repo, limit, state } => {
+            return finish(commands::repo_issues(&repo, limit, state));
+        }
+        Command::Pulls { repo, limit, state } => {
+            return finish(commands::repo_pulls(&repo, limit, state));
+        }
+        Command::Issue { repo, number, limit } => {
+            return finish(commands::issue_view(&repo, number, limit, false));
+        }
+        Command::Pr { repo, number, limit } => {
+            return finish(commands::issue_view(&repo, number, limit, true));
+        }
         Command::Readme { repo } => return finish(commands::repo_readme(&repo)),
         Command::Clone { repo, dir } => {
             return finish(commands::clone(&repo, dir.as_deref()));

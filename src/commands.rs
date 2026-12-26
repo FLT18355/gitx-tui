@@ -1,4 +1,5 @@
 use crate::api::ApiClient;
+use crate::app::Page;
 use crate::cache::{Cache, STALE_CACHE_SECS};
 use crate::cli::{CacheAction, ConfigAction};
 use crate::config::{Config, Paths};
@@ -6,6 +7,7 @@ use crate::format;
 use crate::icons;
 use crate::local::{self, LocalRepo};
 use crate::local_ops;
+use crate::model::IssueState;
 use crate::paint::{self, Paint};
 use crate::theme::Theme;
 use std::path::{Path, PathBuf};
@@ -371,17 +373,22 @@ pub fn repo_releases(repo: &str, limit: usize) -> Result<(), String> {
     Ok(())
 }
 
-pub fn repo_issues(repo: &str, limit: usize) -> Result<(), String> {
-    repo_issue_list(repo, limit, false)
+pub fn repo_issues(repo: &str, limit: usize, state: IssueState) -> Result<(), String> {
+    repo_issue_list(repo, limit, state, false)
 }
 
-pub fn repo_pulls(repo: &str, limit: usize) -> Result<(), String> {
-    repo_issue_list(repo, limit, true)
+pub fn repo_pulls(repo: &str, limit: usize, state: IssueState) -> Result<(), String> {
+    repo_issue_list(repo, limit, state, true)
 }
 
-fn repo_issue_list(repo: &str, limit: usize, pulls: bool) -> Result<(), String> {
+fn repo_issue_list(
+    repo: &str,
+    limit: usize,
+    state: IssueState,
+    pulls: bool,
+) -> Result<(), String> {
     let (full_name, client) = remote_client(repo)?;
-    let issues = client.issues(&full_name, crate::model::IssueState::Open, false)?;
+    let issues = client.issues(&full_name, state, false)?;
     let items: Vec<_> = issues
         .into_iter()
         .filter(|issue| issue.is_pull_request() == pulls)
@@ -391,16 +398,21 @@ fn repo_issue_list(repo: &str, limit: usize, pulls: bool) -> Result<(), String> 
     } else {
         ("议题", icons::ISSUE)
     };
+    let scope = match state {
+        IssueState::Open => "打开的",
+        IssueState::Closed => "已关闭的",
+        IssueState::All => "全部的",
+    };
     let p = Paint::auto();
     println!();
     println!(
         "  {}  {}",
         p.fg(paint::MAUVE, icon),
-        p.bold(&format!("{full_name} 打开的{kind}"))
+        p.bold(&format!("{full_name} {scope}{kind}"))
     );
     println!();
     if items.is_empty() {
-        println!("  {}", p.dim(&format!("没有打开的{kind}喵~")));
+        println!("  {}", p.dim(&format!("没有{scope}{kind}喵~")));
         return Ok(());
     }
     for issue in items.iter().take(limit) {
@@ -408,6 +420,7 @@ fn repo_issue_list(repo: &str, limit: usize, pulls: bool) -> Result<(), String> 
         if !issue.author().is_empty() {
             meta.push(format!("@{}", issue.author()));
         }
+        meta.push(issue.state_label().to_string());
         if !issue.updated_at.is_empty() {
             meta.push(format::relative_time(&issue.updated_at));
         }
@@ -431,6 +444,179 @@ fn repo_issue_list(repo: &str, limit: usize, pulls: bool) -> Result<(), String> 
             "这次取到 {} 个，显示 {} 个喵~",
             items.len(),
             items.len().min(limit)
+        ))
+    );
+    Ok(())
+}
+
+fn issue_state_paint(issue: &crate::model::Issue) -> (&'static str, &'static str) {
+    if issue.is_merged() {
+        ("已合并", paint::BLUE)
+    } else {
+        match issue.state.as_str() {
+            "open" => ("打开", paint::GREEN),
+            "closed" => ("已关闭", paint::RED),
+            _ => ("未知", paint::OVERLAY),
+        }
+    }
+}
+
+/// `gxt issue` / `gxt pr` 共用的只读详情页，直接在终端里看正文和评论喵~
+pub fn issue_view(repo: &str, number: u64, limit: usize, pull_only: bool) -> Result<(), String> {
+    let (full_name, client) = remote_client(repo)?;
+    let issue = client.issue_detail(&full_name, number, false)?;
+    if pull_only && !issue.is_pull_request() {
+        return Err(format!("#{number} 是议题不是合并请求喵~"));
+    }
+    let comments = client.issue_comments(&full_name, number, false)?;
+    let files = if issue.is_pull_request() {
+        client.pull_files(&full_name, number, false)?
+    } else {
+        Vec::new()
+    };
+    let p = Paint::auto();
+    let (state_label, state_color) = issue_state_paint(&issue);
+    let icon = if issue.is_pull_request() {
+        icons::PULL
+    } else {
+        icons::ISSUE
+    };
+    println!();
+    println!(
+        "  {}  {}  {}  {}",
+        p.fg(paint::MAUVE, icon),
+        p.fg(paint::BLUE, &format!("#{number}")),
+        p.fg(state_color, state_label),
+        p.bold(&format::clean_text(&issue.title))
+    );
+    let mut meta = vec![issue.kind_label().to_string(), full_name.clone()];
+    if !issue.author().is_empty() {
+        meta.push(format!("@{}", issue.author()));
+    }
+    if !issue.created_at.is_empty() {
+        meta.push(format!("创建于 {}", format::relative_time(&issue.created_at)));
+    }
+    println!("  {}", p.dim(&meta.join(" · ")));
+    let labels = issue.labels_label();
+    if !labels.is_empty() {
+        println!("  {} {}", p.fg(paint::OVERLAY, "标签"), p.fg(paint::YELLOW, &labels));
+    }
+    if let Some(milestone) = issue.milestone.as_ref()
+        && !milestone.title.trim().is_empty()
+    {
+        println!(
+            "  {} {}",
+            p.fg(paint::OVERLAY, "里程碑"),
+            p.fg(paint::YELLOW, &format::clean_text(&milestone.title))
+        );
+    }
+    println!();
+    println!("  {}", p.fg(paint::MAUVE, "正文喵~"));
+    let body = format::clean_text(issue.body_text());
+    for line in body.trim_end().lines() {
+        println!("  {line}");
+    }
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::MAUVE, "评论喵~"),
+        p.dim(&format!(
+            "{} 条，显示 {} 条",
+            comments.len(),
+            comments.len().min(limit)
+        ))
+    );
+    if comments.is_empty() {
+        println!("  {}", p.dim("还没有人评论喵~"));
+    } else {
+        for (index, comment) in comments.iter().take(limit).enumerate() {
+            let author = if comment.author().is_empty() {
+                "未知"
+            } else {
+                comment.author()
+            };
+            println!(
+                "  {} {} · {}",
+                p.fg(paint::MAUVE, &format!("#{} 条", index + 1)),
+                p.fg(paint::TEXT, &format!("@{author}")),
+                p.dim(&format::relative_time(&comment.created_at))
+            );
+            for line in format::clean_text(comment.body_text()).trim_end().lines() {
+                println!("    {line}");
+            }
+        }
+        if comments.len() > limit {
+            println!(
+                "  {}",
+                p.dim(&format!("还有 {} 条评论喵~用 -n 调大显示条数吧喵~", comments.len() - limit))
+            );
+        }
+    }
+    if issue.is_pull_request() {
+        println!();
+        println!(
+            "  {}  {}",
+            p.fg(paint::MAUVE, "改动文件喵~"),
+            p.dim(&format!(
+                "{} 个，显示 {} 个",
+                files.len(),
+                files.len().min(limit)
+            ))
+        );
+        if files.is_empty() {
+            println!("  {}", p.dim("这个合并请求没有改动文件喵~"));
+        } else {
+            for file in files.iter().take(limit) {
+                println!(
+                    "  {} {}  {}  {}",
+                    p.fg(paint::GREEN, &format!("+{}", file.additions)),
+                    p.fg(paint::RED, &format!("-{}", file.deletions)),
+                    p.fg(paint::OVERLAY, &file.status),
+                    p.fg(paint::TEXT, &file.filename)
+                );
+            }
+            if files.len() > limit {
+                println!(
+                    "  {}",
+                    p.dim(&format!("还有 {} 个改动文件喵~用 -n 调大显示条数吧喵~", files.len() - limit))
+                );
+            }
+        }
+    }
+    println!();
+    println!("  {}", p.fg(paint::BLUE, &issue.html_url));
+    Ok(())
+}
+
+pub fn remote_tags(repo: &str, limit: usize) -> Result<(), String> {
+    let (full_name, client) = remote_client(repo)?;
+    let tags = client.tags(&full_name, false)?;
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {}  {}",
+        p.fg(paint::MAUVE, icons::TAG),
+        p.bold(&format!("{full_name} 的标签"))
+    );
+    println!();
+    if tags.is_empty() {
+        println!("  {}", p.dim("这个仓库还没有标签喵~"));
+        return Ok(());
+    }
+    for tag in tags.iter().take(limit) {
+        println!(
+            "  {}  {}",
+            p.fg(paint::LAVENDER, &format::clean_text(&tag.name)),
+            p.dim(tag.short_sha())
+        );
+    }
+    println!();
+    println!(
+        "  {}",
+        p.dim(&format!(
+            "一共 {} 个标签，显示 {} 个喵~",
+            tags.len(),
+            tags.len().min(limit)
         ))
     );
     Ok(())
@@ -581,6 +767,11 @@ pub fn config(action: ConfigAction) -> Result<(), String> {
         "提交",
         &p.fg(paint::TEXT, &config.commit_limit.to_string()),
     );
+    row(
+        p,
+        "默认页",
+        &p.fg(paint::TEXT, &config.default_page),
+    );
     Ok(())
 }
 
@@ -592,6 +783,7 @@ fn config_value(config: &Config, key: &str) -> Result<String, String> {
         "repos_ttl_secs" => Ok(config.repos_ttl_secs.to_string()),
         "detail_ttl_secs" => Ok(config.detail_ttl_secs.to_string()),
         "search_ttl_secs" => Ok(config.search_ttl_secs.to_string()),
+        "search_forks" => Ok(config.search_forks.to_string()),
         "show_file_tree" => Ok(config.show_file_tree.to_string()),
         "show_readme" => Ok(config.show_readme.to_string()),
         "language_icons" => Ok(config.language_icons.to_string()),
@@ -600,9 +792,12 @@ fn config_value(config: &Config, key: &str) -> Result<String, String> {
         "release_default_generate_notes" => Ok(config.release_default_generate_notes.to_string()),
         "release_default_latest" => Ok(config.release_default_latest.to_string()),
         "download_dir" => Ok(config.download_dir.clone()),
+        "clone_dir" => Ok(config.clone_dir.clone()),
+        "local_clone_dir" => Ok(config.local_clone_dir.clone()),
         "commit_limit" => Ok(config.commit_limit.to_string()),
+        "default_page" => Ok(config.default_page.clone()),
         _ => Err(format!(
-            "不认识的配置键：{key}喵~支持 theme / transparent / proxy / repos_ttl_secs / detail_ttl_secs / search_ttl_secs / show_file_tree / show_readme / language_icons / release_default_draft / release_default_prerelease / release_default_generate_notes / release_default_latest / download_dir / commit_limit"
+            "不认识的配置键：{key}喵~支持 theme / transparent / proxy / repos_ttl_secs / detail_ttl_secs / search_ttl_secs / search_forks / show_file_tree / show_readme / language_icons / release_default_draft / release_default_prerelease / release_default_generate_notes / release_default_latest / download_dir / clone_dir / local_clone_dir / commit_limit / default_page"
         )),
     }
 }
@@ -639,6 +834,7 @@ fn set_config_value(
         "repos_ttl_secs" => config.repos_ttl_secs = number()?,
         "detail_ttl_secs" => config.detail_ttl_secs = number()?,
         "search_ttl_secs" => config.search_ttl_secs = number()?,
+        "search_forks" => config.search_forks = boolean()?,
         "show_file_tree" => config.show_file_tree = boolean()?,
         "show_readme" => config.show_readme = boolean()?,
         "language_icons" => config.language_icons = boolean()?,
@@ -652,6 +848,18 @@ fn set_config_value(
             }
             config.download_dir = value.trim().to_string();
         }
+        "clone_dir" => {
+            if value.trim().is_empty() {
+                return Err("克隆目录不能空着喵~".to_string());
+            }
+            config.clone_dir = value.trim().to_string();
+        }
+        "local_clone_dir" => {
+            if value.trim().is_empty() {
+                return Err("本地克隆目录不能空着喵~".to_string());
+            }
+            config.local_clone_dir = value.trim().to_string();
+        }
         "commit_limit" => {
             config.commit_limit = value
                 .trim()
@@ -659,6 +867,30 @@ fn set_config_value(
                 .ok()
                 .filter(|limit| (10..=100).contains(limit))
                 .ok_or_else(|| "commit_limit 要写 10 到 100 喵~".to_string())?;
+        }
+        "default_page" => {
+            let raw = value.trim().to_ascii_lowercase();
+            let valid = [
+                "home",
+                "repositories",
+                "repos",
+                "starred",
+                "search",
+                "trending",
+                "account",
+                "notifications",
+                "gists",
+                "local",
+                "local_clones",
+                "clones",
+                "insights",
+            ];
+            if !valid.contains(&raw.as_str()) {
+                return Err(format!(
+                    "default_page 只支持 home / repositories / starred / search / trending / account / notifications / gists / local / insights 喵~：{value}"
+                ));
+            }
+            config.default_page = Page::from_default_name(&raw).default_name().to_string();
         }
         _ => return config_value(config, key).map(|_| ()),
     }
@@ -914,7 +1146,19 @@ mod tests {
         assert!(config.transparent);
         set_config_value(&mut config, &paths, "language_icons", "off").unwrap();
         assert!(!config.language_icons);
+        set_config_value(&mut config, &paths, "search_forks", "on").unwrap();
+        assert!(config.search_forks);
+        set_config_value(&mut config, &paths, "clone_dir", "~/code").unwrap();
+        assert_eq!(config.clone_dir, "~/code");
+        assert!(set_config_value(&mut config, &paths, "clone_dir", "  ").is_err());
+        set_config_value(&mut config, &paths, "local_clone_dir", "~/local").unwrap();
+        assert_eq!(config.local_clone_dir, "~/local");
+        set_config_value(&mut config, &paths, "default_page", "repos").unwrap();
+        assert_eq!(config.default_page, "repositories");
+        assert!(set_config_value(&mut config, &paths, "default_page", "nope").is_err());
         assert!(set_config_value(&mut config, &paths, "theme", "neon").is_err());
         assert!(set_config_value(&mut config, &paths, "nope", "1").is_err());
+        assert_eq!(config_value(&config, "clone_dir").unwrap(), "~/code");
+        assert_eq!(config_value(&config, "default_page").unwrap(), "repositories");
     }
 }
