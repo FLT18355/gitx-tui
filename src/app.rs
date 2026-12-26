@@ -737,6 +737,7 @@ pub enum Action {
     OpenReleasePage(usize),
     OpenReleaseDetail(usize),
     OpenTreePath { path: String, directory: bool },
+    DownloadTreeDir,
     ToggleTreeFullscreen,
     ToggleReleasesFullscreen,
     FocusRepoPane(RepoPane),
@@ -2107,8 +2108,10 @@ pub struct App {
     pub tree_loading: Option<(String, String)>,
     pub tree_dirs: HashMap<String, Vec<TreeEntry>>,
     pub tree_dir: String,
+    pub tree_selected: usize,
     pub tree_scroll: u16,
     pub tree_scroll_max: u16,
+    pub tree_view_rows: usize,
     pub tree_fullscreen: bool,
     pub tree_search: TextInput,
     pub tree_search_focus: bool,
@@ -2576,8 +2579,10 @@ impl App {
             tree_loading: None,
             tree_dirs: HashMap::new(),
             tree_dir: String::new(),
+            tree_selected: 0,
             tree_scroll: 0,
             tree_scroll_max: 0,
+            tree_view_rows: 4,
             tree_fullscreen: false,
             tree_search: TextInput::new(""),
             tree_search_focus: false,
@@ -3469,6 +3474,8 @@ impl App {
                                 self.tree = Some(tree);
                                 self.tree_for = Some(name);
                                 self.tree_fetched_at = Some(now_epoch());
+                                let rows = self.tree_row_count();
+                                self.tree_selected = self.tree_selected.min(rows.saturating_sub(1));
                                 if was_loading {
                                     let label = if dir.is_empty() {
                                         "根目录".to_string()
@@ -5294,6 +5301,8 @@ impl App {
             self.tree = None;
             self.tree_dirs.clear();
             self.tree_dir.clear();
+            self.tree_selected = 0;
+            self.tree_scroll = 0;
             self.tree_search_entries.clear();
             self.tree_search_filtered.clear();
             self.tree_search_for = None;
@@ -10191,6 +10200,7 @@ impl App {
         self.tree_loading = None;
         self.tree_dirs.clear();
         self.tree_dir.clear();
+        self.tree_selected = 0;
         self.tree_scroll = 0;
         self.tree_scroll_max = 0;
         self.tree_search_entries.clear();
@@ -10606,6 +10616,8 @@ impl App {
         self.tree_loading = None;
         self.tree_dirs.clear();
         self.tree_dir.clear();
+        self.tree_selected = 0;
+        self.tree_scroll = 0;
         self.tree_search_entries.clear();
         self.tree_search_filtered.clear();
         self.tree_search_for = None;
@@ -11328,6 +11340,8 @@ impl App {
         self.tree_for = None;
         self.tree_dirs.clear();
         self.tree_dir.clear();
+        self.tree_selected = 0;
+        self.tree_scroll = 0;
         self.tree_search_entries.clear();
         self.tree_search_filtered.clear();
         self.tree_search_for = None;
@@ -12241,7 +12255,7 @@ impl App {
         if self.tree_fullscreen {
             self.readme_fullscreen = false;
         }
-        self.tree_scroll = 0;
+        self.tree_scroll = self.tree_selected.saturating_sub(2).min(u16::MAX as usize) as u16;
         self.list_filter_focus = false;
         self.release_filter_focus = false;
     }
@@ -13714,6 +13728,8 @@ impl App {
             self.releases_fetched_at = None;
             self.tree = None;
             self.tree_dir.clear();
+            self.tree_selected = 0;
+            self.tree_scroll = 0;
             self.readme = None;
             self.branches.clear();
             self.commits.clear();
@@ -13744,6 +13760,7 @@ impl App {
             return;
         }
         self.tree_dir = dir.clone();
+        self.tree_selected = 0;
         self.tree_scroll = 0;
         self.tree_scroll_max = 0;
         self.repo_pane = RepoPane::Tree;
@@ -13785,6 +13802,215 @@ impl App {
         } else {
             self.set_status(StatusKind::Info, &format!("正在取 {label} 的文件喵~..."));
         }
+    }
+
+    /// 当前目录一共几行（含“返回上一级”）喵~
+    pub fn tree_row_count(&self) -> usize {
+        let count = self
+            .tree
+            .as_ref()
+            .map(|tree| tree.children(&self.tree_dir).len())
+            .unwrap_or(0);
+        count + usize::from(!self.tree_dir.is_empty())
+    }
+
+    /// 把当前选中行滚进可视区喵~
+    pub fn ensure_tree_selection_visible(&mut self) {
+        let rows = self.tree_view_rows.max(1);
+        let selected = self.tree_selected;
+        let scroll = self.tree_scroll as usize;
+        if selected < scroll {
+            self.tree_scroll = selected.min(u16::MAX as usize) as u16;
+        } else if selected >= scroll + rows {
+            self.tree_scroll = selected
+                .saturating_add(1)
+                .saturating_sub(rows)
+                .min(u16::MAX as usize) as u16;
+        }
+    }
+
+    pub fn move_tree_selection(&mut self, delta: i32) {
+        let len = self.tree_row_count();
+        if len == 0 {
+            self.tree_selected = 0;
+            return;
+        }
+        self.tree_selected = (self.tree_selected as i64 + delta as i64)
+            .clamp(0, len.saturating_sub(1) as i64) as usize;
+        self.ensure_tree_selection_visible();
+    }
+
+    pub fn select_tree_edge(&mut self, end: bool) {
+        let len = self.tree_row_count();
+        self.tree_selected = if end { len.saturating_sub(1) } else { 0 };
+        self.ensure_tree_selection_visible();
+    }
+
+    pub fn open_tree_selected(&mut self) {
+        let entries: Vec<(String, bool)> = self
+            .tree
+            .as_ref()
+            .map(|tree| {
+                tree.children(&self.tree_dir)
+                    .into_iter()
+                    .map(|entry| (entry.path.clone(), entry.kind == "tree"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_parent = !self.tree_dir.is_empty();
+        let total = entries.len() + usize::from(has_parent);
+        if total == 0 {
+            self.set_status(StatusKind::Info, "这个目录还没有能打开的文件喵~");
+            return;
+        }
+        let selected = self.tree_selected.min(total - 1);
+        if has_parent && selected == 0 {
+            self.tree_parent_dir();
+            return;
+        }
+        let index = if has_parent { selected - 1 } else { selected };
+        if let Some((path, directory)) = entries.get(index).cloned() {
+            self.open_tree_path(&path, directory);
+        }
+    }
+
+    pub fn tree_parent_dir(&mut self) {
+        let dir = self.tree_dir.trim_matches('/').to_string();
+        if dir.is_empty() {
+            self.set_status(StatusKind::Info, "已经在仓库根目录啦喵~");
+            return;
+        }
+        let parent = dir
+            .rsplit_once('/')
+            .map(|(parent, _)| parent.to_string())
+            .unwrap_or_default();
+        self.open_tree_path(&parent, true);
+    }
+
+    /// 直接把当前文件树目录打成 ZIP 下载喵~不把整个仓库拖下来，只取这一层下面的文件~
+    pub fn download_tree_dir(&mut self) {
+        if self.page != Page::Repo {
+            self.set_status(StatusKind::Info, "在仓库文件树里才能下载当前目录喵~");
+            return;
+        }
+        let Some(repo) = self.page_repo.clone().or_else(|| self.context_repo()) else {
+            self.set_status(StatusKind::Info, "先挑一个仓库嘛喵~");
+            return;
+        };
+        if !self.config.show_file_tree {
+            self.set_status(StatusKind::Info, "文件树预览打开之后才能下载目录哦喵~");
+            return;
+        }
+        let dir = self.tree_dir.trim_matches('/').to_string();
+        let mut branch = self.branch_for(&repo);
+        if branch.trim().is_empty() {
+            branch = repo.default_branch.clone();
+        }
+        if branch.trim().is_empty() {
+            branch = "HEAD".to_string();
+        }
+        let full_name = repo.display_full_name();
+        let directory = self.config.expanded_download_dir();
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            self.set_status(
+                StatusKind::Error,
+                &format!("下载目录建不出来：{error}喵~到设置里换一个路径嘛喵~"),
+            );
+            return;
+        }
+        let dir_part = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("-{}", format::truncate(&dir.replace('/', "-"), 80))
+        };
+        let filename = format!(
+            "{}-{}{}.zip",
+            format::truncate(&repo.name, 60),
+            format::truncate(&branch.replace('/', "-"), 48),
+            dir_part
+        );
+        let filename = safe_download_name(&filename);
+        let reserved: Vec<std::path::PathBuf> = self
+            .download_jobs
+            .iter()
+            .map(|job| job.destination.clone())
+            .collect();
+        let destination = unique_download_path(&directory, &filename, &reserved);
+        self.download_seq = self.download_seq.wrapping_add(1);
+        let id = self.download_seq;
+        let label = if dir.is_empty() {
+            format!(
+                "{} 仓库压缩包喵~",
+                format::truncate(&format::clean_text(&repo.name), 28)
+            )
+        } else {
+            format!(
+                "目录 {} 压缩包喵~",
+                format::truncate(&format::clean_text(&dir), 40)
+            )
+        };
+        let source = full_name.clone();
+        self.download_jobs.push(DownloadJob {
+            id,
+            kind: TaskKind::Download,
+            label: label.clone(),
+            detail: source.clone(),
+            source: source.clone(),
+            destination: destination.clone(),
+            received: 0,
+            total: None,
+            started_at: Instant::now(),
+        });
+        self.set_status(
+            StatusKind::Info,
+            &format!(
+                "开始打包目录并下载啦喵~文件会放在 {}，9 键看后台进度喵~",
+                format::display_path(&directory)
+            ),
+        );
+        let encoded_branch = branch
+            .split('/')
+            .map(crate::api::percent_encode)
+            .collect::<Vec<_>>()
+            .join("/");
+        let mut url = format!("https://github.com/{full_name}/tree/{encoded_branch}");
+        if !dir.is_empty() {
+            url.push('/');
+            url.push_str(
+                &dir.split('/')
+                    .map(crate::api::percent_encode)
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            );
+        }
+        let tx = self.tx.clone();
+        let client = self.client.clone();
+        let private = repo.private;
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let result = client.directory_archive(
+                &full_name,
+                &branch,
+                &dir,
+                private,
+                &destination,
+                move |received, total| {
+                    let _ = progress_tx.send(Msg::DownloadProgress {
+                        id,
+                        received,
+                        total,
+                    });
+                },
+            );
+            let result = result.map(|_| destination);
+            let _ = tx.send(Msg::DownloadDone {
+                id,
+                label,
+                source,
+                url,
+                result,
+            });
+        });
     }
 
     pub fn scroll(&mut self, x: u16, y: u16, delta: i32) {
@@ -16240,13 +16466,16 @@ impl App {
                     self.tree_fullscreen = false;
                     self.releases_fullscreen = false;
                 }
-                KeyCode::Up | KeyCode::Char('k') => self.scroll_repo_pane(-1),
-                KeyCode::Down | KeyCode::Char('j') => self.scroll_repo_pane(1),
-                KeyCode::Char('g') | KeyCode::Home => self.set_repo_pane_scroll(0),
-                KeyCode::Char('G') | KeyCode::End => self.set_repo_pane_scroll(u16::MAX),
-                KeyCode::PageUp => self.scroll_repo_pane(-10),
-                KeyCode::PageDown => self.scroll_repo_pane(10),
+                KeyCode::Up | KeyCode::Char('k') => self.move_tree_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.move_tree_selection(1),
+                KeyCode::Char('g') | KeyCode::Home => self.select_tree_edge(false),
+                KeyCode::Char('G') | KeyCode::End => self.select_tree_edge(true),
+                KeyCode::PageUp => self.move_tree_selection(-10),
+                KeyCode::PageDown => self.move_tree_selection(10),
+                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_tree_selected(),
+                KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => self.tree_parent_dir(),
                 KeyCode::Char('/') => self.focus_tree_search(),
+                KeyCode::Char('d') => self.download_tree_dir(),
                 KeyCode::Char('r') => self.refresh_current(),
                 _ => {}
             }
@@ -16580,6 +16809,29 @@ impl App {
         if self.page == Page::Repo && key.code == KeyCode::Tab {
             self.cycle_repo_pane();
             return;
+        }
+        if self.page == Page::Repo
+            && (self.repo_pane == RepoPane::Tree || self.tree_fullscreen)
+            && self.overlay.is_none()
+            && self.tree_search.value.trim().is_empty()
+            && !self.tree_search_focus
+        {
+            let mut handled = true;
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => self.move_tree_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.move_tree_selection(1),
+                KeyCode::PageUp => self.move_tree_selection(-10),
+                KeyCode::PageDown => self.move_tree_selection(10),
+                KeyCode::Home | KeyCode::Char('g') => self.select_tree_edge(false),
+                KeyCode::End | KeyCode::Char('G') => self.select_tree_edge(true),
+                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_tree_selected(),
+                KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => self.tree_parent_dir(),
+                KeyCode::Char('d') => self.download_tree_dir(),
+                _ => handled = false,
+            }
+            if handled {
+                return;
+            }
         }
         if self.page == Page::Repo {
             match key.code {
@@ -18319,6 +18571,7 @@ impl App {
             Action::OpenReleasePage(index) => self.open_release_page(index),
             Action::OpenReleaseDetail(index) => self.open_release_detail(index),
             Action::OpenTreePath { path, directory } => self.open_tree_path(&path, directory),
+            Action::DownloadTreeDir => self.download_tree_dir(),
             Action::ToggleTreeFullscreen => self.toggle_tree_fullscreen(),
             Action::ToggleReleasesFullscreen => self.toggle_releases_fullscreen(),
             Action::FocusRepoPane(pane) => self.set_repo_pane(pane),
@@ -19027,6 +19280,62 @@ mod tests {
         assert_eq!(second.file_name().unwrap(), "app (1).zip");
         let third = unique_download_path(&dir, "app.zip", std::slice::from_ref(&second));
         assert_eq!(third.file_name().unwrap(), "app (2).zip");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tree_selection_opens_folders_and_goes_parent() {
+        let dir = std::env::temp_dir().join(format!("gitx-tree-nav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::for_test(dir.join("config"), dir.join("cache"));
+        let mut app = App::settings(paths, None);
+        app.settings_only = false;
+        app.config.show_file_tree = true;
+        app.page = Page::Repo;
+        app.repo_pane = RepoPane::Tree;
+        app.page_repo = Some(Repo {
+            name: "demo".to_string(),
+            full_name: "me/demo".to_string(),
+            default_branch: "main".to_string(),
+            ..Default::default()
+        });
+        app.tree = Some(TreeResponse {
+            tree: vec![
+                TreeEntry {
+                    path: "README.md".to_string(),
+                    kind: "blob".to_string(),
+                    ..Default::default()
+                },
+                TreeEntry {
+                    path: "src".to_string(),
+                    kind: "tree".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        app.tree_dirs.insert(
+            String::new(),
+            app.tree.as_ref().unwrap().tree.clone(),
+        );
+        app.tree_dirs.insert(
+            "src".to_string(),
+            vec![TreeEntry {
+                path: "src/main.rs".to_string(),
+                kind: "blob".to_string(),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(app.tree_row_count(), 2);
+        // 目录排在文件前面，第一行就是 src 喵~
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.tree_dir, "src");
+        assert_eq!(app.tree_selected, 0);
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.tree_selected, 1);
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(app.tree_dir, "");
+        assert_eq!(app.tree_selected, 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 

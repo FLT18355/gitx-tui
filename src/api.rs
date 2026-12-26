@@ -1,3 +1,4 @@
+use crate::archive::ZipWriter;
 use crate::format::base64_decode;
 use crate::model::{
     Branch, Commit, CommitDetail, CompareResult, ContentEntry, CreatedPull, FileContent, Gist,
@@ -1122,6 +1123,124 @@ impl ApiClient {
         })
     }
 
+    /// 把仓库里当前目录打包成 ZIP 喵~先拿递归树找文件，再一个个取 blob，不依赖本机 git~
+    pub fn directory_archive<F>(
+        &self,
+        full_name: &str,
+        branch: &str,
+        dir: &str,
+        private: bool,
+        destination: &Path,
+        mut progress: F,
+    ) -> Result<u64, String>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("下载目录建不出来：{err}喵~"))?;
+        }
+        let dir = dir.trim_matches('/').to_string();
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        let tree = self.repo_tree(full_name, branch, private)?;
+        if tree.truncated {
+            return Err("仓库文件太多啦，GitHub 把整棵树截断了喵~这次没法完整打包这个目录哦~".to_string());
+        }
+        let mut files: Vec<TreeEntry> = tree
+            .tree
+            .iter()
+            .filter(|entry| entry.kind == "blob")
+            .filter(|entry| prefix.is_empty() || entry.path.starts_with(&prefix))
+            .cloned()
+            .collect();
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        if files.is_empty() {
+            return Err("这个目录里没有能打包的文件喵~换一个目录试试嘛~".to_string());
+        }
+        let repo_name = full_name.rsplit('/').next().unwrap_or(full_name);
+        let clean_branch = if branch.trim().is_empty() {
+            "HEAD".to_string()
+        } else {
+            branch.replace('/', "-")
+        };
+        let clean_dir = dir.replace('/', "-");
+        let top = if clean_dir.is_empty() {
+            format!("{repo_name}-{clean_branch}")
+        } else {
+            format!("{repo_name}-{clean_branch}-{clean_dir}")
+        };
+        let total: u64 = files.iter().filter_map(|entry| entry.size).sum();
+        let mut part = destination.as_os_str().to_os_string();
+        part.push(format!(".part-{}", std::process::id()));
+        let part = PathBuf::from(part);
+        progress(0, Some(total.max(1)));
+        let built = (|| -> Result<u64, String> {
+            let file = fs::File::create(&part).map_err(|err| {
+                let _ = fs::remove_file(&part);
+                format!("临时压缩包写不进去：{err}喵~")
+            })?;
+            let mut zip = ZipWriter::new(file);
+            let mut received = 0u64;
+            for entry in &files {
+                if entry.sha.trim().is_empty() {
+                    return Err(format!(
+                        "{} 缺少 blob 编号，打不进压缩包喵~",
+                        crate::format::truncate(&entry.path, 56)
+                    ));
+                }
+                let bytes = self.blob_bytes(full_name, &entry.sha, private).map_err(|err| {
+                    format!(
+                        "读取 {} 失败：{err}",
+                        crate::format::truncate(&entry.path, 56)
+                    )
+                })?;
+                let relative = if prefix.is_empty() {
+                    entry.path.as_str()
+                } else {
+                    entry.path.strip_prefix(&prefix).unwrap_or(&entry.path)
+                };
+                zip.add_file(&format!("{top}/{relative}"), &bytes)?;
+                received = received.saturating_add(bytes.len() as u64);
+                let shown_total = total.max(received).max(1);
+                progress(received, Some(shown_total));
+            }
+            zip.finish()
+        })();
+        match built {
+            Ok(size) => {
+                if let Err(err) = fs::rename(&part, destination) {
+                    let _ = fs::remove_file(&part);
+                    return Err(format!("压缩包写好了，但是改名没成功：{err}喵~"));
+                }
+                progress(size, Some(size.max(1)));
+                Ok(size)
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&part);
+                Err(error)
+            }
+        }
+    }
+
+    fn blob_bytes(&self, full_name: &str, sha: &str, private: bool) -> Result<Vec<u8>, String> {
+        let url = format!("{API}/repos/{full_name}/git/blobs/{sha}");
+        let raw: BlobApi = if private {
+            self.get_json(&url, true)?
+        } else {
+            self.get_public_with_fallback(&url)?
+        };
+        if raw.encoding != "base64" {
+            return Err("这个 blob 不是 base64 内容，人家解不开喵~".to_string());
+        }
+        base64_decode(&raw.content)
+            .filter(|bytes| !bytes.is_empty() || raw.size == 0)
+            .ok_or_else(|| "这个文件太大了，GitHub 省略了内容喵~".to_string())
+    }
+
     pub fn readme(
         &self,
         full_name: &str,
@@ -1678,6 +1797,16 @@ impl ApiClient {
         }
         Err(last_error)
     }
+}
+
+#[derive(serde::Deserialize)]
+struct BlobApi {
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    encoding: String,
+    #[serde(default)]
+    size: u64,
 }
 
 #[derive(serde::Deserialize)]

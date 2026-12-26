@@ -1,5 +1,6 @@
 mod api;
 mod app;
+mod archive;
 mod cache;
 mod cli;
 mod commands;

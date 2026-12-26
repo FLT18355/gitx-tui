@@ -9,7 +9,7 @@ use crate::icons;
 use crate::local;
 use crate::model::{
     Issue, IssueState, IssueTimelineEvent, ReleaseAsset, Repo, RepoSort, SearchSort, StarSort,
-    TreeEntry, TreeResponse, TrendingPeriod, UserSort,
+    TreeEntry, TrendingPeriod, UserSort,
 };
 use crate::theme::Theme;
 use ratatui::Frame;
@@ -14105,37 +14105,71 @@ fn draw_file_tree_panel(
     fill(frame, area, theme.color("mantle"));
     register(hits, area, Action::FocusRepoPane(RepoPane::Tree));
     let focused = app.repo_pane == RepoPane::Tree;
-    let loading_dir = app
+    let dir = app.tree_dir.clone();
+    let loading = app
         .tree_loading
         .as_ref()
-        .filter(|(name, dir)| name == &repo.display_full_name() && dir == &app.tree_dir)
-        .map(|(_, dir)| dir.clone());
-    let block = repo_panel(theme, area, focused, icons::FOLDER_OPEN, "文件树喵~", "");
+        .is_some_and(|(name, loading_dir)| {
+            name == &repo.display_full_name() && loading_dir == &dir
+        });
+    let (dirs, files) = app
+        .tree
+        .as_ref()
+        .map(|tree| {
+            let entries = tree.children(&dir);
+            let dirs = entries.iter().filter(|entry| entry.kind == "tree").count();
+            (dirs, entries.len().saturating_sub(dirs))
+        })
+        .unwrap_or((0, 0));
+    let note = if loading && app.tree.is_none() {
+        format!("{} 读取中喵~", app.spinner())
+    } else if app.tree.is_some() {
+        format!("{dirs} 目录 · {files} 文件")
+    } else {
+        String::new()
+    };
+    let block = repo_panel(theme, area, focused, icons::FOLDER_OPEN, "文件树喵~", &note);
     frame.render_widget(block.clone(), area);
     let inner = block.inner(area);
     let fullscreen_label = icons::label(icons::EXPAND, "全屏");
     let fullscreen_width = format::text_width(&fullscreen_label) as u16 + 4;
+    let download_label = icons::label(icons::DOWNLOAD, "下载");
+    let download_width = format::text_width(&download_label) as u16 + 4;
     let show_fullscreen = inner.height > 0 && inner.width > fullscreen_width + 18;
+    let show_download = inner.height > 0
+        && inner.width
+            > download_width + 18 + if show_fullscreen { fullscreen_width + 1 } else { 0 };
+    let mut right = inner.x + inner.width;
     if show_fullscreen {
-        let rect = Rect::new(
-            inner.x + inner.width.saturating_sub(fullscreen_width + 1),
-            inner.y,
-            fullscreen_width,
-            1,
-        );
+        right = right.saturating_sub(fullscreen_width);
         draw_button(
             frame,
             app,
             theme,
             hits,
-            rect,
+            Rect::new(right, inner.y, fullscreen_width, 1),
             &fullscreen_label,
             Action::ToggleTreeFullscreen,
             false,
         );
+        right = right.saturating_sub(1);
     }
-    let search_width = if show_fullscreen {
-        inner.width.saturating_sub(fullscreen_width + 2)
+    if show_download {
+        right = right.saturating_sub(download_width);
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(right, inner.y, download_width, 1),
+            &download_label,
+            Action::DownloadTreeDir,
+            true,
+        );
+        right = right.saturating_sub(1);
+    }
+    let search_width = if show_fullscreen || show_download {
+        right.saturating_sub(inner.x)
     } else {
         inner.width
     };
@@ -14161,6 +14195,7 @@ fn draw_file_tree_panel(
     if body.height == 0 {
         return;
     }
+    app.tree_view_rows = body.height as usize;
     if !app.config.show_file_tree {
         draw_center_message(
             frame,
@@ -14177,13 +14212,11 @@ fn draw_file_tree_panel(
         draw_tree_search_results(frame, app, theme, body, hits, 1);
         return;
     }
-    if let Some(dir) = loading_dir.as_ref()
-        && app.tree.is_none()
-    {
+    if loading && app.tree.is_none() {
         let label = if dir.is_empty() {
             "根目录".to_string()
         } else {
-            format!("{}/", format::truncate(dir, 28))
+            format!("{}/", format::truncate(&dir, 28))
         };
         draw_center_message(
             frame,
@@ -14196,6 +14229,13 @@ fn draw_file_tree_panel(
         app.tree_scroll_max = 0;
         return;
     }
+    let row_count = app.tree_row_count();
+    if row_count == 0 {
+        app.tree_selected = 0;
+    } else {
+        app.tree_selected = app.tree_selected.min(row_count - 1);
+    }
+    let selected_index = app.tree_selected;
     let Some(tree) = app.tree.as_ref() else {
         draw_center_message(
             frame,
@@ -14206,8 +14246,7 @@ fn draw_file_tree_panel(
         );
         return;
     };
-    let dir = app.tree_dir.clone();
-    let entries = tree_children(tree, &dir);
+    let entries = tree.children(&dir);
     if entries.is_empty() && dir.is_empty() {
         draw_center_message(
             frame,
@@ -14220,28 +14259,46 @@ fn draw_file_tree_panel(
     }
     let mut lines: Vec<Line> = Vec::new();
     let mut actions = Vec::new();
+    let mut row_index = 0usize;
     if !dir.is_empty() {
         let parent = dir
             .rsplit_once('/')
             .map(|(parent, _)| parent.to_string())
             .unwrap_or_default();
+        let selected = selected_index == row_index;
+        let bar = if selected { "▌ " } else { "  " };
+        let marker = format!("{} ", icons::BACK);
         actions.push((
-            0,
+            lines.len(),
             Action::OpenTreePath {
                 path: parent,
                 directory: true,
             },
         ));
-        lines.push(Line::from(vec![
+        let line = Line::from(vec![
             Span::styled(
-                format!("{} ", icons::BACK),
-                Style::default().fg(theme.color("blue")),
+                bar,
+                Style::default()
+                    .fg(theme.color("mauve"))
+                    .add_modifier(Modifier::BOLD),
             ),
+            Span::styled(marker, Style::default().fg(theme.color("blue"))),
             Span::styled(
                 ".. 返回上一级喵~",
-                Style::default().fg(theme.color("subtext1")),
+                Style::default().fg(if selected {
+                    theme.color("text")
+                } else {
+                    theme.color("subtext1")
+                }),
             ),
-        ]));
+        ])
+        .style(if selected {
+            Style::default().bg(theme.color("surface0"))
+        } else {
+            Style::default()
+        });
+        lines.push(line);
+        row_index += 1;
     }
     for entry in entries.iter().take(1200) {
         let name = entry
@@ -14256,55 +14313,88 @@ fn draw_file_tree_panel(
         } else {
             file_icon(&name)
         };
-        let marker = if directory { "▸ " } else { "  " };
+        let icon_color = if directory {
+            theme.color("blue")
+        } else {
+            file_icon_color(&name, theme)
+        };
+        let selected = selected_index == row_index;
+        let bar = if selected { "▌ " } else { "  " };
+        let marker = if directory {
+            format!("{} ", icons::CHEVRON_RIGHT)
+        } else {
+            "  ".to_string()
+        };
         let size_text = if directory {
             String::new()
         } else {
             entry.size.map(format::format_size).unwrap_or_default()
         };
         let size_width = format::text_width(&size_text);
-        let prefix = format!("  {marker}");
-        let prefix_width = format::text_width(&prefix);
-        let label = format::truncate(
-            &format::clean_text(&name),
-            (body.width as usize)
-                .saturating_sub(prefix_width + size_width + 5)
-                .max(1),
-        );
+        let prefix_width = format::text_width(bar)
+            + format::text_width(&marker)
+            + format::text_width(icon)
+            + 1;
+        let label_width = (body.width as usize)
+            .saturating_sub(prefix_width + size_width + 4)
+            .max(1);
+        let label = format::truncate(&format::clean_text(&name), label_width);
         let action = Action::OpenTreePath {
             path: entry.path.clone(),
             directory,
         };
         actions.push((lines.len(), action));
         let mut spans = vec![
-            Span::styled(prefix, Style::default().fg(theme.color("surface2"))),
             Span::styled(
-                format!("{icon} "),
+                bar,
+                Style::default()
+                    .fg(theme.color("mauve"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                marker,
                 Style::default().fg(if directory {
                     theme.color("blue")
                 } else {
-                    theme.color("overlay1")
+                    theme.color("surface2")
                 }),
             ),
+            Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
             Span::styled(
                 label.clone(),
-                Style::default().fg(if directory {
-                    theme.color("subtext1")
-                } else {
-                    theme.color("subtext0")
-                }),
+                Style::default()
+                    .fg(if selected {
+                        theme.color("text")
+                    } else if directory {
+                        theme.color("blue")
+                    } else {
+                        theme.color("subtext0")
+                    })
+                    .add_modifier(if selected || directory {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
             ),
         ];
-        if size_width > 0 && body.width as usize > prefix_width + size_width + 10 {
+        if size_width > 0
+            && body.width as usize > prefix_width + format::text_width(&label) + size_width + 4
+        {
             let pad = (body.width as usize)
-                .saturating_sub(prefix_width + size_width + 3 + format::text_width(&label));
+                .saturating_sub(prefix_width + format::text_width(&label) + size_width + 1);
             spans.push(Span::styled(" ".repeat(pad), Style::default()));
             spans.push(Span::styled(
                 size_text,
                 Style::default().fg(theme.color("overlay0")),
             ));
         }
-        lines.push(Line::from(spans));
+        let line = Line::from(spans).style(if selected {
+            Style::default().bg(theme.color("surface0"))
+        } else {
+            Style::default()
+        });
+        lines.push(line);
+        row_index += 1;
     }
     if entries.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -14314,11 +14404,23 @@ fn draw_file_tree_panel(
     }
     if tree.truncated || entries.len() >= 1000 {
         lines.push(Line::from(Span::styled(
-            "文件太多啦，只展示了一部分喵~ 按 F 全屏也看不全时，可以直接去 GitHub 翻喵~",
+            format!(
+                "{} 文件太多啦，只展示了一部分喵~ 按 F 全屏也看不全时，可以直接去 GitHub 翻喵~",
+                icons::WARNING
+            ),
             Style::default().fg(theme.color("peach")),
         )));
     }
+    app.tree_view_rows = body.height as usize;
     app.tree_scroll_max = lines.len().saturating_sub(body.height as usize) as u16;
+    if selected_index < app.tree_scroll as usize {
+        app.tree_scroll = selected_index.min(u16::MAX as usize) as u16;
+    } else if selected_index >= app.tree_scroll as usize + body.height as usize {
+        app.tree_scroll = selected_index
+            .saturating_add(1)
+            .saturating_sub(body.height as usize)
+            .min(u16::MAX as usize) as u16;
+    }
     app.tree_scroll = app.tree_scroll.min(app.tree_scroll_max);
     render_scrolled(
         frame,
@@ -14579,7 +14681,7 @@ fn draw_tree_fullscreen(
         .tree
         .as_ref()
         .map(|tree| {
-            let entries = tree_children(tree, &current_dir);
+            let entries = tree.children(&current_dir);
             let directories = entries.iter().filter(|entry| entry.kind == "tree").count();
             let files = entries.iter().filter(|entry| entry.kind == "blob").count();
             (directories, files)
@@ -14600,14 +14702,20 @@ fn draw_tree_fullscreen(
     let hw = header.width.saturating_sub(4);
     let exit_label = icons::label(icons::BACK, "退出全屏");
     let exit_width = format::text_width(&exit_label) as u16 + 4;
+    let download_label = icons::label(icons::DOWNLOAD, "下载目录");
+    let download_width = format::text_width(&download_label) as u16 + 4;
     let refresh_label = icons::label(icons::REFRESH, "刷新");
     let refresh_width = format::text_width(&refresh_label) as u16 + 2;
     let exit_x = header.x + header.width.saturating_sub(exit_width + 2);
-    let refresh_x = exit_x.saturating_sub(refresh_width + 1);
-    let show_refresh = refresh_x > hx + 24;
+    let download_x = exit_x.saturating_sub(download_width + 1);
+    let refresh_x = download_x.saturating_sub(refresh_width + 1);
+    let show_download = download_x > hx + 22;
+    let show_refresh = show_download && refresh_x > hx + 18;
     let show_exit = exit_x > hx + 12;
     let title_right = if show_refresh {
         refresh_x
+    } else if show_download {
+        download_x
     } else if show_exit {
         exit_x
     } else {
@@ -14638,6 +14746,18 @@ fn draw_tree_fullscreen(
             Rect::new(exit_x, header.y + 1, exit_width, 1),
             &exit_label,
             Action::ToggleTreeFullscreen,
+            false,
+        );
+    }
+    if show_download {
+        draw_button(
+            frame,
+            app,
+            theme,
+            hits,
+            Rect::new(download_x, header.y + 1, download_width, 1),
+            &download_label,
+            Action::DownloadTreeDir,
             true,
         );
     }
@@ -14759,7 +14879,7 @@ fn draw_tree_fullscreen(
     };
     let footer = Rect::new(body.x, body.y + body.height - 1, body.width, 1);
     let rows_area = Rect::new(body.x, body.y, body.width, body.height - 1);
-    let entries = tree_children(tree, &current_dir);
+    let entries = tree.children(&current_dir);
     let mut rows: Vec<TreeRow> = Vec::new();
     if !current_dir.is_empty() {
         let parent = current_dir
@@ -14800,52 +14920,75 @@ fn draw_tree_fullscreen(
         return;
     }
     let visible = (rows_area.height as usize / 2).max(1);
+    app.tree_view_rows = visible;
+    app.tree_selected = app.tree_selected.min(rows.len().saturating_sub(1));
+    let selected_index = app.tree_selected;
     app.tree_scroll_max = rows.len().saturating_sub(visible) as u16;
+    if selected_index < app.tree_scroll as usize {
+        app.tree_scroll = selected_index.min(u16::MAX as usize) as u16;
+    } else if selected_index >= app.tree_scroll as usize + visible {
+        app.tree_scroll = selected_index
+            .saturating_add(1)
+            .saturating_sub(visible)
+            .min(u16::MAX as usize) as u16;
+    }
     app.tree_scroll = app.tree_scroll.min(app.tree_scroll_max);
     let start = app.tree_scroll as usize;
-    for (row, item) in rows.iter().skip(start).enumerate() {
-        if row >= visible {
-            break;
-        }
+    for (row, item) in rows.iter().skip(start).take(visible).enumerate() {
+        let row_index = start + row;
         let y = rows_area.y + row as u16 * 2;
-        if y + 1 >= rows_area.y + rows_area.height {
-            break;
-        }
         let action = Action::OpenTreePath {
             path: item.path.clone(),
             directory: item.directory,
         };
+        let selected = row_index == selected_index;
         let hovered = app.hover.as_ref() == Some(&action);
         let rect = Rect::new(rows_area.x, y, rows_area.width, 2);
         fill(
             frame,
             rect,
-            if hovered {
+            if selected {
                 theme.color("surface0")
+            } else if hovered {
+                theme.color("surface1")
             } else {
                 theme.color("mantle")
             },
         );
-        if hovered {
-            fill(frame, Rect::new(rect.x, rect.y, 1, 2), theme.color("blue"));
+        if selected || hovered {
+            fill(
+                frame,
+                Rect::new(rect.x, rect.y, 1, 2),
+                if selected {
+                    theme.color("mauve")
+                } else {
+                    theme.color("blue")
+                },
+            );
         }
         let (icon, icon_color) = if item.parent {
             (icons::BACK, theme.color("blue"))
         } else if item.directory {
             (icons::FOLDER_OPEN, theme.color("blue"))
         } else {
-            (file_icon(&item.name), theme.color("overlay1"))
+            (file_icon(&item.name), file_icon_color(&item.name, theme))
         };
-        let trailing = if item.directory {
+        let trailing = if item.parent {
+            String::new()
+        } else if item.directory {
             icons::CHEVRON_RIGHT.to_string()
         } else {
             item.size.map(format::format_size).unwrap_or_default()
         };
         let trailing_width = format::text_width(&trailing) as u16;
         let name_width = rect.width.saturating_sub(trailing_width + 10);
-        let name_style = if item.parent || item.directory {
+        let name_style = if item.parent || item.directory || selected {
             Style::default()
-                .fg(theme.color("text"))
+                .fg(if item.directory && !selected {
+                    theme.color("blue")
+                } else {
+                    theme.color("text")
+                })
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.color("subtext0"))
@@ -14869,9 +15012,9 @@ fn draw_tree_fullscreen(
             );
         }
         let detail = if item.parent {
-            "上一级目录".to_string()
+            "上一级目录 · Enter 返回喵~".to_string()
         } else if item.directory {
-            "文件夹 · 下一层按需加载".to_string()
+            "文件夹 · Enter 进入 · 下一层按需加载喵~".to_string()
         } else {
             let kind = item
                 .name
@@ -14879,9 +15022,9 @@ fn draw_tree_fullscreen(
                 .map(|(_, ext)| ext.to_ascii_uppercase())
                 .unwrap_or_default();
             if kind.is_empty() {
-                "文件 · 点击预览".to_string()
+                "文件 · Enter 预览喵~".to_string()
             } else {
-                format!("{} · 点击预览", format::truncate(&kind, 14))
+                format!("{} · Enter 预览喵~", format::truncate(&kind, 14))
             }
         };
         frame.render_widget(
@@ -14889,18 +15032,23 @@ fn draw_tree_fullscreen(
                 &detail,
                 rect.width.saturating_sub(4) as usize,
             ))
-            .style(Style::default().fg(theme.color("overlay0"))),
+            .style(Style::default().fg(if selected {
+                theme.color("subtext0")
+            } else {
+                theme.color("overlay0")
+            })),
             Rect::new(rect.x + 2, y + 1, rect.width.saturating_sub(2), 1),
         );
         register(hits, rect, action);
     }
     let footer_text = if loading {
         format!(
-            "{} 正在读取当前目录，旧内容先看着 · F/Esc 退出全屏喵~",
+            "{} 正在读取当前目录，旧内容先看着 · d 下载当前目录 · F/Esc 退出喵~",
             app.spinner()
         )
     } else {
-        "点击打开 · j/k 滚动 · g/G 首尾 · r 刷新 · F/Esc 退出全屏喵~".to_string()
+        "Enter 打开 · j/k 选择 · h/← 上一级 · d 下载当前目录 · / 搜索 · F/Esc 退出喵~"
+            .to_string()
     };
     frame.render_widget(
         Paragraph::new(format::truncate(&footer_text, footer.width as usize))
@@ -15000,31 +15148,6 @@ fn draw_tree_breadcrumbs(
         register(hits, rect, action);
         x += width;
     }
-}
-
-fn tree_children<'a>(tree: &'a TreeResponse, dir: &str) -> Vec<&'a TreeEntry> {
-    let mut entries: Vec<_> = tree
-        .tree
-        .iter()
-        .filter(|entry| entry.kind == "blob" || entry.kind == "tree")
-        .filter(|entry| {
-            entry
-                .path
-                .rsplit_once('/')
-                .map(|(parent, _)| parent == dir)
-                .unwrap_or(dir.is_empty())
-        })
-        .collect();
-    entries.sort_by_cached_key(|entry| tree_sort_key(&entry.path, entry.kind == "tree"));
-    entries
-}
-
-fn tree_sort_key(path: &str, directory: bool) -> Vec<(u8, String)> {
-    let mut parts: Vec<&str> = path.split('/').collect();
-    let last = parts.pop().unwrap_or_default();
-    let mut key: Vec<(u8, String)> = parts.iter().map(|part| (0, part.to_lowercase())).collect();
-    key.push((u8::from(!directory), last.to_lowercase()));
-    key
 }
 
 fn draw_releases_panel(
@@ -15644,19 +15767,103 @@ fn file_icon(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".md") || lower.ends_with(".markdown") {
         icons::BOOK
+    } else if lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".svg")
+        || lower.ends_with(".ico")
+    {
+        icons::IMAGE
+    } else if lower.ends_with(".zip")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".xz")
+        || lower.ends_with(".7z")
+    {
+        icons::ARCHIVE
+    } else if lower.ends_with(".sh")
+        || lower.ends_with(".bash")
+        || lower.ends_with(".zsh")
+        || lower.ends_with(".fish")
+        || lower.ends_with(".ps1")
+    {
+        icons::TERMINAL
     } else if lower.ends_with(".rs")
         || lower.ends_with(".py")
         || lower.ends_with(".js")
+        || lower.ends_with(".jsx")
         || lower.ends_with(".ts")
+        || lower.ends_with(".tsx")
         || lower.ends_with(".go")
+        || lower.ends_with(".java")
+        || lower.ends_with(".c")
+        || lower.ends_with(".cpp")
+        || lower.ends_with(".h")
+        || lower.ends_with(".hpp")
         || lower.ends_with(".toml")
         || lower.ends_with(".json")
         || lower.ends_with(".yaml")
         || lower.ends_with(".yml")
+        || lower.ends_with(".html")
+        || lower.ends_with(".css")
+        || lower.ends_with(".lua")
     {
         icons::CODE_FILE
+    } else if lower.ends_with(".lock") {
+        icons::LOCK
     } else {
         icons::FILE
+    }
+}
+
+/// 给文件小图标配一点 Catppuccin 颜色，目录和普通文件一眼就能区分喵~
+fn file_icon_color(name: &str, theme: &Theme) -> Color {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".txt") {
+        theme.color("lavender")
+    } else if lower.ends_with(".rs") {
+        theme.color("peach")
+    } else if lower.ends_with(".py") {
+        theme.color("yellow")
+    } else if lower.ends_with(".js") || lower.ends_with(".jsx") {
+        theme.color("yellow")
+    } else if lower.ends_with(".ts") || lower.ends_with(".tsx") {
+        theme.color("blue")
+    } else if lower.ends_with(".go") {
+        theme.color("sapphire")
+    } else if lower.ends_with(".json")
+        || lower.ends_with(".toml")
+        || lower.ends_with(".yaml")
+        || lower.ends_with(".yml")
+    {
+        theme.color("green")
+    } else if lower.ends_with(".sh")
+        || lower.ends_with(".bash")
+        || lower.ends_with(".zsh")
+        || lower.ends_with(".fish")
+    {
+        theme.color("teal")
+    } else if lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".svg")
+    {
+        theme.color("pink")
+    } else if lower.ends_with(".zip")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".gz")
+        || lower.ends_with(".tgz")
+    {
+        theme.color("maroon")
+    } else if lower.ends_with(".lock") {
+        theme.color("overlay0")
+    } else {
+        theme.color("overlay1")
     }
 }
 
@@ -27862,7 +28069,7 @@ mod tests {
             default_branch: "main".to_string(),
             ..Default::default()
         });
-        app.tree = Some(TreeResponse {
+        app.tree = Some(crate::model::TreeResponse {
             tree: vec![
                 TreeEntry {
                     path: "README.md".to_string(),
@@ -27895,6 +28102,12 @@ mod tests {
         assert!(text.contains("README.md"));
         assert!(text.contains("src"));
         assert!(!text.contains("main.rs"));
+        assert!(
+            app.hitboxes
+                .iter()
+                .any(|hit| hit.action == Action::DownloadTreeDir),
+            "tree panel should expose a directory download button"
+        );
 
         app.hover = Some(Action::OpenTreePath {
             path: "README.md".to_string(),

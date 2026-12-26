@@ -110,6 +110,35 @@ pub struct Repo {
     pub starred_at: Option<String>,
 }
 
+impl TreeResponse {
+    /// 当前目录下面直接一层文件和文件夹，排序后给界面和键盘导航共用喵~
+    pub fn children(&self, dir: &str) -> Vec<&TreeEntry> {
+        let dir = dir.trim_matches('/');
+        let mut entries: Vec<_> = self
+            .tree
+            .iter()
+            .filter(|entry| entry.kind == "blob" || entry.kind == "tree")
+            .filter(|entry| {
+                entry
+                    .path
+                    .rsplit_once('/')
+                    .map(|(parent, _)| parent == dir)
+                    .unwrap_or(dir.is_empty())
+            })
+            .collect();
+        entries.sort_by_cached_key(|entry| tree_sort_key(&entry.path, entry.kind == "tree"));
+        entries
+    }
+}
+
+fn tree_sort_key(path: &str, directory: bool) -> Vec<(u8, String)> {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    let last = parts.pop().unwrap_or_default();
+    let mut key: Vec<(u8, String)> = parts.iter().map(|part| (0, part.to_lowercase())).collect();
+    key.push((u8::from(!directory), last.to_lowercase()));
+    key
+}
+
 impl Repo {
     pub fn display_full_name(&self) -> String {
         if self.full_name.is_empty() {
