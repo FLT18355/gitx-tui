@@ -1,67 +1,79 @@
-# gitx-tui 配置文件
+# gitx-tui / gxc 配置文件喵~
 # 这个文件是随项目发布的默认配置。运行后，人家会把它写到
-# ~/.config/gitx-tui/config.toml，之后的改动都在设置页里完成。
+# ~/.config/gitx-tui/config.toml，之后的改动可以用 TUI 设置页
+# 或者 `gxc config set <键> <值>` 完成喵~
 
-# Catppuccin 风味：latte / frappe / macchiato / mocha / violet
-theme = "mocha"
-
-# 主 TUI 透明背景：默认关闭，在设置页打开后页面、卡片、按钮和弹窗会透出终端壁纸
-transparent = false
-
-
-# 公开 API 与发行版下载的加速地址
+[network]
+# 公开 API、clone、pull、fetch 和 download 使用的 GitHub 加速地址
+# 留空会自动补回默认地址；想临时直连可以给命令加 --no-proxy
 proxy = "https://v4.gh-proxy.org"
 
-# 仓库列表缓存有效期，单位秒
-repos_ttl_secs = 300
+[cache.ttl]
+# 仓库列表缓存有效期（秒）
+repos_secs = 300
+# 仓库详情与发行版缓存有效期（秒）
+detail_secs = 900
+# 搜索结果缓存有效期（秒）
+search_secs = 600
 
-# 仓库详情与发行版缓存有效期，单位秒
-detail_ttl_secs = 900
-
-# 搜索结果缓存有效期，单位秒
-search_ttl_secs = 600
-
-# 最近搜索，最多保存 8 条
-search_history = []
-
-# 仓库搜索要不要把 Fork 也一起算上。默认关掉，只找本体喵~
-search_forks = false
-
-# 仓库页文件树预览。默认关闭，在设置页开启。
+[tui]
+# Catppuccin 风味：latte / frappe / macchiato / mocha / violet
+theme = "mocha"
+# 主 TUI 透明背景：开启后页面、卡片、按钮和弹窗会透出终端壁纸
+transparent = false
+# 启动页：home / repositories / starred / search / trending / account / notifications / gists / local / insights
+default_page = "home"
+# 仓库页文件树预览
 show_file_tree = false
-
-# 仓库页底部 README 预览。默认关闭，在设置页开启。
+# 仓库页底部 README 预览
 show_readme = false
-
-# 语言名称用 Nerd Font 图标显示；没有对应图标的语言会自动退回文字。
+# 语言名称用 Nerd Font 图标显示；没有对应图标的语言会自动退回文字
 language_icons = true
-
-# 新建发行版时的默认开关，发布弹窗里还能临时改
-release_default_draft = false
-release_default_prerelease = false
-release_default_generate_notes = true
-release_default_latest = false
-
-# 发行版与源码下载目录。不会覆盖同名文件。
-download_dir = "~/Downloads/gitx-tui"
-
-# git clone 的目录，支持 ~/ 开头
-clone_dir = "~/gitx-tui/clones"
-
-# 本地克隆管理页的专用目录，和普通克隆分开，支持 ~/ 开头
-local_clone_dir = "~/gitx-tui/local"
-
 # 提交页每页读取的提交条数（10 - 100），滚到底部会自动加载下一页
 commit_limit = 50
 
+[search]
+# 仓库搜索要不要把 Fork 也一起算上
+include_forks = false
+# 最近搜索，最多保存 8 条
+history = []
+
+[release.defaults]
+# 新建发行版时的默认开关，发布弹窗里还能临时改
+draft = false
+prerelease = false
+generate_notes = true
+latest = false
+
+[paths]
+# 发行版与源码下载目录，支持 ~/ 开头
+download_dir = "~/Downloads/gitx-tui"
+# git clone 的目录，支持 ~/ 开头
+clone_dir = "~/gitx-tui/clones"
+# 本地克隆管理页的专用目录，支持 ~/ 开头
+local_clone_dir = "~/gitx-tui/local"
+
+[state]
 # 首页置顶仓库，按 owner/name 保存，最多 24 个
 pinned_repos = []
-
 # 最近访问的仓库，按 owner/name 保存，最多 8 个
 recent_repos = []
+# 下载记录，由程序自动维护
+download_history = []
+
+[cli]
+# gxc 默认下载目录，留空表示当前目录，支持 ~/ 开头
+download_dir = ""
+# gxc clone 默认目录，留空表示当前目录，支持 ~/ 开头
+clone_dir = ""
+# gxc 默认直连 GitHub，等同于每次命令都加 --no-proxy
+no_proxy = false
+
+[cli.download]
+# gxc download --release 列表显示的 Release 数量（1 - 100）
+release_limit = 30
+# 断点续传；设为 false 时每次都忽略旧 .part 重新下载
+resume = true
 
 # 收藏夹分类不在这里啦，单独住在 ~/.config/gitx-tui/star_folders.toml
 # 可以直接编辑、复制到另一台设备，或者分享给朋友喵~
-
-# 启动页：home / repositories / starred / search / trending / account / notifications / insights
-default_page = "home"

@@ -27,10 +27,12 @@ pub fn run(
     no_proxy: bool,
 ) -> Result<(), String> {
     let p = Paint::auto();
+    let cfg = crate::config::RuntimeConfig::load();
+    let output_path = configured_output(output, &cfg)?;
     let candidates = resolve_candidates(source, branch)?;
     let mut last_error = String::new();
     for (index, candidate) in candidates.iter().enumerate() {
-        let destination = destination_for(&candidate.filename, output)?;
+        let destination = destination_for(&candidate.filename, output_path.as_deref())?;
         if destination.exists() && !force {
             return Err(format!(
                 "{} 已经存在啦喵~想覆盖就加 --force 哦喵~",
@@ -71,7 +73,7 @@ pub fn run(
         );
         println!();
         let part = part_path(&destination);
-        if restart {
+        if restart || !cfg.resume {
             let _ = fs::remove_file(&part);
         }
         let started = Instant::now();
@@ -159,6 +161,21 @@ fn url_filename(url: &str) -> String {
     } else {
         last.to_string()
     }
+}
+
+fn configured_output(
+    output: Option<&Path>,
+    cfg: &crate::config::RuntimeConfig,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(path) = output {
+        return Ok(Some(path.to_path_buf()));
+    }
+    if cfg.download_dir.trim().is_empty() {
+        return Ok(None);
+    }
+    let dir = crate::expand_tilde(Path::new(&cfg.download_dir));
+    fs::create_dir_all(&dir).map_err(|err| format!("下载目录建不出来喵~：{err}"))?;
+    Ok(Some(dir))
 }
 
 fn destination_for(filename: &str, output: Option<&Path>) -> Result<PathBuf, String> {
@@ -516,14 +533,14 @@ fn gh_json(args: &[String]) -> Result<Value, String> {
         .map_err(|err| format!("gh 返回的数据人家看不懂喵~：{err}"))
 }
 
-fn fetch_releases(repo: &str) -> Result<Vec<ReleaseInfo>, String> {
+fn fetch_releases(repo: &str, limit: usize) -> Result<Vec<ReleaseInfo>, String> {
     let args: Vec<String> = vec![
         "release".to_string(),
         "list".to_string(),
         "--repo".to_string(),
         repo.to_string(),
         "--limit".to_string(),
-        "30".to_string(),
+        limit.clamp(1, 100).to_string(),
         "--json".to_string(),
         "tagName,name,isPrerelease,publishedAt".to_string(),
     ];
@@ -695,11 +712,13 @@ pub fn download_release(
     no_proxy: bool,
 ) -> Result<(), String> {
     let p = Paint::auto();
+    let cfg = crate::config::RuntimeConfig::load();
+    let output_path = configured_output(output, &cfg)?;
     let (repo, _repo_name) = parse_repo_source(source)?;
     let release_tag = if let Some(tag) = tag {
         tag.to_string()
     } else {
-        let releases = fetch_releases(&repo)?;
+        let releases = fetch_releases(&repo, cfg.release_limit)?;
         if releases.is_empty() {
             return Err(format!("{repo} 还没有 Release 喵~"));
         }
@@ -762,7 +781,7 @@ pub fn download_release(
         index
     };
     let asset = &assets[asset_index];
-    let destination = destination_for(&asset.name, output)?;
+    let destination = destination_for(&asset.name, output_path.as_deref())?;
     if destination.exists() && !force {
         return Err(format!(
             "{} 已经存在啦喵~想覆盖就加 --force 哦喵~",
@@ -797,7 +816,7 @@ pub fn download_release(
     );
     println!();
     let part = part_path(&destination);
-    if restart {
+    if restart || !cfg.resume {
         let _ = fs::remove_file(&part);
     }
     let started = Instant::now();

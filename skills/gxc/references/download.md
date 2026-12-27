@@ -50,7 +50,7 @@ gxc download owner/repo --release --tag v1.0.0 --asset file-linux.tar.gz -o /tmp
 
 - `--release` 与 `--branch` 互斥。
 - 来源可以是 `owner/repo` 或 GitHub 仓库链接 `https://github.com/owner/repo`。
-- 不带 `--tag` 时列出最近 30 个 Release，用 `↑/↓` 或 `j/k` 移动，Enter 确认，Esc/q 取消；需要 stdin/stdout 都是终端。
+- 不带 `--tag` 时列出最近 30 个 Release（数量由 `[cli.download] release_limit` 控制），用 `↑/↓` 或 `j/k` 移动，Enter 确认，Esc/q 取消；需要 stdin/stdout 都是终端。
 - 选完 Release 后列出资产，用同样方式选择；只有一个资产会自动选中。
 - `--tag <标签>` 跳过 Release 菜单直接指定版本。
 - `--asset <文件名>` 跳过资产菜单，必须和实际资产名完全一致（可先用 `gh release view <标签> --repo owner/repo --json assets --jq '.assets[].name'` 查看资产名，或在交互式终端不传 `--asset` 查看列表）。
@@ -59,7 +59,7 @@ gxc download owner/repo --release --tag v1.0.0 --asset file-linux.tar.gz -o /tmp
 
 ## 输出路径规则
 
-- `-o` 不写：保存到当前目录，用默认文件名。
+- `-o` 不写：如果配置了 `[cli] download_dir` 就保存到该目录，否则保存到当前目录，用默认文件名。
 - `-o` 是已存在目录或以 `/` 结尾：视为目录，自动拼接原文件名，目录不存在会创建。
 - `-o` 其他情况：视为完整目标文件路径，父目录会自动创建。
 - `-o` 支持 `~/` 展开。
@@ -67,7 +67,7 @@ gxc download owner/repo --release --tag v1.0.0 --asset file-linux.tar.gz -o /tmp
 
 ## 断点续传与重试
 
-- 下载过程写入 `<目标>.part`，断线后保留临时文件，下次从已写入字节用 HTTP Range 继续。
+- 下载过程写入 `<目标>.part`，断线后保留临时文件，下次从已写入字节用 HTTP Range 继续；若 `[cli.download] resume = false` 则每次忽略旧 `.part` 重新下载。
 - 加速镜像失败切直连时也会接着已有 `.part` 进度续传，不会从 0 重下。
 - 大小不匹配/错误页会被识别并重试或报错，不会把坏文件当成功。
 - `--restart`：忽略并删除旧 `.part`，从头下载。

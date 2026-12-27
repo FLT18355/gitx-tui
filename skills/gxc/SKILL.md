@@ -38,11 +38,12 @@ cargo build -p gxc
 1. **仓库操作依赖当前目录**：除 `init` / `clone` 外，本地 git 命令都在当前目录所属仓库里执行。执行前先 `cd` 到目标仓库，或确认运行环境的工作目录正确。
 2. **全局选项**：`--no-proxy` 可以放在任意位置，禁用 GitHub 加速；`-h/--help` 和 `-V/--version` 在顶层和子命令都可用。
 3. **commit 默认会自动暂存全部改动**：`gxc commit -m "..."` 等价于先 `git add -A` 再提交；想只提交暂存区加 `--no-add`，想只提交指定路径在最后写路径。
-4. **加速与回退**：`clone` 会优先走 `~/.config/gitx-tui/config.toml` 里的 `proxy`（默认 `https://v4.gh-proxy.org`，也可用环境变量 `GXC_PROXY` 覆盖），失败自动回退直连；`pull`、`fetch` 只对 GitHub remote 走加速，失败也会回退直连。`origin` 最终指回干净的 GitHub 地址。
+4. **加速与回退**：`clone` 会优先走 `~/.config/gitx-tui/config.toml` 里的 `[network].proxy`（默认 `https://v4.gh-proxy.org`，也可用环境变量 `GXC_PROXY` 覆盖），失败自动回退直连；`pull`、`fetch` 只对 GitHub remote 走加速，失败也会回退直连。`origin` 最终指回干净的 GitHub 地址。`[cli].no_proxy = true` 可让 gxc 默认直连。
 5. **非交互场景避开选择菜单**：`download --release` 不带 `--tag`/`--asset` 时需要真实 TTY 并会上下选择；脚本或非交互环境请用 `--tag <标签> --asset <文件名>`。`rebase -i`、`restore -p`、`commit -e`、`run --watch`、`run --log` 等也可能交互或持续输出，调用前要考虑环境。
 6. **GitHub 命令依赖 `gh`**：`workflow`、`runs`、`run`、`pr`、`issue`、`release` 和 `download --release` 通过 `gh` 取数据/操作，需要本机已安装并登录 `gh`。除 `run` 外都支持 `--repo owner/repo`；`run` 默认使用当前仓库上下文。
 7. **下载可断点续传**：下载使用 `.part` 临时文件和 HTTP Range，断线后从已写入字节继续。若目标文件已存在会拒绝覆盖，需要 `--force`；想忽略旧 `.part` 从零开始加 `--restart`。
 8. **不要假装成功**：如果命令报错，检查 stderr 和退出码；遇到冲突（`merge`/`rebase`/`cherry-pick`/`revert`）先解决冲突，再使用对应的 `--continue` / `--abort` / `--skip`，不要盲目强推。
+9. **配置用 `gxc config` 管理**：配置文件按 `[network]`、`[cache.ttl]`、`[tui]`、`[search]`、`[release.defaults]`、`[paths]`、`[state]`、`[cli]`、`[cli.download]` 分区；支持 `path`、`show`、`list`、`get`、`set`、`reset`，键名大小写不敏感，旧版平铺键会自动兼容迁移。
 
 ## 常用速查
 
@@ -63,6 +64,7 @@ cargo build -p gxc
 | PR / Issue / Release | `gxc pr --repo owner/repo`、`gxc issue --repo owner/repo`、`gxc release --repo owner/repo` |
 | 下载文件/源码 | `gxc download <URL>`、`gxc download owner/repo -o dir/` |
 | 下载 Release 资产 | `gxc download owner/repo --release --tag v1.0.0 --asset file.tar.gz -o dir/` |
+| 查看/修改 gxc 配置 | `gxc config list`、`gxc config get network.proxy`、`gxc config set cli.download.resume off` |
 
 ## 按需读取详细参考
 
@@ -72,6 +74,7 @@ cargo build -p gxc
 - `references/git-remote.md`：`clone`、`remote`、`fetch`、`pull`、`push`、`merge`、`rebase`、`tag`。
 - `references/github.md`：`workflow`、`runs`、`run`、`pr`、`issue`、`release`。
 - `references/download.md`：`download` 的文件、仓库源码、Release 交互/非交互选择、断点续传和覆盖策略。
+- `references/config.md`：`gxc config` 的完整命令、所有配置键、默认值和旧配置兼容规则。
 
 ## 典型协作流程
 

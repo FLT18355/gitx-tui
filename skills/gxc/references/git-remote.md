@@ -11,7 +11,7 @@ gxc clone <owner/repo | GitHub链接 | 本地路径> [目录]
 ```
 
 - 支持 `owner/repo`、`https://github.com/...`、`git@github.com:...`、普通 URL、本地路径、`file://`、绝对/相对路径和 `~/`。
-- 不写目录时克隆到当前目录下的仓库名。
+- 不写目录时：若配置了 `[cli] clone_dir` 就克隆到该目录下的仓库名，否则克隆到当前目录下的仓库名。
 - 目标目录已存在且非空会报错。
 - 加速只对 `https://github.com/` 生效；代理来自 `GXC_PROXY` 环境变量或 `~/.config/gitx-tui/config.toml` 的 `proxy`（默认 `https://v4.gh-proxy.org`）。
 - 镜像克隆失败后会清理并改用直连；克隆成功后会把 `origin` 改回原始 GitHub 地址。

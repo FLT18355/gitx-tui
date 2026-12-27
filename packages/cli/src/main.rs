@@ -1,3 +1,4 @@
+mod config;
 mod download;
 mod extras;
 mod gh;
@@ -21,7 +22,6 @@ const COMMIT_ICON: &str = "\u{f417}";
 const CHECK_ICON: &str = "\u{f00c}";
 const CROSS_ICON: &str = "\u{f00d}";
 
-const DEFAULT_PROXY: &str = "https://v4.gh-proxy.org";
 
 const HELP_TEMPLATE: &str = "\
 {name} {version}  {about}
@@ -51,10 +51,12 @@ const AFTER_HELP: &str = "\
   gxc release
   gxc download owner/repo
   gxc download https://example.com/file.zip -o file.zip
+  gxc config list
+  gxc config set cli.download.resume off
 
 加速说明喵~:
-  clone 会先走 ~/.config/gitx-tui/config.toml 里的 proxy 镜像，失败自动回退直连
-  pull 的 fetch 也会顺手加速，--no-proxy 可以全程直连哦喵~"
+  clone 会先走 ~/.config/gitx-tui/config.toml 里的 [network] proxy 镜像，失败自动回退直连
+  pull / fetch 也会顺手加速，--no-proxy 或 [cli] no_proxy 可以全程直连哦喵~"
 ;
 
 #[derive(Parser)]
@@ -730,6 +732,11 @@ enum Commands {
         #[arg(long, value_name = "ORDER")]
         order: Option<String>,
     },
+    /// 查看或修改 gxc 配置喵~
+    Config {
+        #[command(subcommand)]
+        command: Option<config::ConfigCmd>,
+    },
     /// 加速下载文件或 GitHub 仓库源码包喵~
     Download {
         /// 下载链接，或者 owner/repo 下载仓库源码 zip 喵~
@@ -805,7 +812,8 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
-    let no_proxy = cli.no_proxy;
+    let runtime = config::RuntimeConfig::load();
+    let no_proxy = cli.no_proxy || runtime.no_proxy;
     match cli.command {
         Commands::Clone {
             repository,
@@ -1243,6 +1251,7 @@ fn run(cli: Cli) -> Result<(), String> {
             exclude_prereleases,
             order.as_deref(),
         ),
+        Commands::Config { command } => config::run(command),
         Commands::Download {
             source,
             output,
@@ -1303,31 +1312,7 @@ fn show_help(topic: Option<&str>) -> Result<(), String> {
 }
 
 pub(crate) fn load_proxy() -> String {
-    if let Ok(value) = std::env::var("GXC_PROXY")
-        && !value.trim().is_empty()
-    {
-        return value.trim().to_string();
-    }
-    let Some(home) = std::env::var_os("HOME") else {
-        return DEFAULT_PROXY.to_string();
-    };
-    let path = PathBuf::from(home)
-        .join(".config")
-        .join("gitx-tui")
-        .join("config.toml");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return DEFAULT_PROXY.to_string();
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("proxy")
-            && let Some((_, value)) = rest.split_once('=')
-        {
-            let value = value.trim().trim_matches('"').trim_matches('\'');
-            return value.to_string();
-        }
-    }
-    DEFAULT_PROXY.to_string()
+    config::load_proxy()
 }
 
 pub(crate) fn expand_tilde(path: &Path) -> PathBuf {
@@ -1359,9 +1344,19 @@ fn clone_repo(
     let name = full_name.rsplit('/').next().unwrap_or("repo").to_string();
     let target = match directory {
         Some(path) => expand_tilde(path),
-        None => std::env::current_dir()
-            .map_err(|err| format!("找不到当前目录喵~：{err}"))?
-            .join(&name),
+        None => {
+            let cli_cfg = config::RuntimeConfig::load();
+            let base = if cli_cfg.clone_dir.trim().is_empty() {
+                std::env::current_dir()
+                    .map_err(|err| format!("找不到当前目录喵~：{err}"))?
+            } else {
+                let dir = expand_tilde(Path::new(&cli_cfg.clone_dir));
+                std::fs::create_dir_all(&dir)
+                    .map_err(|err| format!("克隆目录建不出来喵~：{err}"))?;
+                dir
+            };
+            base.join(&name)
+        }
     };
     if target.exists() {
         if !target.is_dir() {

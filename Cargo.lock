@@ -666,6 +666,7 @@ dependencies = [
  "clap",
  "crossterm",
  "serde_json",
+ "toml",
  "ureq",
 ]
 

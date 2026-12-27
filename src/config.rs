@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -190,8 +190,7 @@ pub fn normalize_repo_full_name(raw: &str) -> Option<String> {
     Some(format!("{owner}/{repo}"))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct Config {
     pub theme: String,
     pub transparent: bool,
@@ -217,6 +216,16 @@ pub struct Config {
     pub recent_repos: Vec<String>,
     pub download_history: Vec<DownloadRecord>,
     pub default_page: String,
+    /// gxc 默认下载目录，空表示当前目录喵~
+    pub cli_download_dir: String,
+    /// gxc clone 默认目录，空表示当前目录喵~
+    pub cli_clone_dir: String,
+    /// gxc 默认直连 GitHub 喵~
+    pub cli_no_proxy: bool,
+    /// gxc download --release 列表显示数量喵~
+    pub cli_release_limit: usize,
+    /// gxc 下载是否断点续传喵~
+    pub cli_download_resume: bool,
 }
 
 impl Default for Config {
@@ -245,7 +254,450 @@ impl Default for Config {
             recent_repos: Vec::new(),
             download_history: Vec::new(),
             default_page: "home".to_string(),
+            cli_download_dir: String::new(),
+            cli_clone_dir: String::new(),
+            cli_no_proxy: false,
+            cli_release_limit: 30,
+            cli_download_resume: true,
         }
+    }
+}
+
+// 配置文件按区块组织喵~ 内存里的 Config 还是平铺字段，序列化时再整理成 TOML 表喵~
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct NetworkIn {
+    proxy: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CacheTtlIn {
+    repos_secs: Option<u64>,
+    detail_secs: Option<u64>,
+    search_secs: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CacheIn {
+    ttl: CacheTtlIn,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct TuiIn {
+    theme: Option<String>,
+    transparent: Option<bool>,
+    default_page: Option<String>,
+    show_file_tree: Option<bool>,
+    show_readme: Option<bool>,
+    language_icons: Option<bool>,
+    commit_limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct SearchIn {
+    include_forks: Option<bool>,
+    history: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ReleaseDefaultsIn {
+    draft: Option<bool>,
+    prerelease: Option<bool>,
+    generate_notes: Option<bool>,
+    latest: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ReleaseIn {
+    defaults: ReleaseDefaultsIn,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct PathsIn {
+    download_dir: Option<String>,
+    clone_dir: Option<String>,
+    local_clone_dir: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct StateIn {
+    pinned_repos: Option<Vec<String>>,
+    recent_repos: Option<Vec<String>>,
+    download_history: Option<Vec<DownloadRecord>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CliDownloadIn {
+    release_limit: Option<usize>,
+    resume: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CliIn {
+    download_dir: Option<String>,
+    clone_dir: Option<String>,
+    no_proxy: Option<bool>,
+    download: CliDownloadIn,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ConfigIn {
+    network: NetworkIn,
+    cache: CacheIn,
+    tui: TuiIn,
+    search: SearchIn,
+    release: ReleaseIn,
+    paths: PathsIn,
+    state: StateIn,
+    cli: CliIn,
+    // 旧版平铺字段，继续兼容喵~
+    theme: Option<String>,
+    transparent: Option<bool>,
+    proxy: Option<String>,
+    repos_ttl_secs: Option<u64>,
+    detail_ttl_secs: Option<u64>,
+    search_ttl_secs: Option<u64>,
+    search_history: Option<Vec<String>>,
+    search_forks: Option<bool>,
+    show_file_tree: Option<bool>,
+    show_readme: Option<bool>,
+    language_icons: Option<bool>,
+    release_default_draft: Option<bool>,
+    release_default_prerelease: Option<bool>,
+    release_default_generate_notes: Option<bool>,
+    release_default_latest: Option<bool>,
+    download_dir: Option<String>,
+    clone_dir: Option<String>,
+    local_clone_dir: Option<String>,
+    commit_limit: Option<usize>,
+    pinned_repos: Option<Vec<String>>,
+    recent_repos: Option<Vec<String>>,
+    download_history: Option<Vec<DownloadRecord>>,
+    default_page: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = ConfigIn::deserialize(deserializer)?;
+        let mut config = Config::default();
+
+        // 先吃旧版平铺配置喵~
+        if let Some(v) = raw.theme {
+            config.theme = v;
+        }
+        if let Some(v) = raw.transparent {
+            config.transparent = v;
+        }
+        if let Some(v) = raw.proxy {
+            config.proxy = v;
+        }
+        if let Some(v) = raw.repos_ttl_secs {
+            config.repos_ttl_secs = v;
+        }
+        if let Some(v) = raw.detail_ttl_secs {
+            config.detail_ttl_secs = v;
+        }
+        if let Some(v) = raw.search_ttl_secs {
+            config.search_ttl_secs = v;
+        }
+        if let Some(v) = raw.search_history {
+            config.search_history = v;
+        }
+        if let Some(v) = raw.search_forks {
+            config.search_forks = v;
+        }
+        if let Some(v) = raw.show_file_tree {
+            config.show_file_tree = v;
+        }
+        if let Some(v) = raw.show_readme {
+            config.show_readme = v;
+        }
+        if let Some(v) = raw.language_icons {
+            config.language_icons = v;
+        }
+        if let Some(v) = raw.release_default_draft {
+            config.release_default_draft = v;
+        }
+        if let Some(v) = raw.release_default_prerelease {
+            config.release_default_prerelease = v;
+        }
+        if let Some(v) = raw.release_default_generate_notes {
+            config.release_default_generate_notes = v;
+        }
+        if let Some(v) = raw.release_default_latest {
+            config.release_default_latest = v;
+        }
+        if let Some(v) = raw.download_dir {
+            config.download_dir = v;
+        }
+        if let Some(v) = raw.clone_dir {
+            config.clone_dir = v;
+        }
+        if let Some(v) = raw.local_clone_dir {
+            config.local_clone_dir = v;
+        }
+        if let Some(v) = raw.commit_limit {
+            config.commit_limit = v;
+        }
+        if let Some(v) = raw.pinned_repos {
+            config.pinned_repos = v;
+        }
+        if let Some(v) = raw.recent_repos {
+            config.recent_repos = v;
+        }
+        if let Some(v) = raw.download_history {
+            config.download_history = v;
+        }
+        if let Some(v) = raw.default_page {
+            config.default_page = v;
+        }
+
+        // 新版的区块配置优先级更高喵~
+        if let Some(v) = raw.network.proxy {
+            config.proxy = v;
+        }
+        if let Some(v) = raw.cache.ttl.repos_secs {
+            config.repos_ttl_secs = v;
+        }
+        if let Some(v) = raw.cache.ttl.detail_secs {
+            config.detail_ttl_secs = v;
+        }
+        if let Some(v) = raw.cache.ttl.search_secs {
+            config.search_ttl_secs = v;
+        }
+        if let Some(v) = raw.tui.theme {
+            config.theme = v;
+        }
+        if let Some(v) = raw.tui.transparent {
+            config.transparent = v;
+        }
+        if let Some(v) = raw.tui.default_page {
+            config.default_page = v;
+        }
+        if let Some(v) = raw.tui.show_file_tree {
+            config.show_file_tree = v;
+        }
+        if let Some(v) = raw.tui.show_readme {
+            config.show_readme = v;
+        }
+        if let Some(v) = raw.tui.language_icons {
+            config.language_icons = v;
+        }
+        if let Some(v) = raw.tui.commit_limit {
+            config.commit_limit = v;
+        }
+        if let Some(v) = raw.search.include_forks {
+            config.search_forks = v;
+        }
+        if let Some(v) = raw.search.history {
+            config.search_history = v;
+        }
+        if let Some(v) = raw.release.defaults.draft {
+            config.release_default_draft = v;
+        }
+        if let Some(v) = raw.release.defaults.prerelease {
+            config.release_default_prerelease = v;
+        }
+        if let Some(v) = raw.release.defaults.generate_notes {
+            config.release_default_generate_notes = v;
+        }
+        if let Some(v) = raw.release.defaults.latest {
+            config.release_default_latest = v;
+        }
+        if let Some(v) = raw.paths.download_dir {
+            config.download_dir = v;
+        }
+        if let Some(v) = raw.paths.clone_dir {
+            config.clone_dir = v;
+        }
+        if let Some(v) = raw.paths.local_clone_dir {
+            config.local_clone_dir = v;
+        }
+        if let Some(v) = raw.state.pinned_repos {
+            config.pinned_repos = v;
+        }
+        if let Some(v) = raw.state.recent_repos {
+            config.recent_repos = v;
+        }
+        if let Some(v) = raw.state.download_history {
+            config.download_history = v;
+        }
+        if let Some(v) = raw.cli.download_dir {
+            config.cli_download_dir = v;
+        }
+        if let Some(v) = raw.cli.clone_dir {
+            config.cli_clone_dir = v;
+        }
+        if let Some(v) = raw.cli.no_proxy {
+            config.cli_no_proxy = v;
+        }
+        if let Some(v) = raw.cli.download.release_limit {
+            config.cli_release_limit = v;
+        }
+        if let Some(v) = raw.cli.download.resume {
+            config.cli_download_resume = v;
+        }
+        Ok(config)
+    }
+}
+
+#[derive(Serialize)]
+struct NetworkOut<'a> {
+    proxy: &'a str,
+}
+
+#[derive(Serialize)]
+struct CacheTtlOut {
+    repos_secs: u64,
+    detail_secs: u64,
+    search_secs: u64,
+}
+
+#[derive(Serialize)]
+struct CacheOut {
+    ttl: CacheTtlOut,
+}
+
+#[derive(Serialize)]
+struct TuiOut<'a> {
+    theme: &'a str,
+    transparent: bool,
+    default_page: &'a str,
+    show_file_tree: bool,
+    show_readme: bool,
+    language_icons: bool,
+    commit_limit: usize,
+}
+
+#[derive(Serialize)]
+struct SearchOut<'a> {
+    include_forks: bool,
+    history: &'a [String],
+}
+
+#[derive(Serialize)]
+struct ReleaseDefaultsOut {
+    draft: bool,
+    prerelease: bool,
+    generate_notes: bool,
+    latest: bool,
+}
+
+#[derive(Serialize)]
+struct ReleaseOut {
+    defaults: ReleaseDefaultsOut,
+}
+
+#[derive(Serialize)]
+struct PathsOut<'a> {
+    download_dir: &'a str,
+    clone_dir: &'a str,
+    local_clone_dir: &'a str,
+}
+
+#[derive(Serialize)]
+struct StateOut<'a> {
+    pinned_repos: &'a [String],
+    recent_repos: &'a [String],
+    download_history: &'a [DownloadRecord],
+}
+
+#[derive(Serialize)]
+struct CliDownloadOut {
+    release_limit: usize,
+    resume: bool,
+}
+
+#[derive(Serialize)]
+struct CliOut<'a> {
+    download_dir: &'a str,
+    clone_dir: &'a str,
+    no_proxy: bool,
+    download: CliDownloadOut,
+}
+
+#[derive(Serialize)]
+struct ConfigOut<'a> {
+    network: NetworkOut<'a>,
+    cache: CacheOut,
+    tui: TuiOut<'a>,
+    search: SearchOut<'a>,
+    release: ReleaseOut,
+    paths: PathsOut<'a>,
+    state: StateOut<'a>,
+    cli: CliOut<'a>,
+}
+
+impl Serialize for Config {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        ConfigOut {
+            network: NetworkOut { proxy: &self.proxy },
+            cache: CacheOut {
+                ttl: CacheTtlOut {
+                    repos_secs: self.repos_ttl_secs,
+                    detail_secs: self.detail_ttl_secs,
+                    search_secs: self.search_ttl_secs,
+                },
+            },
+            tui: TuiOut {
+                theme: &self.theme,
+                transparent: self.transparent,
+                default_page: &self.default_page,
+                show_file_tree: self.show_file_tree,
+                show_readme: self.show_readme,
+                language_icons: self.language_icons,
+                commit_limit: self.commit_limit,
+            },
+            search: SearchOut {
+                include_forks: self.search_forks,
+                history: &self.search_history,
+            },
+            release: ReleaseOut {
+                defaults: ReleaseDefaultsOut {
+                    draft: self.release_default_draft,
+                    prerelease: self.release_default_prerelease,
+                    generate_notes: self.release_default_generate_notes,
+                    latest: self.release_default_latest,
+                },
+            },
+            paths: PathsOut {
+                download_dir: &self.download_dir,
+                clone_dir: &self.clone_dir,
+                local_clone_dir: &self.local_clone_dir,
+            },
+            state: StateOut {
+                pinned_repos: &self.pinned_repos,
+                recent_repos: &self.recent_repos,
+                download_history: &self.download_history,
+            },
+            cli: CliOut {
+                download_dir: &self.cli_download_dir,
+                clone_dir: &self.cli_clone_dir,
+                no_proxy: self.cli_no_proxy,
+                download: CliDownloadOut {
+                    release_limit: self.cli_release_limit,
+                    resume: self.cli_download_resume,
+                },
+            },
+        }
+        .serialize(serializer)
     }
 }
 
@@ -295,6 +747,9 @@ impl Config {
         if self.local_clone_dir.is_empty() {
             self.local_clone_dir = default_local_clone_dir();
         }
+        self.cli_download_dir = self.cli_download_dir.trim().to_string();
+        self.cli_clone_dir = self.cli_clone_dir.trim().to_string();
+        self.cli_release_limit = self.cli_release_limit.clamp(1, 100);
         let mut recent: Vec<String> = Vec::new();
         for name in self.recent_repos.drain(..) {
             let name = name.trim().to_string();
@@ -465,6 +920,55 @@ mod tests {
         let config: Config = toml::from_str(DEFAULT_CONFIG).expect("bundled config");
         assert!(crate::theme::FLAVORS.contains(&config.theme.as_str()));
         assert_eq!(config.proxy, DEFAULT_PROXY);
+        assert_eq!(config.cli_release_limit, 30);
+        assert!(config.cli_download_resume);
+        assert!(!config.cli_no_proxy);
+    }
+
+    #[test]
+    fn nested_sections_roundtrip() {
+        let raw = toml::to_string_pretty(&Config::default()).expect("serialize config");
+        assert!(raw.contains("[network]"));
+        assert!(raw.contains("[cache.ttl]"));
+        assert!(raw.contains("[tui]"));
+        assert!(raw.contains("[release.defaults]"));
+        assert!(raw.contains("[cli]"));
+        assert!(raw.contains("[cli.download]"));
+        let parsed: Config = toml::from_str(&raw).expect("parse serialized config");
+        assert_eq!(parsed.proxy, DEFAULT_PROXY);
+        assert_eq!(parsed.theme, "mocha");
+        assert_eq!(parsed.cli_release_limit, 30);
+        assert!(parsed.cli_download_resume);
+    }
+
+    #[test]
+    fn nested_config_overrides_defaults() {
+        let raw = r#"
+[network]
+proxy = "https://example.com"
+
+[cache.ttl]
+repos_secs = 120
+
+[tui]
+theme = "latte"
+commit_limit = 80
+
+[cli]
+no_proxy = true
+
+[cli.download]
+release_limit = 12
+resume = false
+"#;
+        let config: Config = toml::from_str(raw).expect("nested config");
+        assert_eq!(config.proxy, "https://example.com");
+        assert_eq!(config.repos_ttl_secs, 120);
+        assert_eq!(config.theme, "latte");
+        assert_eq!(config.commit_limit, 80);
+        assert!(config.cli_no_proxy);
+        assert_eq!(config.cli_release_limit, 12);
+        assert!(!config.cli_download_resume);
     }
 
     #[test]
