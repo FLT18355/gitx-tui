@@ -1,3 +1,4 @@
+mod extras;
 mod gh;
 mod git;
 mod paint;
@@ -39,10 +40,14 @@ const AFTER_HELP: &str = "\
   gxc branch
   gxc switch main
   gxc diff --staged
-  gxc gh workflow
-  gxc gh runs -n 5
-  gxc gh pr
-  gxc gh release
+  gxc tag v1.0.0 -m first-release
+  gxc fetch --prune
+  gxc merge dev
+  gxc stash
+  gxc workflow
+  gxc runs -n 5
+  gxc pr
+  gxc release
 
 加速说明喵~:
   clone 会先走 ~/.config/gitx-tui/config.toml 里的 proxy 镜像，失败自动回退直连
@@ -222,10 +227,226 @@ enum Commands {
         /// 只看这些路径的改动喵~
         paths: Vec<String>,
     },
-    /// GitHub 小功能：工作流、运行记录、PR 和发布版本喵~
-    Gh {
+    /// 初始化一个新仓库喵~
+    Init {
+        /// 初始化到哪个目录，默认当前目录喵~
+        directory: Option<PathBuf>,
+        /// 建一个裸仓库喵~
+        #[arg(long)]
+        bare: bool,
+    },
+    /// 拉取远端更新但不合并喵~
+    Fetch {
+        /// 远端名字，默认自动喵~
+        remote: Option<String>,
+        /// 清理远端已删除的分支引用喵~
+        #[arg(short, long)]
+        prune: bool,
+        /// 拉取所有远端喵~
+        #[arg(long)]
+        all: bool,
+        /// 顺便拉取所有标签喵~
+        #[arg(long)]
+        tags: bool,
+    },
+    /// 合并一个分支进来喵~
+    Merge {
+        /// 要合进来的分支喵~
+        branch: String,
+        /// 总是生成合并提交喵~
+        #[arg(long)]
+        no_ff: bool,
+        /// 压缩成一次改动，不自动提交喵~
+        #[arg(long)]
+        squash: bool,
+        /// 合并提交说明喵~
+        #[arg(short, long)]
+        message: Option<String>,
+    },
+    /// 变基到另一个分支喵~
+    Rebase {
+        /// 要变基到的上游分支喵~
+        upstream: Option<String>,
+        /// 继续没做完的变基喵~
+        #[arg(long = "continue", conflicts_with_all = ["abort", "skip"])]
+        continue_rebase: bool,
+        /// 放弃没做完的变基喵~
+        #[arg(long, conflicts_with_all = ["continue_rebase", "skip"])]
+        abort: bool,
+        /// 跳过当前冲突提交喵~
+        #[arg(long, conflicts_with_all = ["continue_rebase", "abort"])]
+        skip: bool,
+    },
+    /// 看标签、建标签或删标签喵~
+    Tag {
+        /// 标签名字，不写就列出标签喵~
+        name: Option<String>,
+        /// 标签说明，会建带说明的标签喵~
+        #[arg(short, long)]
+        message: Option<String>,
+        /// 删掉这个标签喵~
+        #[arg(short, long)]
+        delete: bool,
+        /// 同名标签已存在时覆盖喵~
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// 暂存和取回改动喵~
+    Stash {
         #[command(subcommand)]
-        command: gh::GhCommands,
+        command: Option<extras::StashCmd>,
+    },
+    /// 重置当前分支到某个提交喵~
+    Reset {
+        /// 只动提交，不改工作区和暂存区喵~
+        #[arg(long, conflicts_with_all = ["mixed", "hard"])]
+        soft: bool,
+        /// 动提交和暂存区，不改工作区喵~
+        #[arg(long, conflicts_with_all = ["soft", "hard"])]
+        mixed: bool,
+        /// 全部重置，危险喵~
+        #[arg(long, conflicts_with_all = ["soft", "mixed"])]
+        hard: bool,
+        /// 目标提交，默认 HEAD 喵~
+        target: Option<String>,
+    },
+    /// 恢复文件到某个提交的样子喵~
+    Restore {
+        /// 要恢复的文件路径喵~
+        paths: Vec<String>,
+        /// 从暂存区恢复喵~
+        #[arg(short = 'S', long)]
+        staged: bool,
+        /// 恢复到工作区喵~
+        #[arg(short = 'W', long)]
+        worktree: bool,
+        /// 从指定提交恢复喵~
+        #[arg(short, long)]
+        source: Option<String>,
+    },
+    /// 看或管理远端仓库喵~
+    Remote {
+        #[command(subcommand)]
+        command: Option<extras::RemoteCmd>,
+    },
+    /// 看某次提交或对象的详情喵~
+    Show {
+        /// 提交号或对象，默认 HEAD 喵~
+        object: Option<String>,
+        /// 只看改动统计喵~
+        #[arg(long)]
+        stat: bool,
+        /// 只看改了哪些文件名喵~
+        #[arg(long)]
+        name_only: bool,
+    },
+    /// 撤销某次提交喵~
+    Revert {
+        /// 要撤销的提交喵~
+        commit: String,
+        /// 不打开编辑器喵~
+        #[arg(long)]
+        no_edit: bool,
+        /// 只改工作区不自动提交喵~
+        #[arg(short = 'n', long)]
+        no_commit: bool,
+    },
+    /// 把别的提交摘过来喵~
+    CherryPick {
+        /// 要摘的提交喵~
+        commits: Vec<String>,
+        /// 摘过来先不提交喵~
+        #[arg(short = 'n', long)]
+        no_commit: bool,
+        /// 继续没做完的摘樱桃喵~
+        #[arg(long = "continue", conflicts_with_all = ["abort", "skip"])]
+        continue_rebase: bool,
+        /// 放弃没做完的摘樱桃喵~
+        #[arg(long, conflicts_with_all = ["continue_rebase", "skip"])]
+        abort: bool,
+        /// 跳过当前提交喵~
+        #[arg(long, conflicts_with_all = ["continue_rebase", "abort"])]
+        skip: bool,
+    },
+    /// 删除文件并记录到暂存区喵~
+    Rm {
+        /// 要删的文件喵~
+        paths: Vec<String>,
+        /// 只从暂存区移掉，不删工作区文件喵~
+        #[arg(long)]
+        cached: bool,
+    },
+    /// 移动或重命名文件喵~
+    Mv {
+        /// 原路径喵~
+        source: String,
+        /// 新路径喵~
+        destination: String,
+    },
+    /// 列出工作流，或者触发一个工作流喵~
+    Workflow {
+        /// 仓库 owner/repo，不写就用当前仓库喵~
+        #[arg(long)]
+        repo: Option<String>,
+        /// 要触发的工作流名字或文件名喵~
+        #[arg(long, value_name = "NAME")]
+        run: Option<String>,
+        /// 触发时用哪个分支或标签喵~
+        #[arg(long = "ref", value_name = "REF")]
+        git_ref: Option<String>,
+    },
+    /// 看最近的工作流运行记录喵~
+    Runs {
+        /// 显示几条运行记录喵~
+        #[arg(short = 'n', long, default_value_t = 10)]
+        limit: usize,
+        /// 仓库 owner/repo，不写就用当前仓库喵~
+        #[arg(long)]
+        repo: Option<String>,
+        /// 只看某个工作流的运行喵~
+        #[arg(short, long)]
+        workflow: Option<String>,
+    },
+    /// 看某次工作流运行的详情或日志喵~
+    Run {
+        /// 运行编号喵~
+        id: String,
+        /// 直接打印日志喵~
+        #[arg(long)]
+        log: bool,
+    },
+    /// 列出拉取请求喵~
+    Pr {
+        /// 仓库 owner/repo，不写就用当前仓库喵~
+        #[arg(long)]
+        repo: Option<String>,
+        /// 显示几条喵~
+        #[arg(short = 'n', long, default_value_t = 10)]
+        limit: usize,
+        /// 状态筛选喵~
+        #[arg(long, value_enum, default_value_t = gh::PrState::Open)]
+        state: gh::PrState,
+    },
+    /// 列出议题喵~
+    Issue {
+        /// 仓库 owner/repo，不写就用当前仓库喵~
+        #[arg(long)]
+        repo: Option<String>,
+        /// 显示几条喵~
+        #[arg(short = 'n', long, default_value_t = 10)]
+        limit: usize,
+        /// 状态筛选喵~
+        #[arg(long, value_enum, default_value_t = gh::IssueState::Open)]
+        state: gh::IssueState,
+    },
+    /// 列出发布版本喵~
+    Release {
+        /// 仓库 owner/repo，不写就用当前仓库喵~
+        #[arg(long)]
+        repo: Option<String>,
+        /// 显示几条喵~
+        #[arg(short = 'n', long, default_value_t = 5)]
+        limit: usize,
     },
     /// 显示帮助喵~
     Help {
@@ -251,9 +472,7 @@ fn styled_command() -> clap::Command {
         .styles(clap_styles())
         .help_template(HELP_TEMPLATE)
         .after_help(AFTER_HELP)
-        .about(
-            "带加速的 git 小帮手喵~ clone / commit / push / status / branch / diff / gh ...",
-        )
+        .about("带加速的 git 小帮手喵~ 基础 git 操作 + 工作流 / PR / 发布版本喵~")
 }
 
 fn main() -> ExitCode {
@@ -356,7 +575,89 @@ fn run(cli: Cli) -> Result<(), String> {
             name_only,
             paths,
         } => show_diff(staged, stat, name_only, &paths),
-        Commands::Gh { command } => gh::run(command),
+        Commands::Init { directory, bare } => extras::init(directory.as_deref(), bare),
+        Commands::Fetch {
+            remote,
+            prune,
+            all,
+            tags,
+        } => extras::fetch(remote.as_deref(), prune, all, tags, no_proxy),
+        Commands::Merge {
+            branch,
+            no_ff,
+            squash,
+            message,
+        } => extras::merge(&branch, no_ff, squash, message.as_deref()),
+        Commands::Rebase {
+            upstream,
+            continue_rebase,
+            abort,
+            skip,
+        } => extras::rebase(upstream.as_deref(), continue_rebase, abort, skip),
+        Commands::Tag {
+            name,
+            message,
+            delete,
+            force,
+        } => extras::tag(name.as_deref(), message.as_deref(), delete, force),
+        Commands::Stash { command } => extras::stash(command),
+        Commands::Reset {
+            soft,
+            mixed,
+            hard,
+            target,
+        } => extras::reset(soft, mixed, hard, target.as_deref()),
+        Commands::Restore {
+            paths,
+            staged,
+            worktree,
+            source,
+        } => extras::restore(&paths, staged, worktree, source.as_deref()),
+        Commands::Remote { command } => extras::remote(command),
+        Commands::Show {
+            object,
+            stat,
+            name_only,
+        } => extras::show(object.as_deref(), stat, name_only),
+        Commands::Revert {
+            commit,
+            no_edit,
+            no_commit,
+        } => extras::revert(&commit, no_edit, no_commit),
+        Commands::CherryPick {
+            commits,
+            no_commit,
+            continue_rebase,
+            abort,
+            skip,
+        } => extras::cherry_pick(&commits, no_commit, continue_rebase, abort, skip),
+        Commands::Rm { paths, cached } => extras::remove(&paths, cached),
+        Commands::Mv {
+            source,
+            destination,
+        } => extras::mv(&source, &destination),
+        Commands::Workflow {
+            repo,
+            run,
+            git_ref,
+        } => gh::workflow(repo.as_deref(), run.as_deref(), git_ref.as_deref()),
+        Commands::Runs {
+            limit,
+            repo,
+            workflow,
+        } => gh::runs(limit, repo.as_deref(), workflow.as_deref()),
+        Commands::Run { id, log } => gh::run_view(&id, log),
+        Commands::Pr {
+            repo,
+            limit,
+            state,
+        } => gh::prs(limit, repo.as_deref(), state),
+        Commands::Issue {
+            repo,
+            limit,
+            state,
+        } => gh::issues(limit, repo.as_deref(), state),
+        Commands::Release { repo, limit } => gh::releases(limit, repo.as_deref()),
         Commands::Help { command } => show_help(command.as_deref()),
     }
 }
@@ -371,7 +672,7 @@ fn show_help(topic: Option<&str>) -> Result<(), String> {
             }
             None => {
                 return Err(format!(
-                    "没有 {name} 这个命令喵~可用：clone / add / commit / push / pull / status / log / branch / switch / diff / gh"
+                    "没有 {name} 这个命令喵~敲 gxc --help 看看所有用法吧喵~"
                 ));
             }
         },
@@ -385,7 +686,7 @@ fn show_help(topic: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn load_proxy() -> String {
+pub(crate) fn load_proxy() -> String {
     if let Ok(value) = std::env::var("GXC_PROXY")
         && !value.trim().is_empty()
     {
@@ -413,7 +714,7 @@ fn load_proxy() -> String {
     DEFAULT_PROXY.to_string()
 }
 
-fn expand_tilde(path: &Path) -> PathBuf {
+pub(crate) fn expand_tilde(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if text == "~"
         && let Some(home) = std::env::var_os("HOME")

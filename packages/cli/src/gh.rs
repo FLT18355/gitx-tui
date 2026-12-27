@@ -1,6 +1,6 @@
 //! gh 小功能喵~ 工作流、运行记录、PR 和发布版本都包一层好看输出喵~
 use crate::paint::{self, Paint};
-use clap::{Subcommand, ValueEnum};
+use clap::ValueEnum;
 use serde_json::Value;
 use std::process::Command;
 
@@ -30,82 +30,20 @@ impl PrState {
     }
 }
 
-#[derive(Subcommand)]
-pub enum GhCommands {
-    /// 列出工作流，或者触发一个工作流喵~
-    Workflow {
-        /// 仓库 owner/repo，不写就用当前仓库喵~
-        #[arg(long)]
-        repo: Option<String>,
-        /// 要触发的工作流名字或文件名喵~
-        #[arg(long, value_name = "NAME")]
-        run: Option<String>,
-        /// 触发时用哪个分支或标签喵~
-        #[arg(long = "ref", value_name = "REF")]
-        git_ref: Option<String>,
-    },
-    /// 看最近的工作流运行记录喵~
-    Runs {
-        /// 显示几条运行记录喵~
-        #[arg(short = 'n', long, default_value_t = 10)]
-        limit: usize,
-        /// 仓库 owner/repo，不写就用当前仓库喵~
-        #[arg(long)]
-        repo: Option<String>,
-        /// 只看某个工作流的运行喵~
-        #[arg(short, long)]
-        workflow: Option<String>,
-    },
-    /// 看某次工作流运行的详情或日志喵~
-    Run {
-        /// 运行编号喵~
-        id: String,
-        /// 直接打印日志喵~
-        #[arg(long)]
-        log: bool,
-    },
-    /// 列出拉取请求喵~
-    Pr {
-        /// 仓库 owner/repo，不写就用当前仓库喵~
-        #[arg(long)]
-        repo: Option<String>,
-        /// 显示几条喵~
-        #[arg(short = 'n', long, default_value_t = 10)]
-        limit: usize,
-        /// 状态筛选喵~
-        #[arg(long, value_enum, default_value_t = PrState::Open)]
-        state: PrState,
-    },
-    /// 列出发布版本喵~
-    Release {
-        /// 仓库 owner/repo，不写就用当前仓库喵~
-        #[arg(long)]
-        repo: Option<String>,
-        /// 显示几条喵~
-        #[arg(short = 'n', long, default_value_t = 5)]
-        limit: usize,
-    },
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum IssueState {
+    Open,
+    Closed,
+    All,
 }
 
-pub fn run(command: GhCommands) -> Result<(), String> {
-    match command {
-        GhCommands::Workflow {
-            repo,
-            run,
-            git_ref,
-        } => workflow(repo.as_deref(), run.as_deref(), git_ref.as_deref()),
-        GhCommands::Runs {
-            limit,
-            repo,
-            workflow,
-        } => runs(limit, repo.as_deref(), workflow.as_deref()),
-        GhCommands::Run { id, log } => run_view(&id, log),
-        GhCommands::Pr {
-            repo,
-            limit,
-            state,
-        } => prs(limit, repo.as_deref(), state),
-        GhCommands::Release { repo, limit } => releases(limit, repo.as_deref()),
+impl IssueState {
+    fn as_str(self) -> &'static str {
+        match self {
+            IssueState::Open => "open",
+            IssueState::Closed => "closed",
+            IssueState::All => "all",
+        }
     }
 }
 
@@ -149,7 +87,7 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
-fn workflow(repo: Option<&str>, run: Option<&str>, git_ref: Option<&str>) -> Result<(), String> {
+pub fn workflow(repo: Option<&str>, run: Option<&str>, git_ref: Option<&str>) -> Result<(), String> {
     let p = Paint::auto();
     if let Some(name) = run {
         let mut args = vec!["workflow".to_string(), "run".to_string(), name.to_string()];
@@ -227,7 +165,7 @@ fn status_style(status: &str, conclusion: &str) -> (&'static str, &'static str) 
     }
 }
 
-fn runs(limit: usize, repo: Option<&str>, workflow_filter: Option<&str>) -> Result<(), String> {
+pub fn runs(limit: usize, repo: Option<&str>, workflow_filter: Option<&str>) -> Result<(), String> {
     let limit = limit.max(1).to_string();
     let mut args = vec![
         "run".to_string(),
@@ -289,7 +227,7 @@ fn runs(limit: usize, repo: Option<&str>, workflow_filter: Option<&str>) -> Resu
     Ok(())
 }
 
-fn run_view(id: &str, log: bool) -> Result<(), String> {
+pub fn run_view(id: &str, log: bool) -> Result<(), String> {
     if log {
         let status = Command::new("gh")
             .args(["run", "view", id, "--log"])
@@ -375,7 +313,7 @@ fn run_view(id: &str, log: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn prs(limit: usize, repo: Option<&str>, state: PrState) -> Result<(), String> {
+pub fn prs(limit: usize, repo: Option<&str>, state: PrState) -> Result<(), String> {
     let limit = limit.max(1).to_string();
     let mut args = vec![
         "pr".to_string(),
@@ -428,7 +366,7 @@ fn prs(limit: usize, repo: Option<&str>, state: PrState) -> Result<(), String> {
     Ok(())
 }
 
-fn releases(limit: usize, repo: Option<&str>) -> Result<(), String> {
+pub fn releases(limit: usize, repo: Option<&str>) -> Result<(), String> {
     let limit = limit.max(1).to_string();
     let mut args = vec![
         "release".to_string(),
@@ -472,6 +410,77 @@ fn releases(limit: usize, repo: Option<&str>) -> Result<(), String> {
             p.fg(paint::LAVENDER, tag),
             p.fg(paint::TEXT, &clip(name, 36)),
             p.dim(date)
+        );
+    }
+    Ok(())
+}
+
+pub fn issues(limit: usize, repo: Option<&str>, state: IssueState) -> Result<(), String> {
+    let limit = limit.max(1).to_string();
+    let mut args = vec![
+        "issue".to_string(),
+        "list".to_string(),
+        "--limit".to_string(),
+        limit,
+        "--state".to_string(),
+        state.as_str().to_string(),
+        "--json".to_string(),
+        "number,title,author,labels,state".to_string(),
+    ];
+    repo_args(&mut args, repo);
+    let value = gh_json(&args)?;
+    let list = value.as_array().cloned().unwrap_or_default();
+    let p = Paint::auto();
+    println!();
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, PR_ICON),
+        p.bold("议题")
+    );
+    println!();
+    if list.is_empty() {
+        println!("  {}", p.dim("这里没有议题喵~"));
+        return Ok(());
+    }
+    for item in list {
+        let number = item
+            .get("number")
+            .map(|value| value.to_string().trim_matches('"').to_string())
+            .unwrap_or_default();
+        let title = item.get("title").and_then(Value::as_str).unwrap_or("?");
+        let author = item
+            .get("author")
+            .and_then(|author| author.get("login"))
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let issue_state = item.get("state").and_then(Value::as_str).unwrap_or("");
+        let color = if issue_state == "OPEN" {
+            paint::GREEN
+        } else {
+            paint::OVERLAY
+        };
+        let labels: Vec<String> = item
+            .get("labels")
+            .and_then(Value::as_array)
+            .map(|labels| {
+                labels
+                    .iter()
+                    .filter_map(|label| label.get("name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let label_text = if labels.is_empty() {
+            String::new()
+        } else {
+            format!("  [{}]", labels.join(", "))
+        };
+        println!(
+            "  {}  {}  {}{}",
+            p.fg(paint::YELLOW, &format!("#{number}")),
+            p.fg(paint::TEXT, &clip(title, 46)),
+            p.fg(color, &format!("{author} · {}", issue_state.to_ascii_lowercase())),
+            p.fg(paint::LAVENDER, &label_text)
         );
     }
     Ok(())

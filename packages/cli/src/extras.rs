@@ -1,0 +1,561 @@
+//! git 基础命令小集合喵~ 每个都包一层可爱提示和配色喵~
+use crate::git::{display_path, git_at, git_status_at, repo_root, url_rewrite_config};
+use crate::paint::{self, Paint};
+use clap::Subcommand;
+use std::path::Path;
+
+const CHECK_ICON: &str = "\u{f00c}";
+const BRANCH_ICON: &str = "\u{e0a0}";
+const COMMIT_ICON: &str = "\u{f417}";
+const TAG_ICON: &str = "\u{f02b}";
+const REMOTE_ICON: &str = "\u{f0ac}";
+
+fn ok_line(p: Paint, message: &str) {
+    println!();
+    println!("  {} {}", p.fg(paint::GREEN, CHECK_ICON), p.fg(paint::GREEN, message));
+}
+
+pub fn init(directory: Option<&Path>, bare: bool) -> Result<(), String> {
+    let p = Paint::auto();
+    let mut args = vec!["init".to_string()];
+    if bare {
+        args.push("--bare".to_string());
+    }
+    let target = match directory {
+        Some(path) => crate::expand_tilde(path),
+        None => std::env::current_dir().map_err(|err| format!("找不到当前目录喵~：{err}"))?,
+    };
+    args.push(target.display().to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_at(None, &[], &refs)?;
+    ok_line(
+        p,
+        &format!("初始化仓库好啦：{}", display_path(&target)),
+    );
+    Ok(())
+}
+
+pub fn fetch(
+    remote: Option<&str>,
+    prune: bool,
+    all: bool,
+    tags: bool,
+    no_proxy: bool,
+) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let mut args = vec!["fetch".to_string()];
+    if prune {
+        args.push("--prune".to_string());
+    }
+    if all {
+        args.push("--all".to_string());
+    }
+    if tags {
+        args.push("--tags".to_string());
+    }
+    if let Some(remote) = remote {
+        args.push(remote.to_string());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let configs = if no_proxy {
+        Vec::new()
+    } else {
+        url_rewrite_config(&crate::load_proxy())
+    };
+    println!();
+    println!("  {} {}", p.fg(paint::MAUVE, REMOTE_ICON), p.bold("gxc fetch"));
+    println!();
+    let result = git_status_at(Some(&root), &configs, &refs);
+    if result.is_err() && !configs.is_empty() {
+        println!();
+        println!(
+            "  {} 加速通道没成功，换直连再拉一次喵~",
+            p.fg(paint::YELLOW, REMOTE_ICON)
+        );
+        println!();
+        git_status_at(Some(&root), &[], &refs)?;
+    } else {
+        result?;
+    }
+    ok_line(p, "远端引用更新好啦喵~");
+    Ok(())
+}
+
+pub fn merge(
+    branch: &str,
+    no_ff: bool,
+    squash: bool,
+    message: Option<&str>,
+) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let mut args: Vec<String> = vec!["merge".to_string()];
+    if no_ff {
+        args.push("--no-ff".to_string());
+    }
+    if squash {
+        args.push("--squash".to_string());
+    }
+    if let Some(message) = message {
+        args.push("-m".to_string());
+        args.push(message.to_string());
+    }
+    args.push(branch.to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    println!();
+    println!("  {} {}", p.fg(paint::MAUVE, BRANCH_ICON), p.bold("gxc merge"));
+    println!();
+    git_status_at(Some(&root), &[], &refs)?;
+    ok_line(p, &format!("把 {branch} 合进来啦喵~"));
+    Ok(())
+}
+
+pub fn rebase(
+    upstream: Option<&str>,
+    continue_: bool,
+    abort: bool,
+    skip: bool,
+) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let mut args: Vec<String> = vec!["rebase".to_string()];
+    if continue_ {
+        args.push("--continue".to_string());
+    } else if abort {
+        args.push("--abort".to_string());
+    } else if skip {
+        args.push("--skip".to_string());
+    } else if let Some(upstream) = upstream {
+        args.push(upstream.to_string());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    println!();
+    println!("  {} {}", p.fg(paint::MAUVE, BRANCH_ICON), p.bold("gxc rebase"));
+    println!();
+    git_status_at(Some(&root), &[], &refs)?;
+    ok_line(p, "变基完成啦喵~");
+    Ok(())
+}
+
+pub fn tag(
+    name: Option<&str>,
+    message: Option<&str>,
+    delete: bool,
+    force: bool,
+) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    if delete {
+        let Some(name) = name else {
+            return Err("要删哪个标签呀喵~写个标签名嘛喵~".to_string());
+        };
+        git_at(Some(&root), &[], &["tag", "-d", name])?;
+        ok_line(p, &format!("删掉标签 {name} 啦喵~"));
+        return Ok(());
+    }
+    if let Some(name) = name {
+        if message.is_some() {
+            let mut args: Vec<String> = vec!["tag".to_string()];
+            if force {
+                args.push("-f".to_string());
+            }
+            args.push("-a".to_string());
+            args.push(name.to_string());
+            args.push("-m".to_string());
+            args.push(message.unwrap_or("").to_string());
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            git_at(Some(&root), &[], &refs)?;
+            ok_line(p, &format!("建好带说明的标签 {name} 啦喵~"));
+        } else {
+            let mut args: Vec<String> = vec!["tag".to_string()];
+            if force {
+                args.push("-f".to_string());
+            }
+            args.push(name.to_string());
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            git_at(Some(&root), &[], &refs)?;
+            ok_line(p, &format!("建好轻量标签 {name} 啦喵~"));
+        }
+        return Ok(());
+    }
+    let raw = git_at(
+        Some(&root),
+        &[],
+        &[
+            "tag",
+            "--sort=-creatordate",
+            "--format=%(refname:short)%x1f%(creatordate:relative)%x1f%(subject)",
+        ],
+    )?;
+    println!();
+    println!(
+        "  {}  {} 的标签",
+        p.fg(paint::MAUVE, TAG_ICON),
+        p.bold(&display_path(&root))
+    );
+    println!();
+    let mut count = 0usize;
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        count += 1;
+        let mut fields = line.split('\u{1f}');
+        let name = fields.next().unwrap_or("");
+        let when = fields.next().unwrap_or("");
+        let subject = fields.next().unwrap_or("");
+        let subject = if subject == name {
+            String::new()
+        } else {
+            format!("  {}", p.fg(paint::TEXT, subject))
+        };
+        println!(
+            "  {}  {}{}",
+            p.fg(paint::LAVENDER, name),
+            p.fg(paint::SUBTEXT, when),
+            subject
+        );
+    }
+    if count == 0 {
+        println!("  {}", p.dim("还没有标签喵~用 gxc tag <名字> 建一个吧喵~"));
+    }
+    Ok(())
+}
+
+#[derive(Subcommand)]
+pub enum StashCmd {
+    /// 暂存当前改动喵~
+    Push {
+        /// 给这次暂存起个名字喵~
+        #[arg(short, long)]
+        message: Option<String>,
+        /// 把未跟踪的文件也一起暂存喵~
+        #[arg(short, long)]
+        include_untracked: bool,
+    },
+    /// 列出暂存记录喵~
+    List,
+    /// 取回最近一次暂存并删掉它喵~
+    Pop {
+        /// 第几条暂存，默认最近一条喵~
+        stash: Option<String>,
+    },
+    /// 应用一次暂存但保留记录喵~
+    Apply {
+        /// 第几条暂存，默认最近一条喵~
+        stash: Option<String>,
+    },
+    /// 删掉一条暂存记录喵~
+    Drop {
+        /// 第几条暂存，默认最近一条喵~
+        stash: Option<String>,
+    },
+    /// 看暂存内容喵~
+    Show {
+        /// 第几条暂存，默认最近一条喵~
+        stash: Option<String>,
+        /// 连改动差异一起看喵~
+        #[arg(short, long)]
+        patch: bool,
+    },
+    /// 清空所有暂存记录喵~
+    Clear,
+}
+
+pub fn stash(command: Option<StashCmd>) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    match command.unwrap_or(StashCmd::Push {
+        message: None,
+        include_untracked: false,
+    }) {
+        StashCmd::Push {
+            message,
+            include_untracked,
+        } => {
+            let mut args: Vec<String> = vec!["stash".to_string(), "push".to_string()];
+            if include_untracked {
+                args.push("--include-untracked".to_string());
+            }
+            if let Some(message) = message {
+                args.push("-m".to_string());
+                args.push(message);
+            }
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            git_at(Some(&root), &[], &refs)?;
+            ok_line(p, "改动收进暂存小口袋啦喵~");
+        }
+        StashCmd::List => {
+            let raw = git_at(Some(&root), &[], &["stash", "list"])?;
+            println!();
+            println!(
+                "  {} {}",
+                p.fg(paint::MAUVE, TAG_ICON),
+                p.bold("暂存记录")
+            );
+            println!();
+            if raw.trim().is_empty() {
+                println!("  {}", p.dim("还没有暂存记录喵~"));
+            } else {
+                for line in raw.lines() {
+                    if let Some((name, rest)) = line.split_once(':') {
+                        println!(
+                            "  {}  {}",
+                            p.fg(paint::YELLOW, name),
+                            p.fg(paint::TEXT, rest.trim())
+                        );
+                    } else {
+                        println!("  {}", p.fg(paint::TEXT, line));
+                    }
+                }
+            }
+        }
+        StashCmd::Pop { stash } => {
+            let target = stash.as_deref().unwrap_or("stash@{0}");
+            git_at(Some(&root), &[], &["stash", "pop", target])?;
+            ok_line(p, "取回暂存改动啦喵~");
+        }
+        StashCmd::Apply { stash } => {
+            let target = stash.as_deref().unwrap_or("stash@{0}");
+            git_at(Some(&root), &[], &["stash", "apply", target])?;
+            ok_line(p, "应用暂存改动啦喵~记录还留着哦喵~");
+        }
+        StashCmd::Drop { stash } => {
+            let target = stash.as_deref().unwrap_or("stash@{0}");
+            git_at(Some(&root), &[], &["stash", "drop", target])?;
+            ok_line(p, "删掉这条暂存记录啦喵~");
+        }
+        StashCmd::Show { stash, patch } => {
+            let target = stash.as_deref().unwrap_or("stash@{0}");
+            let mut args = vec!["stash", "show"];
+            if patch {
+                args.push("--patch");
+            }
+            args.push(target);
+            git_status_at(Some(&root), &[], &args)?;
+        }
+        StashCmd::Clear => {
+            git_at(Some(&root), &[], &["stash", "clear"])?;
+            ok_line(p, "暂存记录清空啦喵~");
+        }
+    }
+    Ok(())
+}
+
+pub fn reset(soft: bool, mixed: bool, hard: bool, target: Option<&str>) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let mut args: Vec<String> = vec!["reset".to_string()];
+    if soft {
+        args.push("--soft".to_string());
+    } else if mixed {
+        args.push("--mixed".to_string());
+    } else if hard {
+        args.push("--hard".to_string());
+    }
+    args.push(target.unwrap_or("HEAD").to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    println!();
+    println!("  {} {}", p.fg(paint::MAUVE, COMMIT_ICON), p.bold("gxc reset"));
+    println!();
+    git_status_at(Some(&root), &[], &refs)?;
+    ok_line(p, "重置好啦喵~");
+    Ok(())
+}
+
+pub fn restore(
+    paths: &[String],
+    staged: bool,
+    worktree: bool,
+    source: Option<&str>,
+) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("要恢复哪些文件呀喵~写个路径嘛喵~".to_string());
+    }
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let mut args: Vec<String> = vec!["restore".to_string()];
+    if staged {
+        args.push("--staged".to_string());
+    }
+    if worktree {
+        args.push("--worktree".to_string());
+    }
+    if let Some(source) = source {
+        args.push(format!("--source={source}"));
+    }
+    args.push("--".to_string());
+    args.extend(paths.iter().cloned());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_at(Some(&root), &[], &refs)?;
+    ok_line(p, &format!("恢复了 {} 个路径喵~", paths.len()));
+    Ok(())
+}
+
+#[derive(Subcommand)]
+pub enum RemoteCmd {
+    /// 添加远端喵~
+    Add {
+        /// 远端名字喵~
+        name: String,
+        /// 远端地址喵~
+        url: String,
+    },
+    /// 删除远端喵~
+    Remove {
+        /// 远端名字喵~
+        name: String,
+    },
+    /// 修改远端地址喵~
+    SetUrl {
+        /// 远端名字喵~
+        name: String,
+        /// 新地址喵~
+        url: String,
+    },
+}
+
+pub fn remote(command: Option<RemoteCmd>) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    match command {
+        None => {
+            let raw = git_at(Some(&root), &[], &["remote", "-v"])?;
+            println!();
+            println!(
+                "  {}  {} 的远端",
+                p.fg(paint::MAUVE, REMOTE_ICON),
+                p.bold(&display_path(&root))
+            );
+            println!();
+            if raw.trim().is_empty() {
+                println!("  {}", p.dim("还没有配置远端喵~用 gxc remote add 加一个吧喵~"));
+                return Ok(());
+            }
+            for line in raw.lines() {
+                let mut parts = line.split_whitespace();
+                let name = parts.next().unwrap_or("");
+                let url = parts.next().unwrap_or("");
+                let kind = parts.next().unwrap_or("");
+                println!(
+                    "  {}  {}  {}",
+                    p.fg(paint::LAVENDER, name),
+                    p.fg(paint::TEXT, url),
+                    p.dim(&format!("({})", kind.trim_matches(|ch| ch == '(' || ch == ')')))
+                );
+            }
+        }
+        Some(RemoteCmd::Add { name, url }) => {
+            git_at(Some(&root), &[], &["remote", "add", &name, &url])?;
+            ok_line(p, &format!("添加远端 {name} 啦喵~"));
+        }
+        Some(RemoteCmd::Remove { name }) => {
+            git_at(Some(&root), &[], &["remote", "remove", &name])?;
+            ok_line(p, &format!("删掉远端 {name} 啦喵~"));
+        }
+        Some(RemoteCmd::SetUrl { name, url }) => {
+            git_at(Some(&root), &[], &["remote", "set-url", &name, &url])?;
+            ok_line(p, &format!("把远端 {name} 的地址换好啦喵~"));
+        }
+    }
+    Ok(())
+}
+
+pub fn show(object: Option<&str>, stat: bool, name_only: bool) -> Result<(), String> {
+    let root = repo_root()?;
+    let mut args: Vec<String> = vec!["show".to_string()];
+    if stat {
+        args.push("--stat".to_string());
+    }
+    if name_only {
+        args.push("--name-only".to_string());
+    }
+    args.push(object.unwrap_or("HEAD").to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_status_at(Some(&root), &[], &refs)
+}
+
+pub fn revert(commit: &str, no_edit: bool, no_commit: bool) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let mut args: Vec<String> = vec!["revert".to_string()];
+    if no_edit {
+        args.push("--no-edit".to_string());
+    }
+    if no_commit {
+        args.push("--no-commit".to_string());
+    }
+    args.push(commit.to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    println!();
+    println!("  {} {}", p.fg(paint::MAUVE, COMMIT_ICON), p.bold("gxc revert"));
+    println!();
+    git_status_at(Some(&root), &[], &refs)?;
+    ok_line(p, "撤销提交完成啦喵~");
+    Ok(())
+}
+
+pub fn cherry_pick(
+    commits: &[String],
+    no_commit: bool,
+    continue_: bool,
+    abort: bool,
+    skip: bool,
+) -> Result<(), String> {
+    if commits.is_empty() && !continue_ && !abort && !skip {
+        return Err("要摘哪个提交呀喵~写个提交号嘛喵~".to_string());
+    }
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let mut args: Vec<String> = vec!["cherry-pick".to_string()];
+    if no_commit {
+        args.push("--no-commit".to_string());
+    }
+    if continue_ {
+        args.push("--continue".to_string());
+    } else if abort {
+        args.push("--abort".to_string());
+    } else if skip {
+        args.push("--skip".to_string());
+    } else {
+        args.extend(commits.iter().cloned());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    println!();
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, COMMIT_ICON),
+        p.bold("gxc cherry-pick")
+    );
+    println!();
+    git_status_at(Some(&root), &[], &refs)?;
+    ok_line(p, "摘樱桃完成啦喵~");
+    Ok(())
+}
+
+pub fn remove(paths: &[String], cached: bool) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("要删哪些文件呀喵~写个路径嘛喵~".to_string());
+    }
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let mut args: Vec<String> = vec!["rm".to_string()];
+    if cached {
+        args.push("--cached".to_string());
+    }
+    args.push("--".to_string());
+    args.extend(paths.iter().cloned());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_at(Some(&root), &[], &refs)?;
+    ok_line(p, &format!("删掉 {} 个路径啦喵~", paths.len()));
+    Ok(())
+}
+
+pub fn mv(source: &str, destination: &str) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    git_at(Some(&root), &[], &["mv", "--", source, destination])?;
+    ok_line(p, &format!("把 {source} 挪到 {destination} 啦喵~"));
+    Ok(())
+}
