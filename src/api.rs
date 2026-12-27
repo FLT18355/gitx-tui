@@ -196,6 +196,7 @@ impl ApiClient {
         }
     }
 
+    #[allow(dead_code)]
     pub fn releases_limit(
         &self,
         full_name: &str,
@@ -1330,17 +1331,17 @@ impl ApiClient {
                 (asset_url.to_string(), self.token.is_some()),
             ]
         };
+        let part = part_path(destination);
         let mut errors = Vec::new();
         for (url, authenticated) in attempts {
-            if let Some(total) = expected_size {
-                match self.download_parallel(&url, authenticated, total, destination, &mut progress)
-                {
-                    Ok(Some(size)) => return Ok(size),
-                    Ok(None) => {}
-                    Err(error) => errors.push(error),
-                }
-            }
-            match self.download_once(&url, authenticated, destination, &mut progress) {
+            match self.download_resume(
+                &url,
+                authenticated,
+                expected_size,
+                destination,
+                &part,
+                &mut progress,
+            ) {
                 Ok(size) => return Ok(size),
                 Err(error) => errors.push(error),
             }
@@ -1470,214 +1471,212 @@ impl ApiClient {
         Ok(all)
     }
 
-    #[cfg(unix)]
-    fn download_parallel<F>(
+    /// 断点续传下载喵~临时文件会一直留着，断掉就从已经写好的字节接着下喵~
+    fn download_resume<F>(
         &self,
         url: &str,
         authenticated: bool,
-        total: u64,
+        expected_size: Option<u64>,
         destination: &Path,
-        progress: &mut F,
-    ) -> Result<Option<u64>, String>
-    where
-        F: FnMut(u64, Option<u64>),
-    {
-        use std::os::unix::fs::FileExt;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        const PARTS: u64 = 4;
-        const MIN_SIZE: u64 = 8 * 1024 * 1024;
-        if total < MIN_SIZE {
-            return Ok(None);
-        }
-        let mut part = destination.as_os_str().to_os_string();
-        part.push(format!(".part-{}", std::process::id()));
-        let part = PathBuf::from(part);
-        let file = Arc::new(
-            match fs::File::create(&part).and_then(|file| {
-                file.set_len(total)?;
-                Ok(file)
-            }) {
-                Ok(file) => file,
-                Err(err) => {
-                    let _ = fs::remove_file(&part);
-                    return Err(format!("临时文件写不进去：{err}喵~"));
-                }
-            },
-        );
-        let received = Arc::new(AtomicU64::new(0));
-        let mut handles = Vec::with_capacity(PARTS as usize);
-        for index in 0..PARTS {
-            let start = total * index / PARTS;
-            let end = total * (index + 1) / PARTS - 1;
-            let agent = self.download_agent.clone();
-            let token = self.token.clone();
-            let file = Arc::clone(&file);
-            let received = Arc::clone(&received);
-            let url = url.to_string();
-            handles.push(std::thread::spawn(move || -> Result<(), String> {
-                let mut request = agent
-                    .get(&url)
-                    .header("Accept", "application/octet-stream")
-                    .header("Range", format!("bytes={start}-{end}"));
-                if authenticated && let Some(token) = token.as_deref() {
-                    request = request.header("Authorization", format!("Bearer {token}"));
-                }
-                let mut response = request.call().map_err(|err| format_transport_error(&err))?;
-                let status = response.status().as_u16();
-                if status != 206 {
-                    let body = response.body_mut().read_to_string().unwrap_or_default();
-                    return Err(status_message(status, &body));
-                }
-                let range_total = response
-                    .headers()
-                    .get("content-range")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.rsplit('/').next())
-                    .and_then(|value| value.parse::<u64>().ok());
-                if range_total != Some(total) {
-                    return Err("服务器给的分段总长度对不上喵~".to_string());
-                }
-                let mut reader = response.body_mut().as_reader();
-                let mut buffer = [0_u8; 64 * 1024];
-                let mut offset = start;
-                loop {
-                    let read = match reader.read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(read) => read,
-                        Err(err) => {
-                            return Err(format!("下载到一半断掉了：{err}喵~再试一次嘛喵~"));
-                        }
-                    };
-                    if offset + read as u64 > end + 1 {
-                        return Err("下载回来的分段比要的长喵~".to_string());
-                    }
-                    file.write_all_at(&buffer[..read], offset)
-                        .map_err(|err| format!("文件写不进去：{err}喵~"))?;
-                    offset += read as u64;
-                    received.fetch_add(read as u64, Ordering::Relaxed);
-                }
-                if offset != end + 1 {
-                    return Err("这一段没有下载完整喵~".to_string());
-                }
-                Ok(())
-            }));
-        }
-        while !handles.iter().all(|handle| handle.is_finished()) {
-            progress(received.load(Ordering::Relaxed), Some(total));
-            std::thread::sleep(Duration::from_millis(120));
-        }
-        progress(received.load(Ordering::Relaxed), Some(total));
-        let mut failed = None;
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => failed = Some(error),
-                Err(_) => failed = Some("下载线程被吓跑了喵~再试一次嘛喵~".to_string()),
-            }
-        }
-        if let Some(error) = failed {
-            let _ = fs::remove_file(&part);
-            return Err(error);
-        }
-        drop(file);
-        if let Err(err) = fs::rename(&part, destination) {
-            let _ = fs::remove_file(&part);
-            return Err(format!("下载好了，但是改名没成功：{err}喵~"));
-        }
-        Ok(Some(total))
-    }
-
-    #[cfg(not(unix))]
-    fn download_parallel<F>(
-        &self,
-        _url: &str,
-        _authenticated: bool,
-        _total: u64,
-        _destination: &Path,
-        _progress: &mut F,
-    ) -> Result<Option<u64>, String>
-    where
-        F: FnMut(u64, Option<u64>),
-    {
-        Ok(None)
-    }
-
-    fn download_once<F>(
-        &self,
-        url: &str,
-        authenticated: bool,
-        destination: &Path,
+        part: &Path,
         progress: &mut F,
     ) -> Result<u64, String>
     where
         F: FnMut(u64, Option<u64>),
     {
+        const MAX_RETRIES: usize = 4;
+        let mut last_error = String::new();
+        for attempt in 0..MAX_RETRIES {
+            match self.download_attempt(
+                url,
+                authenticated,
+                expected_size,
+                destination,
+                part,
+                progress,
+            ) {
+                Ok(size) => return Ok(size),
+                Err((error, retryable)) => {
+                    last_error = error;
+                    if !retryable || attempt + 1 >= MAX_RETRIES {
+                        break;
+                    }
+                    // 断线了先喘口气，下一次会从 part 文件的长度接着下喵~
+                    let have = fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
+                    progress(have, expected_size);
+                    std::thread::sleep(Duration::from_millis(350 * (attempt as u64 + 1)));
+                }
+            }
+        }
+        Err(last_error)
+    }
+
+    fn download_attempt<F>(
+        &self,
+        url: &str,
+        authenticated: bool,
+        expected_size: Option<u64>,
+        destination: &Path,
+        part: &Path,
+        progress: &mut F,
+    ) -> Result<u64, (String, bool)>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+        let mut have = fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
+        if let Some(total) = expected_size {
+            if have > total {
+                let _ = fs::remove_file(part);
+                have = 0;
+            }
+            if have == total && total > 0 {
+                return finish_download(part, destination, total, progress)
+                    .map_err(|err| (err, false));
+            }
+        }
         let mut request = self
             .download_agent
             .get(url)
             .header("Accept", "application/octet-stream");
+        if have > 0 {
+            request = request.header("Range", format!("bytes={have}-"));
+        }
         if authenticated && let Some(token) = self.token.as_deref() {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
-        let mut response = request.call().map_err(|err| format_transport_error(&err))?;
+        let mut response = request
+            .call()
+            .map_err(|err| (format_transport_error(&err), true))?;
         let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_default();
-            return Err(status_message(status, &body));
+        if status == 416 {
+            let total = response
+                .headers()
+                .get("content-range")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.rsplit('/').next())
+                .and_then(|value| value.parse::<u64>().ok())
+                .or(expected_size);
+            if let Some(total) = total
+                && have == total
+                && total > 0
+            {
+                return finish_download(part, destination, total, progress)
+                    .map_err(|err| (err, false));
+            }
+            let _ = fs::remove_file(part);
+            return Err(("服务器说续传位置不对喵~".to_string(), true));
         }
-        let total = response
-            .headers()
-            .get("content-length")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok());
-        let mut part = destination.as_os_str().to_os_string();
-        part.push(format!(".part-{}", std::process::id()));
-        let part = PathBuf::from(part);
-        let mut file = fs::File::create(&part).map_err(|err| {
-            let _ = fs::remove_file(&part);
-            format!("临时文件写不进去：{err}喵~")
-        })?;
+        let (offset, total) = match status {
+            200 => {
+                // 服务器不认 Range，只能从头写啦喵~
+                let total = response
+                    .headers()
+                    .get("content-length")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .or(expected_size);
+                (0_u64, total)
+            }
+            206 => {
+                let range = response
+                    .headers()
+                    .get("content-range")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string);
+                let parsed = range.as_deref().and_then(|value| {
+                    let body = value.strip_prefix("bytes ")?;
+                    let (span, total) = body.split_once('/')?;
+                    let (start, _end) = span.split_once('-')?;
+                    let start = start.trim().parse::<u64>().ok()?;
+                    let total = total.trim().parse::<u64>().ok()?;
+                    Some((start, total))
+                });
+                let Some((start, total)) = parsed else {
+                    return Err(("服务器给的分段信息看不懂喵~".to_string(), false));
+                };
+                if start != have {
+                    return Err((format!("续传位置对不上喵~（想要 {have}，给了 {start}）"), true));
+                }
+                (have, Some(total))
+            }
+            _ => {
+                let body = response.body_mut().read_to_string().unwrap_or_default();
+                let retryable = status == 408 || status == 429 || status >= 500;
+                return Err((status_message(status, &body), retryable));
+            }
+        };
+        if let (Some(expected), Some(total)) = (expected_size, total)
+            && expected != total
+        {
+            let _ = fs::remove_file(part);
+            return Err((
+                format!("服务器给的文件大小不对喵~（想要 {expected}，给了 {total}）"),
+                true,
+            ));
+        }
+        if offset == 0 {
+            // 从头下就把旧的临时文件清掉，免得尾部残留脏数据喵~
+            let _ = fs::remove_file(part);
+        }
+        let mut file = if offset == 0 {
+            fs::File::create(part)
+        } else {
+            fs::OpenOptions::new().append(true).open(part)
+        }
+        .map_err(|err| (format!("临时文件写不进去：{err}喵~"), false))?;
         let mut reader = response.body_mut().as_reader();
         let mut buffer = [0_u8; 256 * 1024];
-        let mut received = 0_u64;
+        let mut received = offset;
         let mut last_emit = Instant::now();
-        progress(0, total);
+        progress(received, total.or(expected_size));
         loop {
             let read = match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(read) => read,
                 Err(err) => {
-                    drop(file);
-                    let _ = fs::remove_file(&part);
-                    return Err(format!("下载到一半断掉了：{err}喵~再点一次试试嘛喵~"));
+                    let _ = file.flush();
+                    return Err((
+                        format!("下载到一半断掉了：{err}喵~会从断掉的地方接着下哦喵~"),
+                        true,
+                    ));
                 }
             };
-            if let Err(err) = file.write_all(&buffer[..read]) {
+            if let Some(total) = total
+                && received + read as u64 > total
+            {
                 drop(file);
-                let _ = fs::remove_file(&part);
-                return Err(format!("文件写不进去：{err}喵~"));
+                let _ = fs::remove_file(part);
+                return Err(("下载回来的内容比文件本身还长喵~".to_string(), false));
+            }
+            if let Err(err) = file.write_all(&buffer[..read]) {
+                return Err((format!("文件写不进去：{err}喵~"), false));
             }
             received += read as u64;
             if last_emit.elapsed() >= Duration::from_millis(120) {
-                progress(received, total);
+                progress(received, total.or(expected_size));
                 last_emit = Instant::now();
             }
         }
         if let Err(err) = file.flush() {
-            drop(file);
-            let _ = fs::remove_file(&part);
-            return Err(format!("文件没有写完：{err}喵~"));
+            return Err((format!("文件没有写完：{err}喵~"), true));
         }
         drop(file);
-        if let Err(err) = fs::rename(&part, destination) {
-            let _ = fs::remove_file(&part);
-            return Err(format!("下载好了，但是改名没成功：{err}喵~"));
+        let total_known = total.or(expected_size);
+        if let Some(total) = total_known
+            && received < total
+        {
+            progress(received, Some(total));
+            return Err((format!("只下到 {received}/{total} 喵~会接着补上的喵~"), true));
         }
-        progress(received, total);
-        Ok(received)
+        if let (Some(expected), Some(got)) = (expected_size, total)
+            && expected != got
+        {
+            let _ = fs::remove_file(part);
+            return Err((format!("下载回来的大小不对喵~（{got} != {expected}）"), true));
+        }
+        finish_download(part, destination, received, progress).map_err(|err| (err, false))
     }
+
 
     fn get_public_with_fallback<T: DeserializeOwned>(&self, url: &str) -> Result<T, String> {
         if self.proxy_ready() {
@@ -1891,6 +1890,33 @@ fn gist_payload(
         "public": public,
         "files": files,
     })
+}
+
+
+fn part_path(destination: &Path) -> PathBuf {
+    let mut part = destination.as_os_str().to_os_string();
+    part.push(".part");
+    PathBuf::from(part)
+}
+
+fn finish_download<F>(
+    part: &Path,
+    destination: &Path,
+    size: u64,
+    progress: &mut F,
+) -> Result<u64, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    if destination.exists() {
+        let _ = fs::remove_file(destination);
+    }
+    if let Err(err) = fs::rename(part, destination) {
+        let _ = fs::remove_file(part);
+        return Err(format!("下载好了，但是改名没成功：{err}喵~"));
+    }
+    progress(size, Some(size));
+    Ok(size)
 }
 
 fn join_proxy(base: &str, github_url: &str) -> String {

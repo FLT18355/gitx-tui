@@ -9,7 +9,6 @@ mod format;
 mod icons;
 mod local;
 mod local_git;
-mod local_ops;
 mod model;
 mod paint;
 mod theme;
@@ -45,64 +44,7 @@ fn main() -> Result<()> {
             cli::print_version();
             return Ok(());
         }
-        Command::Status { path } => return finish(commands::status(&path)),
-        Command::Log { path, limit } => return finish(commands::log(&path, limit)),
-        Command::Tags { path } => return finish(commands::tags(&path)),
-        Command::RemoteTags { repo, limit } => {
-            return finish(commands::remote_tags(&repo, limit));
-        }
-        Command::Push { path } => return finish(commands::push(&path)),
-        Command::Add { paths } => return finish(commands::add(&paths)),
-        Command::Commit {
-            message,
-            all,
-            amend,
-            allow_empty,
-            paths,
-        } => {
-            return finish(commands::commit(
-                message.as_deref(),
-                all,
-                amend,
-                allow_empty,
-                &paths,
-            ));
-        }
-        Command::Pull { path, rebase } => return finish(commands::pull(&path, rebase)),
-        Command::Fetch { path, prune } => return finish(commands::fetch(&path, prune)),
-        Command::TagNew { name, message } => {
-            return finish(commands::tag_new(&name, message.as_deref()));
-        }
-        Command::TagDelete { name } => return finish(commands::tag_delete(&name)),
-        Command::TagPush { name } => return finish(commands::tag_push(name.as_deref())),
-        Command::Config { action } => {
-            return finish(commands::config(action));
-        }
-        Command::Commits { repo, limit } => return finish(commands::remote_commits(&repo, limit)),
-        Command::Branches { repo } => return finish(commands::remote_branches(&repo)),
-        Command::Info { repo } => return finish(commands::repo_info(&repo)),
-        Command::Releases { repo, limit } => {
-            return finish(commands::repo_releases(&repo, limit));
-        }
-        Command::Issues { repo, limit, state } => {
-            return finish(commands::repo_issues(&repo, limit, state));
-        }
-        Command::Pulls { repo, limit, state } => {
-            return finish(commands::repo_pulls(&repo, limit, state));
-        }
-        Command::Issue { repo, number, limit } => {
-            return finish(commands::issue_view(&repo, number, limit, false));
-        }
-        Command::Pr { repo, number, limit } => {
-            return finish(commands::issue_view(&repo, number, limit, true));
-        }
-        Command::Readme { repo } => return finish(commands::repo_readme(&repo)),
-        Command::Clone { repo, dir } => {
-            return finish(commands::clone(&repo, dir.as_deref()));
-        }
-        Command::Switch { branch, path } => {
-            return finish(commands::switch_branch(&path, &branch));
-        }
+        Command::Config { action } => return finish(commands::config(action)),
         Command::Cache { action } => return finish(commands::cache(action)),
         Command::Doctor => return finish(commands::doctor()),
         command @ (Command::Github { .. }

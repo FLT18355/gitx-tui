@@ -31,87 +31,6 @@ impl StatusFile {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Commit {
-    pub short: String,
-    pub author: String,
-    pub when: String,
-    pub summary: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct Tag {
-    pub name: String,
-    pub when: String,
-    pub subject: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct LocalRepo {
-    pub root: PathBuf,
-    pub branch: String,
-    pub upstream: String,
-    pub ahead: u32,
-    pub behind: u32,
-    pub files: Vec<StatusFile>,
-    pub commits: Vec<Commit>,
-    pub tags: Vec<Tag>,
-}
-
-impl LocalRepo {
-    pub fn open(path: &Path) -> Result<Self, String> {
-        if !path.exists() {
-            return Err(format!("路径不存在喵~：{}", path.display()));
-        }
-        if !path.is_dir() {
-            return Err(format!("这个路径不是目录喵~：{}", path.display()));
-        }
-        let root = match git(path, &["rev-parse", "--show-toplevel"]) {
-            Ok(root) => root,
-            Err(error) if error.starts_with("跑不了 git") => return Err(error),
-            Err(_) => {
-                return Err(format!("这里不是 git 仓库喵~：{}", path.display()));
-            }
-        };
-        let root = PathBuf::from(root.trim());
-        if root.as_os_str().is_empty() {
-            return Err("这里不是 git 仓库喵~换一个路径试试吧喵~".to_string());
-        }
-        let status = git(&root, &["status", "--porcelain=v1", "--branch"])?;
-        let (branch, upstream, ahead, behind, files) = parse_status(&status);
-        let commits = git(
-            &root,
-            &["log", "-n", "100", "--pretty=format:%h%x1f%an%x1f%ar%x1f%s"],
-        )
-        .map(|raw| parse_commits(&raw))
-        .unwrap_or_default();
-        let tags = git(
-            &root,
-            &[
-                "tag",
-                "--sort=-creatordate",
-                "--format=%(refname:short)\t%(creatordate:relative)\t%(subject)",
-            ],
-        )
-        .map(|raw| parse_tags(&raw))
-        .unwrap_or_default();
-        Ok(Self {
-            root,
-            branch,
-            upstream,
-            ahead,
-            behind,
-            files,
-            commits,
-            tags,
-        })
-    }
-
-    pub fn display_root(&self) -> String {
-        crate::format::display_path(&self.root)
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct LocalClone {
     pub path: PathBuf,
@@ -354,40 +273,6 @@ fn bracket_count(bracket: &str, key: &str) -> u32 {
         .unwrap_or(0)
 }
 
-fn parse_commits(raw: &str) -> Vec<Commit> {
-    raw.lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\x1f');
-            let short = fields.next()?.to_string();
-            let author = fields.next()?.to_string();
-            let when = fields.next()?.to_string();
-            let summary = fields.next().unwrap_or("").to_string();
-            Some(Commit {
-                short,
-                author,
-                when,
-                summary,
-            })
-        })
-        .collect()
-}
-
-fn parse_tags(raw: &str) -> Vec<Tag> {
-    raw.lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\t');
-            let name = fields.next()?.to_string();
-            let when = fields.next().unwrap_or("").to_string();
-            let subject = fields.next().unwrap_or("").to_string();
-            Some(Tag {
-                name,
-                when,
-                subject,
-            })
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,29 +300,6 @@ mod tests {
         assert_eq!(ahead, 0);
         assert_eq!(behind, 0);
         assert_eq!(files.len(), 1);
-    }
-
-    #[test]
-    fn rejects_non_repo_and_missing_paths() {
-        let dir = std::env::temp_dir().join(format!("gxt-non-repo-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let error = LocalRepo::open(&dir).unwrap_err();
-        assert!(error.contains("不是 git 仓库"));
-        let missing = dir.join("nope");
-        assert!(LocalRepo::open(&missing).unwrap_err().contains("不存在"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn parses_commits_and_tags() {
-        let commits = parse_commits("a1b2c3\x1fme\x1f2 hours ago\x1ffix: 喵\n");
-        assert_eq!(commits[0].short, "a1b2c3");
-        assert_eq!(commits[0].author, "me");
-        assert_eq!(commits[0].summary, "fix: 喵");
-        let tags = parse_tags("v0.1.2\t2 days ago\tRelease 0.1.2\n");
-        assert_eq!(tags[0].name, "v0.1.2");
-        assert_eq!(tags[0].subject, "Release 0.1.2");
     }
 
     #[test]
