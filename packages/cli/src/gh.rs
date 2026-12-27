@@ -167,7 +167,7 @@ pub fn workflow(
         gh_output(&args)?;
         println!();
         println!(
-            "  {} 触发工作流 {} 啦喵~用 gxc gh runs 看看跑得怎么样喵~",
+            "  {} 触发工作流 {} 啦喵~用 gxc runs -n 5 看看跑得怎么样喵~",
             p.fg(paint::GREEN, CHECK_ICON),
             p.fg(paint::LAVENDER, name)
         );

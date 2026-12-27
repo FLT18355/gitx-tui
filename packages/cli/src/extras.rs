@@ -15,6 +15,14 @@ fn ok_line(p: Paint, message: &str) {
     println!("  {} {}", p.fg(paint::GREEN, CHECK_ICON), p.fg(paint::GREEN, message));
 }
 
+fn hint_line(p: Paint, message: &str) {
+    println!(
+        "  {} {}",
+        p.fg(paint::OVERLAY, "下一步"),
+        p.fg(paint::SUBTEXT, message)
+    );
+}
+
 pub fn init(directory: Option<&Path>, bare: bool, initial_branch: Option<&str>) -> Result<(), String> {
     let p = Paint::auto();
     let mut args = vec!["init".to_string()];
@@ -36,6 +44,11 @@ pub fn init(directory: Option<&Path>, bare: bool, initial_branch: Option<&str>) 
         p,
         &format!("初始化仓库好啦：{}", display_path(&target)),
     );
+    if bare {
+        hint_line(p, "裸仓库没有工作区喵~可以 gxc clone <路径> 克隆一份工作副本喵~");
+    } else {
+        hint_line(p, "gxc status 看看仓库状态，改完用 gxc commit -m \"说明\" 提交喵~");
+    }
     Ok(())
 }
 
@@ -288,6 +301,8 @@ pub fn tag(
             let target = push_remote.unwrap_or("origin");
             git_at(Some(&root), &[], &["push", target, name])?;
             ok_line(p, &format!("标签 {name} 推到 {target} 啦喵~"));
+        } else {
+            hint_line(p, "想推到远端可以加 --push，或者之后运行 gxc push --tags 喵~");
         }
         return Ok(());
     }
@@ -440,6 +455,7 @@ pub fn stash(command: Option<StashCmd>) -> Result<(), String> {
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             git_at(Some(&root), &[], &refs)?;
             ok_line(p, "改动收进暂存小口袋啦喵~");
+            hint_line(p, "gxc stash list 查看小口袋，gxc stash pop 取回来喵~");
         }
         StashCmd::List { grep } => {
             let raw = git_at(Some(&root), &[], &["stash", "list"])?;

@@ -43,7 +43,8 @@ cargo build -p gxc
 6. **GitHub 命令依赖 `gh`**：`workflow`、`runs`、`run`、`pr`、`issue`、`release` 和 `download --release` 通过 `gh` 取数据/操作，需要本机已安装并登录 `gh`。除 `run` 外都支持 `--repo owner/repo`；`run` 默认使用当前仓库上下文。
 7. **下载可断点续传**：下载使用 `.part` 临时文件和 HTTP Range，断线后从已写入字节继续。若目标文件已存在会拒绝覆盖，需要 `--force`；想忽略旧 `.part` 从零开始加 `--restart`。
 8. **不要假装成功**：如果命令报错，检查 stderr 和退出码；遇到冲突（`merge`/`rebase`/`cherry-pick`/`revert`）先解决冲突，再使用对应的 `--continue` / `--abort` / `--skip`，不要盲目强推。
-9. **配置用 `gxc config` 管理**：配置文件按 `[network]`、`[cache.ttl]`、`[tui]`、`[search]`、`[release.defaults]`、`[paths]`、`[state]`、`[cli]`、`[cli.download]` 分区；支持 `path`、`show`、`list`、`get`、`set`、`reset`，键名大小写不敏感，旧版平铺键会自动兼容迁移。
+9. **配置用 `gxc config` 管理**：配置文件按 `[network]`、`[cache.ttl]`、`[tui]`、`[search]`、`[release.defaults]`、`[paths]`、`[state]`、`[cli]`、`[cli.download]` 分区；支持 `path`、`show`、`list`、`get`、`set`、`reset`、`edit`，键名大小写不敏感，旧版平铺键会自动兼容迁移。
+10. **环境不确定先自检**：`gxc doctor` 会检查 git、gh 登录、配置和当前仓库，并给出下一步提示。
 
 ## 常用速查
 
@@ -65,6 +66,7 @@ cargo build -p gxc
 | 下载文件/源码 | `gxc download <URL>`、`gxc download owner/repo -o dir/` |
 | 下载 Release 资产 | `gxc download owner/repo --release --tag v1.0.0 --asset file.tar.gz -o dir/` |
 | 查看/修改 gxc 配置 | `gxc config list`、`gxc config get network.proxy`、`gxc config set cli.download.resume off` |
+| 环境自检 | `gxc doctor` |
 
 ## 按需读取详细参考
 

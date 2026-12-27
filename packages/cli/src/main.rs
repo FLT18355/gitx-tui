@@ -1,4 +1,5 @@
 mod config;
+mod doctor;
 mod download;
 mod extras;
 mod gh;
@@ -21,6 +22,7 @@ const BRANCH_ICON: &str = "\u{e0a0}";
 const COMMIT_ICON: &str = "\u{f417}";
 const CHECK_ICON: &str = "\u{f00c}";
 const CROSS_ICON: &str = "\u{f00d}";
+const INFO_ICON: &str = "\u{f05a}";
 
 
 const HELP_TEMPLATE: &str = "\
@@ -53,6 +55,7 @@ const AFTER_HELP: &str = "\
   gxc download https://example.com/file.zip -o file.zip
   gxc config list
   gxc config set cli.download.resume off
+  gxc doctor
 
 加速说明喵~:
   clone 会先走 ~/.config/gitx-tui/config.toml 里的 [network] proxy 镜像，失败自动回退直连
@@ -732,6 +735,8 @@ enum Commands {
         #[arg(long, value_name = "ORDER")]
         order: Option<String>,
     },
+    /// 检查 git / gh / 配置环境喵~
+    Doctor,
     /// 查看或修改 gxc 配置喵~
     Config {
         #[command(subcommand)]
@@ -792,6 +797,11 @@ fn styled_command() -> clap::Command {
 
 fn main() -> ExitCode {
     let mut command = styled_command();
+    if std::env::args_os().len() == 1 {
+        let _ = command.print_long_help();
+        println!();
+        return ExitCode::SUCCESS;
+    }
     let matches = command.clone().get_matches();
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
@@ -806,8 +816,52 @@ fn main() -> ExitCode {
                 p.fg(paint::RED, CROSS_ICON),
                 p.fg(paint::RED, &error)
             );
+            if let Some(tip) = error_tip(&error) {
+                eprintln!(
+                    "  {} {}",
+                    p.fg(paint::YELLOW, INFO_ICON),
+                    p.fg(paint::SUBTEXT, tip)
+                );
+            }
             ExitCode::FAILURE
         }
+    }
+}
+
+fn error_tip(error: &str) -> Option<&'static str> {
+    let text = error.to_ascii_lowercase();
+    if text.contains("author identity unknown")
+        || text.contains("please tell me who you are")
+        || text.contains("empty ident name")
+        || text.contains("unable to auto-detect email")
+    {
+        Some("先配置 git 身份喵~运行 git config --global user.name \"你的名字\" 和 git config --global user.email \"你的邮箱\"")
+    } else if text.contains("permission denied (publickey)")
+        || text.contains("could not read from remote repository")
+        || text.contains("host key verification failed")
+    {
+        Some("SSH / 远端连接没成功喵~检查 ssh -T git@github.com，或者运行 gh auth login 看看登录状态喵~")
+    } else if text.contains("no upstream branch") || text.contains("has no upstream branch") {
+        Some("这个分支还没有上游喵~用 gxc push -u origin <分支名> 设置一下喵~")
+    } else if text.contains("conflict") || text.contains("冲突") {
+        Some("遇到冲突啦喵~打开冲突文件解决后 gxc add 再继续；想放弃就用命令的 --abort 喵~")
+    } else if text.contains("not a git repository") || text.contains("不是 git 仓库") {
+        Some("先 cd 到 git 仓库里喵~还没有仓库的话可以 gxc clone owner/repo 克隆一个喵~")
+    } else if text.contains("gh auth login")
+        || text.contains("not logged into")
+        || text.contains("to get started with github cli")
+    {
+        Some("GitHub CLI 还没登录喵~运行 gh auth login 登录一下就好啦喵~")
+    } else if text.contains("pathspec") || text.contains("did not match any file") {
+        Some("路径好像没对上喵~先用 gxc status 看看文件路径，或者检查一下拼写喵~")
+    } else if text.contains("timed out")
+        || text.contains("failed to connect")
+        || text.contains("dns error")
+        || text.contains("connection refused")
+    {
+        Some("网络好像有点卡喵~可以试一下加 --no-proxy 直连，或者运行 gxc doctor 检查配置喵~")
+    } else {
+        None
     }
 }
 
@@ -862,6 +916,7 @@ fn run(cli: Cli) -> Result<(), String> {
             author.as_deref(),
             no_verify,
             edit,
+            push,
             &paths,
         )
         .and_then(|()| if push { push_branch(None, None, false, false, false, false, false, false, false) } else { Ok(()) }),
@@ -1251,6 +1306,7 @@ fn run(cli: Cli) -> Result<(), String> {
             exclude_prereleases,
             order.as_deref(),
         ),
+        Commands::Doctor => doctor::run(),
         Commands::Config { command } => config::run(command),
         Commands::Download {
             source,
@@ -1456,6 +1512,22 @@ fn clone_repo(
         p.fg(paint::OVERLAY, "位置"),
         p.fg(paint::TEXT, &display_path(&target))
     );
+    if bare {
+        println!(
+            "  {} {}",
+            p.fg(paint::OVERLAY, "下一步"),
+            p.fg(paint::SUBTEXT, "这是一个裸仓库喵~可以把它当远端用，或者 gxc clone <路径> 克隆工作副本喵~")
+        );
+    } else {
+        println!(
+            "  {} {}",
+            p.fg(paint::OVERLAY, "下一步"),
+            p.fg(
+                paint::SUBTEXT,
+                format!("cd \"{}\" && gxc status 看看仓库状态喵~", display_path(&target)).as_str()
+            )
+        );
+    }
     Ok(())
 }
 
@@ -1594,6 +1666,11 @@ fn add_paths(all: bool, update: bool, dry_run: bool, force: bool, paths: &[Strin
             p.fg(paint::GREEN, CHECK_ICON),
             count
         );
+        println!(
+            "  {} {}",
+            p.fg(paint::OVERLAY, "下一步"),
+            p.fg(paint::SUBTEXT, "gxc commit -m \"说明\" 提交它们喵~")
+        );
     }
     Ok(())
 }
@@ -1608,6 +1685,7 @@ fn commit_changes(
     author: Option<&str>,
     no_verify: bool,
     edit: bool,
+    will_push: bool,
     paths: &[String],
 ) -> Result<(), String> {
     let root = repo_root()?;
@@ -1674,6 +1752,27 @@ fn commit_changes(
     git_status_at(Some(&root), &[], &refs)?;
     println!();
     println!("  {} 提交好啦喵~", p.fg(paint::GREEN, CHECK_ICON));
+    if let Ok(info) = git_at(
+        Some(&root),
+        &[],
+        &["log", "-1", "--pretty=format:%h%x1f%s"],
+    ) {
+        if let Some((hash, subject)) = info.trim().split_once('\u{1f}') {
+            println!(
+                "  {} {}  {}",
+                p.fg(paint::OVERLAY, "提交"),
+                p.fg(paint::MAUVE, hash),
+                p.fg(paint::TEXT, subject)
+            );
+        }
+    }
+    if !will_push {
+        println!(
+            "  {} {}",
+            p.fg(paint::OVERLAY, "下一步"),
+            p.fg(paint::SUBTEXT, "gxc push 推到远端，或者 gxc log -n 3 看看提交记录喵~")
+        );
+    }
     Ok(())
 }
 

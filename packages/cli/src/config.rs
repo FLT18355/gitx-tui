@@ -33,6 +33,8 @@ pub enum ConfigCmd {
     },
     /// 把配置文件恢复成默认内容喵~
     Reset,
+    /// 用 $VISUAL / $EDITOR（默认 vi）打开配置文件喵~
+    Edit,
 }
 
 #[derive(Clone, Copy)]
@@ -122,7 +124,7 @@ pub fn config_path() -> PathBuf {
     config_dir.join("config.toml")
 }
 
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
         if let Ok(rest) = path.strip_prefix(&home) {
@@ -154,6 +156,13 @@ fn default_table() -> Table {
 fn read_raw() -> Result<String, String> {
     let path = ensure_config()?;
     fs::read_to_string(&path).map_err(|err| format!("配置文件读不出来喵~：{err}"))
+}
+
+pub(crate) fn validate_config() -> Result<(), String> {
+    let raw = read_raw()?;
+    toml::from_str::<Table>(&raw)
+        .map(|_| ())
+        .map_err(|err| format!("配置文件格式不对喵~：{err}"))
 }
 
 fn read_table() -> Result<Table, String> {
@@ -499,6 +508,11 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
                 p.fg(paint::LAVENDER, &key),
                 p.fg(paint::TEXT, &display_value)
             );
+            println!(
+                "  {}  已保存到 {}",
+                p.fg(paint::OVERLAY, "配置"),
+                p.fg(paint::SUBTEXT, &display_path(&config_path()))
+            );
             Ok(())
         }
         ConfigCmd::Reset => {
@@ -514,6 +528,39 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
             println!();
             println!(
                 "  {} 配置恢复成默认啦喵~ {}",
+                p.fg(paint::GREEN, CHECK_ICON),
+                p.fg(paint::SUBTEXT, &display_path(&path))
+            );
+            Ok(())
+        }
+        ConfigCmd::Edit => {
+            let path = ensure_config()?;
+            let editor = std::env::var("VISUAL")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    std::env::var("EDITOR")
+                        .ok()
+                        .filter(|value| !value.trim().is_empty())
+                })
+                .unwrap_or_else(|| "vi".to_string());
+            let mut parts = editor.split_whitespace();
+            let program = parts.next().unwrap_or("vi");
+            let status = std::process::Command::new(program)
+                .args(parts)
+                .arg(&path)
+                .status()
+                .map_err(|err| {
+                    format!(
+                        "打不开编辑器 {editor} 喵~可以设置 EDITOR 环境变量，或者直接运行 gxc config set 喵~：{err}"
+                    )
+                })?;
+            if !status.success() {
+                return Err(format!("编辑器 {editor} 退出码不对喵~配置不一定保存成功哦喵~"));
+            }
+            println!();
+            println!(
+                "  {} 配置编辑完啦喵~ {}",
                 p.fg(paint::GREEN, CHECK_ICON),
                 p.fg(paint::SUBTEXT, &display_path(&path))
             );

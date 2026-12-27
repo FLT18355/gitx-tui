@@ -12,12 +12,14 @@ gxc config list             # 彩色列出所有配置项当前值
 gxc config get <键>          # 读取配置项
 gxc config set <键> <值>     # 修改并保存配置项
 gxc config reset            # 恢复为默认配置文件
+gxc config edit             # 用 $VISUAL / $EDITOR（默认 vi）打开配置文件
 ```
 
 - 键名大小写不敏感，例如 `TUI.THEME` 等同于 `tui.theme`。
 - `set` 的布尔值支持 `true/false`、`on/off`、`yes/no`、`1/0`。
 - `set` 只修改指定键，其他配置项和 TUI 设置会保留。
 - 旧版平铺键名（如 `proxy`、`theme`、`commit_limit`）仍然可以 `get/set`，会自动映射到新区块。
+- 不确定环境哪里有问题时先跑 `gxc doctor`，会检查 git、gh 登录、配置格式和一个当前仓库喵~
 
 ## 配置区块与键
 
