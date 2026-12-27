@@ -1,3 +1,4 @@
+mod gh;
 mod git;
 mod paint;
 
@@ -38,6 +39,10 @@ const AFTER_HELP: &str = "\
   gxc branch
   gxc switch main
   gxc diff --staged
+  gxc gh workflow
+  gxc gh runs -n 5
+  gxc gh pr
+  gxc gh release
 
 加速说明喵~:
   clone 会先走 ~/.config/gitx-tui/config.toml 里的 proxy 镜像，失败自动回退直连
@@ -217,6 +222,11 @@ enum Commands {
         /// 只看这些路径的改动喵~
         paths: Vec<String>,
     },
+    /// GitHub 小功能：工作流、运行记录、PR 和发布版本喵~
+    Gh {
+        #[command(subcommand)]
+        command: gh::GhCommands,
+    },
     /// 显示帮助喵~
     Help {
         /// 想看哪个子命令的帮助喵~
@@ -242,7 +252,7 @@ fn styled_command() -> clap::Command {
         .help_template(HELP_TEMPLATE)
         .after_help(AFTER_HELP)
         .about(
-            "带加速的 git 小帮手喵~ clone / add / commit / push / pull / status / log / branch / switch / diff",
+            "带加速的 git 小帮手喵~ clone / commit / push / status / branch / diff / gh ...",
         )
 }
 
@@ -346,6 +356,7 @@ fn run(cli: Cli) -> Result<(), String> {
             name_only,
             paths,
         } => show_diff(staged, stat, name_only, &paths),
+        Commands::Gh { command } => gh::run(command),
         Commands::Help { command } => show_help(command.as_deref()),
     }
 }
@@ -360,7 +371,7 @@ fn show_help(topic: Option<&str>) -> Result<(), String> {
             }
             None => {
                 return Err(format!(
-                    "没有 {name} 这个命令喵~可用：clone / add / commit / push / pull / status / log / branch / switch / diff"
+                    "没有 {name} 这个命令喵~可用：clone / add / commit / push / pull / status / log / branch / switch / diff / gh"
                 ));
             }
         },
