@@ -46,8 +46,6 @@ enum Kind {
     Page,
     Bool,
     Int { min: i64, max: i64 },
-    List { limit: usize },
-    ReadOnlyList,
 }
 
 struct Spec {
@@ -56,34 +54,111 @@ struct Spec {
 }
 
 const SPECS: &[Spec] = &[
-    Spec { key: "network.proxy", kind: Kind::Str },
-    Spec { key: "cache.ttl.repos_secs", kind: Kind::Int { min: 60, max: 86_400 } },
-    Spec { key: "cache.ttl.detail_secs", kind: Kind::Int { min: 60, max: 86_400 } },
-    Spec { key: "cache.ttl.search_secs", kind: Kind::Int { min: 60, max: 86_400 } },
-    Spec { key: "tui.theme", kind: Kind::Theme },
-    Spec { key: "tui.transparent", kind: Kind::Bool },
-    Spec { key: "tui.default_page", kind: Kind::Page },
-    Spec { key: "tui.show_file_tree", kind: Kind::Bool },
-    Spec { key: "tui.show_readme", kind: Kind::Bool },
-    Spec { key: "tui.language_icons", kind: Kind::Bool },
-    Spec { key: "tui.commit_limit", kind: Kind::Int { min: 10, max: 100 } },
-    Spec { key: "search.include_forks", kind: Kind::Bool },
-    Spec { key: "search.history", kind: Kind::List { limit: 8 } },
-    Spec { key: "release.defaults.draft", kind: Kind::Bool },
-    Spec { key: "release.defaults.prerelease", kind: Kind::Bool },
-    Spec { key: "release.defaults.generate_notes", kind: Kind::Bool },
-    Spec { key: "release.defaults.latest", kind: Kind::Bool },
-    Spec { key: "paths.download_dir", kind: Kind::PathNonEmpty },
-    Spec { key: "paths.clone_dir", kind: Kind::PathNonEmpty },
-    Spec { key: "paths.local_clone_dir", kind: Kind::PathNonEmpty },
-    Spec { key: "state.pinned_repos", kind: Kind::List { limit: 24 } },
-    Spec { key: "state.recent_repos", kind: Kind::List { limit: 8 } },
-    Spec { key: "state.download_history", kind: Kind::ReadOnlyList },
-    Spec { key: "cli.download_dir", kind: Kind::PathAllowEmpty },
-    Spec { key: "cli.clone_dir", kind: Kind::PathAllowEmpty },
-    Spec { key: "cli.no_proxy", kind: Kind::Bool },
-    Spec { key: "cli.download.release_limit", kind: Kind::Int { min: 1, max: 100 } },
-    Spec { key: "cli.download.resume", kind: Kind::Bool },
+    Spec {
+        key: "network.proxy",
+        kind: Kind::Str,
+    },
+    Spec {
+        key: "cache.ttl.repos_secs",
+        kind: Kind::Int {
+            min: 60,
+            max: 86_400,
+        },
+    },
+    Spec {
+        key: "cache.ttl.detail_secs",
+        kind: Kind::Int {
+            min: 60,
+            max: 86_400,
+        },
+    },
+    Spec {
+        key: "cache.ttl.search_secs",
+        kind: Kind::Int {
+            min: 60,
+            max: 86_400,
+        },
+    },
+    Spec {
+        key: "tui.theme",
+        kind: Kind::Theme,
+    },
+    Spec {
+        key: "tui.transparent",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "tui.default_page",
+        kind: Kind::Page,
+    },
+    Spec {
+        key: "tui.show_file_tree",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "tui.show_readme",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "tui.language_icons",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "tui.commit_limit",
+        kind: Kind::Int { min: 10, max: 100 },
+    },
+    Spec {
+        key: "search.include_forks",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "release.defaults.draft",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "release.defaults.prerelease",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "release.defaults.generate_notes",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "release.defaults.latest",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "paths.download_dir",
+        kind: Kind::PathNonEmpty,
+    },
+    Spec {
+        key: "paths.clone_dir",
+        kind: Kind::PathNonEmpty,
+    },
+    Spec {
+        key: "paths.local_clone_dir",
+        kind: Kind::PathNonEmpty,
+    },
+    Spec {
+        key: "cli.download_dir",
+        kind: Kind::PathAllowEmpty,
+    },
+    Spec {
+        key: "cli.clone_dir",
+        kind: Kind::PathAllowEmpty,
+    },
+    Spec {
+        key: "cli.no_proxy",
+        kind: Kind::Bool,
+    },
+    Spec {
+        key: "cli.download.release_limit",
+        kind: Kind::Int { min: 1, max: 100 },
+    },
+    Spec {
+        key: "cli.download.resume",
+        kind: Kind::Bool,
+    },
 ];
 
 /// 旧版平铺键名 -> 新版区块键名喵~
@@ -94,22 +169,21 @@ const LEGACY_KEYS: &[(&str, &str)] = &[
     ("repos_ttl_secs", "cache.ttl.repos_secs"),
     ("detail_ttl_secs", "cache.ttl.detail_secs"),
     ("search_ttl_secs", "cache.ttl.search_secs"),
-    ("search_history", "search.history"),
     ("search_forks", "search.include_forks"),
     ("show_file_tree", "tui.show_file_tree"),
     ("show_readme", "tui.show_readme"),
     ("language_icons", "tui.language_icons"),
     ("release_default_draft", "release.defaults.draft"),
     ("release_default_prerelease", "release.defaults.prerelease"),
-    ("release_default_generate_notes", "release.defaults.generate_notes"),
+    (
+        "release_default_generate_notes",
+        "release.defaults.generate_notes",
+    ),
     ("release_default_latest", "release.defaults.latest"),
     ("download_dir", "paths.download_dir"),
     ("clone_dir", "paths.clone_dir"),
     ("local_clone_dir", "paths.local_clone_dir"),
     ("commit_limit", "tui.commit_limit"),
-    ("pinned_repos", "state.pinned_repos"),
-    ("recent_repos", "state.recent_repos"),
-    ("download_history", "state.download_history"),
     ("default_page", "tui.default_page"),
 ];
 
@@ -122,6 +196,17 @@ pub fn config_path() -> PathBuf {
         .unwrap_or_else(|| home.join(".config"))
         .join("gitx-tui");
     config_dir.join("config.toml")
+}
+
+fn state_path() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let cache_dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cache"))
+        .join("gitx-tui");
+    cache_dir.join("state.toml")
 }
 
 pub(crate) fn display_path(path: &Path) -> String {
@@ -138,12 +223,10 @@ fn ensure_config() -> Result<PathBuf, String> {
     let path = config_path();
     if !path.exists() {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("配置目录建不出来喵~：{err}"))?;
+            fs::create_dir_all(parent).map_err(|err| format!("配置目录建不出来喵~：{err}"))?;
             secure_dir(parent);
         }
-        fs::write(&path, DEFAULT_CONFIG)
-            .map_err(|err| format!("默认配置写不出来喵~：{err}"))?;
+        fs::write(&path, DEFAULT_CONFIG).map_err(|err| format!("默认配置写不出来喵~：{err}"))?;
         secure_file(&path);
     }
     Ok(path)
@@ -167,12 +250,62 @@ pub(crate) fn validate_config() -> Result<(), String> {
 
 fn read_table() -> Result<Table, String> {
     let raw = read_raw()?;
-    let mut table = toml::from_str::<Table>(&raw)
-        .map_err(|err| format!("配置文件格式不对喵~：{err}"))?;
+    let mut table =
+        toml::from_str::<Table>(&raw).map_err(|err| format!("配置文件格式不对喵~：{err}"))?;
     migrate_legacy(&mut table);
+    let migrated_state = migrate_runtime_state(&mut table);
     let defaults = default_table();
     merge_missing(&mut table, &defaults);
+    if migrated_state {
+        let _ = save_table(&table);
+    }
     Ok(table)
+}
+
+/// 旧版塞在 config.toml 里的运行状态，第一次读取时搬到缓存目录喵~
+fn migrate_runtime_state(table: &mut Table) -> bool {
+    let mut removed = false;
+    let mut state = Table::new();
+    for key in ["pinned_repos", "recent_repos", "download_history"] {
+        if let Some(value) = table.remove(key) {
+            removed = true;
+            state.insert(key.to_string(), value);
+        }
+    }
+    if let Some(value) = table.remove("search_history") {
+        removed = true;
+        state.insert("search_history".to_string(), value);
+    }
+    if let Some(Value::Table(mut old_state)) = table.remove("state") {
+        removed = true;
+        for key in [
+            "pinned_repos",
+            "recent_repos",
+            "download_history",
+            "search_history",
+        ] {
+            if let Some(value) = old_state.remove(key) {
+                state.entry(key.to_string()).or_insert(value);
+            }
+        }
+    }
+    if let Some(Value::Table(search)) = table.get_mut("search")
+        && let Some(value) = search.remove("history")
+    {
+        removed = true;
+        state.entry("search_history".to_string()).or_insert(value);
+    }
+    if !state.is_empty() {
+        let path = state_path();
+        if !path.exists() {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let body = toml::to_string_pretty(&Value::Table(state)).unwrap_or_default();
+            let _ = fs::write(path, format!("# gxc 运行状态喵~\n{body}"));
+        }
+    }
+    removed
 }
 
 fn migrate_legacy(table: &mut Table) {
@@ -205,9 +338,7 @@ fn ordered_like(defaults: &Table, current: &Table) -> Table {
     let mut out = Table::new();
     for (key, default) in defaults {
         if let Some(value) = current.get(key) {
-            if let (Value::Table(default_child), Value::Table(current_child)) =
-                (default, value)
-            {
+            if let (Value::Table(default_child), Value::Table(current_child)) = (default, value) {
                 out.insert(
                     key.clone(),
                     Value::Table(ordered_like(default_child, current_child)),
@@ -230,8 +361,7 @@ fn ordered_like(defaults: &Table, current: &Table) -> Table {
 fn save_table(table: &Table) -> Result<(), String> {
     let path = ensure_config()?;
     let ordered = ordered_like(&default_table(), table);
-    let body = toml::to_string_pretty(&ordered)
-        .map_err(|err| format!("配置写不出来喵~：{err}"))?;
+    let body = toml::to_string_pretty(&ordered).map_err(|err| format!("配置写不出来喵~：{err}"))?;
     let raw = format!(
         "# gitx-tui / gxc 配置文件喵~\n# 可以用 `gxc config set <键> <值>` 或 TUI 设置页修改喵~\n\n{body}"
     );
@@ -386,35 +516,6 @@ fn parse_value(spec: &Spec, raw: &str) -> Result<Value, String> {
             }
             Ok(Value::Integer(number))
         }
-        Kind::List { limit } => {
-            let trimmed = raw.trim();
-            let mut items: Vec<String> = Vec::new();
-            if !trimmed.is_empty() {
-                let body = if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                    trimmed[1..trimmed.len() - 1].to_string()
-                } else {
-                    trimmed.to_string()
-                };
-                for part in body.split(',') {
-                    let item = part.trim().trim_matches('"').trim_matches('\'').trim();
-                    if item.is_empty()
-                        || items
-                            .iter()
-                            .any(|existing| existing.eq_ignore_ascii_case(item))
-                    {
-                        continue;
-                    }
-                    items.push(item.to_string());
-                }
-            }
-            items.truncate(limit);
-            Ok(Value::Array(
-                items.into_iter().map(Value::String).collect(),
-            ))
-        }
-        Kind::ReadOnlyList => Err(format!(
-            "{key} 是程序自动维护的喵~不能直接手动设置哦喵~"
-        )),
     }
 }
 
@@ -480,14 +581,24 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
                 );
             }
             println!();
+            println!(
+                "  {}  {}",
+                p.fg(paint::OVERLAY, "运行状态"),
+                p.fg(
+                    paint::SUBTEXT,
+                    &format!(
+                        "{}（置顶 / 最近仓库 / 下载记录 / 搜索历史）",
+                        display_path(&state_path())
+                    )
+                )
+            );
+            println!();
             Ok(())
         }
         ConfigCmd::Get { key } => {
             let key = normalize_key(&key)?;
             let table = read_table()?;
-            let value = get_path(&table, &key)
-                .map(value_text)
-                .unwrap_or_default();
+            let value = get_path(&table, &key).map(value_text).unwrap_or_default();
             println!("{value}");
             Ok(())
         }
@@ -498,9 +609,7 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
             let mut table = read_table()?;
             insert_path(&mut table, &key, parsed);
             save_table(&table)?;
-            let display_value = get_path(&table, &key)
-                .map(value_text)
-                .unwrap_or_default();
+            let display_value = get_path(&table, &key).map(value_text).unwrap_or_default();
             println!();
             println!(
                 "  {} {} = {}",
@@ -516,10 +625,15 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
             Ok(())
         }
         ConfigCmd::Reset => {
+            // 重置配置前先把旧状态搬到缓存里喵~
+            if let Ok(raw) = read_raw()
+                && let Ok(mut table) = toml::from_str::<Table>(&raw)
+            {
+                migrate_runtime_state(&mut table);
+            }
             let path = config_path();
             if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|err| format!("配置目录建不出来喵~：{err}"))?;
+                fs::create_dir_all(parent).map_err(|err| format!("配置目录建不出来喵~：{err}"))?;
                 secure_dir(parent);
             }
             fs::write(&path, DEFAULT_CONFIG)
@@ -556,7 +670,9 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
                     )
                 })?;
             if !status.success() {
-                return Err(format!("编辑器 {editor} 退出码不对喵~配置不一定保存成功哦喵~"));
+                return Err(format!(
+                    "编辑器 {editor} 退出码不对喵~配置不一定保存成功哦喵~"
+                ));
             }
             println!();
             println!(
@@ -606,7 +722,11 @@ impl RuntimeConfig {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
         let proxy = env_proxy
-            .or_else(|| get_path(&table, "network.proxy").and_then(Value::as_str).map(str::to_string))
+            .or_else(|| {
+                get_path(&table, "network.proxy")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
             .map(|value| value.trim().trim_end_matches('/').to_string())
             .filter(|value| !value.is_empty())
             .unwrap_or(defaults.proxy);

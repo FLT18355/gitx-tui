@@ -36,14 +36,14 @@ cargo build -p gxc
 ## 核心规则
 
 1. **仓库操作依赖当前目录**：除 `init` / `clone` 外，本地 git 命令都在当前目录所属仓库里执行。执行前先 `cd` 到目标仓库，或确认运行环境的工作目录正确。
-2. **全局选项**：`--no-proxy` 可以放在任意位置，禁用 GitHub 加速；`-h/--help` 和 `-V/--version` 在顶层和子命令都可用。
+2. **全局选项**：`--no-proxy` 可以放在任意位置，禁用 GitHub 加速；`-h/--help` 和 `-V/--version` 在顶层和子命令都可用。子命令支持前缀简写，例如 `gxc stat`；也有一批短别名，例如 `st`/`status`、`ci`/`commit`、`cl`/`clone`、`sw`/`switch`、`tg`/`tag`、`dl`/`download`、`cfg`/`config`。
 3. **commit 默认会自动暂存全部改动**：`gxc commit -m "..."` 等价于先 `git add -A` 再提交；想只提交暂存区加 `--no-add`，想只提交指定路径在最后写路径。
 4. **加速与回退**：`clone` 会优先走 `~/.config/gitx-tui/config.toml` 里的 `[network].proxy`（默认 `https://v4.gh-proxy.org`，也可用环境变量 `GXC_PROXY` 覆盖），失败自动回退直连；`pull`、`fetch` 只对 GitHub remote 走加速，失败也会回退直连。`origin` 最终指回干净的 GitHub 地址。`[cli].no_proxy = true` 可让 gxc 默认直连。
 5. **非交互场景避开选择菜单**：`download --release` 不带 `--tag`/`--asset` 时需要真实 TTY 并会上下选择；脚本或非交互环境请用 `--tag <标签> --asset <文件名>`。`rebase -i`、`restore -p`、`commit -e`、`run --watch`、`run --log` 等也可能交互或持续输出，调用前要考虑环境。
 6. **GitHub 命令依赖 `gh`**：`workflow`、`runs`、`run`、`pr`、`issue`、`release` 和 `download --release` 通过 `gh` 取数据/操作，需要本机已安装并登录 `gh`。除 `run` 外都支持 `--repo owner/repo`；`run` 默认使用当前仓库上下文。
 7. **下载可断点续传**：下载使用 `.part` 临时文件和 HTTP Range，断线后从已写入字节继续。若目标文件已存在会拒绝覆盖，需要 `--force`；想忽略旧 `.part` 从零开始加 `--restart`。
 8. **不要假装成功**：如果命令报错，检查 stderr 和退出码；遇到冲突（`merge`/`rebase`/`cherry-pick`/`revert`）先解决冲突，再使用对应的 `--continue` / `--abort` / `--skip`，不要盲目强推。
-9. **配置用 `gxc config` 管理**：配置文件按 `[network]`、`[cache.ttl]`、`[tui]`、`[search]`、`[release.defaults]`、`[paths]`、`[state]`、`[cli]`、`[cli.download]` 分区；支持 `path`、`show`、`list`、`get`、`set`、`reset`、`edit`，键名大小写不敏感，旧版平铺键会自动兼容迁移。
+9. **配置用 `gxc config` 管理**：配置文件按 `[network]`、`[cache.ttl]`、`[tui]`、`[search]`、`[release.defaults]`、`[paths]`、`[cli]`、`[cli.download]` 分区；支持 `path`、`show`、`list`、`get`、`set`、`reset`、`edit`，键名大小写不敏感，旧版平铺键会自动兼容迁移。置顶仓库、最近访问、搜索历史和下载记录属于运行状态，住在 `~/.cache/gitx-tui/state.toml`，不再写进 config.toml 喵~
 10. **环境不确定先自检**：`gxc doctor` 会检查 git、gh 登录、配置和当前仓库，并给出下一步提示。
 
 ## 常用速查
@@ -59,7 +59,7 @@ cargo build -p gxc
 | 看差异 | `gxc diff`、`gxc diff --staged --stat` |
 | 分支列表/新建/切换 | `gxc branch`、`gxc branch dev`、`gxc switch dev` |
 | 拉取/推送/同步 | `gxc pull --rebase`、`gxc push`、`gxc fetch --prune` |
-| 标签 | `gxc tag v1.0.0 -m "release"`、`gxc tag v1.0.0 --push` |
+| 标签 | `gxc tag v1.0.0 -m "release"`、`gxc tag v1.0.0 --push`、`gxc tag -n 5` |
 | 暂存改动 | `gxc stash`、`gxc stash pop`、`gxc stash list` |
 | GitHub 工作流/运行记录 | `gxc workflow --repo owner/repo`、`gxc runs -n 10 --repo owner/repo` |
 | PR / Issue / Release | `gxc pr --repo owner/repo`、`gxc issue --repo owner/repo`、`gxc release --repo owner/repo` |

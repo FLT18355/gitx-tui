@@ -35,8 +35,6 @@ commit_limit = 50
 [search]
 # 仓库搜索要不要把 Fork 也一起算上
 include_forks = false
-# 最近搜索，最多保存 8 条
-history = []
 
 [release.defaults]
 # 新建发行版时的默认开关，发布弹窗里还能临时改
@@ -53,13 +51,8 @@ clone_dir = "~/gitx-tui/clones"
 # 本地克隆管理页的专用目录，支持 ~/ 开头
 local_clone_dir = "~/gitx-tui/local"
 
-[state]
-# 首页置顶仓库，按 owner/name 保存，最多 24 个
-pinned_repos = []
-# 最近访问的仓库，按 owner/name 保存，最多 8 个
-recent_repos = []
-# 下载记录，由程序自动维护
-download_history = []
+# 置顶仓库、最近访问、搜索历史和下载记录都是运行状态喵~
+# 它们住在 ~/.cache/gitx-tui/state.toml，不再写进配置文件啦~
 
 [cli]
 # gxc 默认下载目录，留空表示当前目录，支持 ~/ 开头

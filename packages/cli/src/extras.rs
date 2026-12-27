@@ -12,7 +12,11 @@ const REMOTE_ICON: &str = "\u{f0ac}";
 
 fn ok_line(p: Paint, message: &str) {
     println!();
-    println!("  {} {}", p.fg(paint::GREEN, CHECK_ICON), p.fg(paint::GREEN, message));
+    println!(
+        "  {} {}",
+        p.fg(paint::GREEN, CHECK_ICON),
+        p.fg(paint::GREEN, message)
+    );
 }
 
 fn hint_line(p: Paint, message: &str) {
@@ -23,7 +27,11 @@ fn hint_line(p: Paint, message: &str) {
     );
 }
 
-pub fn init(directory: Option<&Path>, bare: bool, initial_branch: Option<&str>) -> Result<(), String> {
+pub fn init(
+    directory: Option<&Path>,
+    bare: bool,
+    initial_branch: Option<&str>,
+) -> Result<(), String> {
     let p = Paint::auto();
     let mut args = vec!["init".to_string()];
     if bare {
@@ -40,14 +48,17 @@ pub fn init(directory: Option<&Path>, bare: bool, initial_branch: Option<&str>) 
     args.push(target.display().to_string());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     git_at(None, &[], &refs)?;
-    ok_line(
-        p,
-        &format!("初始化仓库好啦：{}", display_path(&target)),
-    );
+    ok_line(p, &format!("初始化仓库好啦：{}", display_path(&target)));
     if bare {
-        hint_line(p, "裸仓库没有工作区喵~可以 gxc clone <路径> 克隆一份工作副本喵~");
+        hint_line(
+            p,
+            "裸仓库没有工作区喵~可以 gxc clone <路径> 克隆一份工作副本喵~",
+        );
     } else {
-        hint_line(p, "gxc status 看看仓库状态，改完用 gxc commit -m \"说明\" 提交喵~");
+        hint_line(
+            p,
+            "gxc status 看看仓库状态，改完用 gxc commit -m \"说明\" 提交喵~",
+        );
     }
     Ok(())
 }
@@ -98,7 +109,11 @@ pub fn fetch(
         url_rewrite_config(&crate::load_proxy())
     };
     println!();
-    println!("  {} {}", p.fg(paint::MAUVE, REMOTE_ICON), p.bold("gxc fetch"));
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, REMOTE_ICON),
+        p.bold("gxc fetch")
+    );
     println!();
     let result = git_status_at(Some(&root), &configs, &refs);
     if result.is_err() && !configs.is_empty() {
@@ -157,7 +172,11 @@ pub fn merge(
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     println!();
-    println!("  {} {}", p.fg(paint::MAUVE, BRANCH_ICON), p.bold("gxc merge"));
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, BRANCH_ICON),
+        p.bold("gxc merge")
+    );
     println!();
     git_status_at(Some(&root), &[], &refs)?;
     if abort {
@@ -208,7 +227,11 @@ pub fn rebase(
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     println!();
-    println!("  {} {}", p.fg(paint::MAUVE, BRANCH_ICON), p.bold("gxc rebase"));
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, BRANCH_ICON),
+        p.bold("gxc rebase")
+    );
     println!();
     git_status_at(Some(&root), &[], &refs)?;
     ok_line(p, "变基完成啦喵~");
@@ -227,10 +250,14 @@ pub fn tag(
     push_remote: Option<&str>,
     points_at: Option<&str>,
     merged: Option<&str>,
+    limit: Option<usize>,
     sort: &str,
 ) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
+    let limit_note = limit
+        .map(|count| format!("  · 前 {count} 个"))
+        .unwrap_or_default();
     if let Some(remote) = remote {
         let raw = git_at(Some(&root), &[], &["ls-remote", "--tags", "--refs", remote])?;
         let mut rows: Vec<(String, String)> = Vec::new();
@@ -246,11 +273,15 @@ pub fn tag(
             }
         }
         rows.sort_by(|a, b| b.0.cmp(&a.0));
+        if let Some(limit) = limit {
+            rows.truncate(limit);
+        }
         println!();
         println!(
-            "  {}  {} 的远端标签",
+            "  {}  {} 的远端标签{}",
             p.fg(paint::MAUVE, TAG_ICON),
-            p.bold(remote)
+            p.bold(remote),
+            p.dim(&limit_note)
         );
         println!();
         if rows.is_empty() {
@@ -302,7 +333,10 @@ pub fn tag(
             git_at(Some(&root), &[], &["push", target, name])?;
             ok_line(p, &format!("标签 {name} 推到 {target} 啦喵~"));
         } else {
-            hint_line(p, "想推到远端可以加 --push，或者之后运行 gxc push --tags 喵~");
+            hint_line(
+                p,
+                "想推到远端可以加 --push，或者之后运行 gxc push --tags 喵~",
+            );
         }
         return Ok(());
     }
@@ -331,15 +365,21 @@ pub fn tag(
     let raw = git_at(Some(&root), &[], &refs)?;
     println!();
     println!(
-        "  {}  {} 的标签",
+        "  {}  {} 的标签{}",
         p.fg(paint::MAUVE, TAG_ICON),
-        p.bold(&display_path(&root))
+        p.bold(&display_path(&root)),
+        p.dim(&limit_note)
     );
     println!();
     let mut count = 0usize;
     for line in raw.lines() {
         if line.trim().is_empty() {
             continue;
+        }
+        if let Some(limit) = limit
+            && count >= limit
+        {
+            break;
         }
         count += 1;
         let mut fields = line.split('\0');
@@ -468,11 +508,7 @@ pub fn stash(command: Option<StashCmd>) -> Result<(), String> {
                 None => raw,
             };
             println!();
-            println!(
-                "  {} {}",
-                p.fg(paint::MAUVE, TAG_ICON),
-                p.bold("暂存记录")
-            );
+            println!("  {} {}", p.fg(paint::MAUVE, TAG_ICON), p.bold("暂存记录"));
             println!();
             if raw.trim().is_empty() {
                 println!("  {}", p.dim("还没有暂存记录喵~"));
@@ -566,7 +602,11 @@ pub fn reset(
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     println!();
-    println!("  {} {}", p.fg(paint::MAUVE, COMMIT_ICON), p.bold("gxc reset"));
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, COMMIT_ICON),
+        p.bold("gxc reset")
+    );
     println!();
     git_status_at(Some(&root), &[], &refs)?;
     ok_line(p, "重置好啦喵~");
@@ -655,7 +695,10 @@ pub fn remote(command: Option<RemoteCmd>) -> Result<(), String> {
             );
             println!();
             if raw.trim().is_empty() {
-                println!("  {}", p.dim("还没有配置远端喵~用 gxc remote add 加一个吧喵~"));
+                println!(
+                    "  {}",
+                    p.dim("还没有配置远端喵~用 gxc remote add 加一个吧喵~")
+                );
                 return Ok(());
             }
             for line in raw.lines() {
@@ -667,7 +710,10 @@ pub fn remote(command: Option<RemoteCmd>) -> Result<(), String> {
                     "  {}  {}  {}",
                     p.fg(paint::LAVENDER, name),
                     p.fg(paint::TEXT, url),
-                    p.dim(&format!("({})", kind.trim_matches(|ch| ch == '(' || ch == ')')))
+                    p.dim(&format!(
+                        "({})",
+                        kind.trim_matches(|ch| ch == '(' || ch == ')')
+                    ))
                 );
             }
         }
@@ -753,7 +799,11 @@ pub fn revert(
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     println!();
-    println!("  {} {}", p.fg(paint::MAUVE, COMMIT_ICON), p.bold("gxc revert"));
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, COMMIT_ICON),
+        p.bold("gxc revert")
+    );
     println!();
     git_status_at(Some(&root), &[], &refs)?;
     ok_line(p, "撤销提交完成啦喵~");

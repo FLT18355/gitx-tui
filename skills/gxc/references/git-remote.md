@@ -130,7 +130,7 @@ gxc rebase --continue | --abort | --skip
 查看、创建、删除、筛选或推送标签。
 
 ```bash
-gxc tag [--sort <关键字>]
+gxc tag [-n/--limit <数量>] [--sort <关键字>]
 gxc tag [名字] [-m/--message <说明>] [-f/--force]
 gxc tag -d/--delete <名字>
 gxc tag -l/--list [模式]
@@ -139,7 +139,7 @@ gxc tag --remote [远端]
 gxc tag <名字> [--push] [--push-remote <远端>]
 ```
 
-- 无参数：列出本地标签，默认 `--sort=-creatordate`，显示日期和说明。
+- 无参数：列出本地标签，默认 `--sort=-creatordate`，显示日期和说明；`-n/--limit` 只看前几个，`--remote` 也支持这个限制喵~
 - `-l/--list [模式]`：按模式筛选（如 `'v0.2*'`）；不写模式也列出全部。
 - `--contains <提交>`：只看包含某提交的标签；`--points-at`：只看指向某个对象的标签；`--merged <提交>`：只看已合并进某提交的标签。
 - `--remote [远端]`：列出远端标签，远端默认 `origin`。
@@ -150,6 +150,8 @@ gxc tag <名字> [--push] [--push-remote <远端>]
 示例：
 ```bash
 gxc tag
+gxc tag -n 5
+gxc tag --remote -n 3
 gxc tag -l 'v1.*'
 gxc tag v1.2.0 -m "release 1.2.0"
 gxc tag v1.2.0 --push-remote upstream

@@ -88,7 +88,19 @@ impl Cache {
 
     pub fn clear(&self) -> std::io::Result<()> {
         if self.dir.exists() {
-            fs::remove_dir_all(&self.dir)?;
+            // state.toml 是置顶 / 最近 / 下载记录小本本，清缓存时要温柔地留下喵~
+            for entry in fs::read_dir(&self.dir)? {
+                let entry = entry?;
+                if entry.file_name() == "state.toml" {
+                    continue;
+                }
+                let path = entry.path();
+                if path.is_dir() {
+                    fs::remove_dir_all(path)?;
+                } else {
+                    fs::remove_file(path)?;
+                }
+            }
         }
         fs::create_dir_all(&self.dir)?;
         secure_dir(&self.dir);

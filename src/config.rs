@@ -54,6 +54,91 @@ impl DownloadRecord {
     }
 }
 
+/// 运行状态住在缓存目录里喵~ 置顶、最近访问、搜索历史和下载记录
+/// 都是会自己变化的小数据，不该混进需要手动维护的 config.toml 喵~
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuntimeState {
+    pub pinned_repos: Vec<String>,
+    pub recent_repos: Vec<String>,
+    pub download_history: Vec<DownloadRecord>,
+    pub search_history: Vec<String>,
+}
+
+impl RuntimeState {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            pinned_repos: config.pinned_repos.clone(),
+            recent_repos: config.recent_repos.clone(),
+            download_history: config.download_history.clone(),
+            search_history: config.search_history.clone(),
+        }
+        .normalized()
+    }
+
+    pub fn load(paths: &Paths) -> Option<Self> {
+        let raw = fs::read_to_string(paths.state_file()).ok()?;
+        let state = toml::from_str::<Self>(&raw).ok()?;
+        Some(state.normalized())
+    }
+
+    pub fn save(&self, paths: &Paths) -> std::io::Result<()> {
+        fs::create_dir_all(paths.cache_dir())?;
+        secure_dir(paths.cache_dir());
+        let raw = toml::to_string_pretty(self)
+            .map_err(|err| std::io::Error::other(format!("serialize runtime state: {err}")))?;
+        let path = paths.state_file();
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, raw)?;
+        secure_file(&tmp);
+        fs::rename(tmp, path)
+    }
+
+    fn normalized(mut self) -> Self {
+        let mut recent: Vec<String> = Vec::new();
+        for name in self.recent_repos.drain(..) {
+            let name = name.trim().to_string();
+            if !name.is_empty() && !recent.iter().any(|item| item.eq_ignore_ascii_case(&name)) {
+                recent.push(name);
+            }
+        }
+        recent.truncate(8);
+        self.recent_repos = recent;
+
+        let mut pinned: Vec<String> = Vec::new();
+        for name in self.pinned_repos.drain(..) {
+            let name = name.trim().to_string();
+            if !name.is_empty() && !pinned.iter().any(|item| item.eq_ignore_ascii_case(&name)) {
+                pinned.push(name);
+            }
+        }
+        pinned.truncate(24);
+        self.pinned_repos = pinned;
+
+        self.download_history
+            .retain(|item| !item.label.trim().is_empty() && !item.path.trim().is_empty());
+        self.download_history.truncate(50);
+
+        let mut history: Vec<String> = Vec::new();
+        for query in self.search_history.drain(..) {
+            let query = query.trim().to_string();
+            if !query.is_empty() && !history.contains(&query) {
+                history.push(query);
+            }
+        }
+        history.truncate(8);
+        self.search_history = history;
+        self
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pinned_repos.is_empty()
+            && self.recent_repos.is_empty()
+            && self.download_history.is_empty()
+            && self.search_history.is_empty()
+    }
+}
+
 /// 收藏页的收藏夹分类喵~一个仓库可以放进多个收藏夹里~
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StarFolder {
@@ -139,7 +224,11 @@ pub fn normalize_star_folders(folders: &mut Vec<StarFolder>) {
     let mut clean: Vec<StarFolder> = Vec::new();
     for folder in folders.drain(..) {
         let name = folder.name.trim().to_string();
-        if name.is_empty() || clean.iter().any(|item| item.name.eq_ignore_ascii_case(&name)) {
+        if name.is_empty()
+            || clean
+                .iter()
+                .any(|item| item.name.eq_ignore_ascii_case(&name))
+        {
             continue;
         }
         let mut repos: Vec<String> = Vec::new();
@@ -584,9 +673,8 @@ struct TuiOut<'a> {
 }
 
 #[derive(Serialize)]
-struct SearchOut<'a> {
+struct SearchOut {
     include_forks: bool,
-    history: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -610,13 +698,6 @@ struct PathsOut<'a> {
 }
 
 #[derive(Serialize)]
-struct StateOut<'a> {
-    pinned_repos: &'a [String],
-    recent_repos: &'a [String],
-    download_history: &'a [DownloadRecord],
-}
-
-#[derive(Serialize)]
 struct CliDownloadOut {
     release_limit: usize,
     resume: bool,
@@ -635,11 +716,29 @@ struct ConfigOut<'a> {
     network: NetworkOut<'a>,
     cache: CacheOut,
     tui: TuiOut<'a>,
-    search: SearchOut<'a>,
+    search: SearchOut,
     release: ReleaseOut,
     paths: PathsOut<'a>,
-    state: StateOut<'a>,
     cli: CliOut<'a>,
+}
+
+fn has_legacy_state(raw: &str) -> bool {
+    let Ok(table) = toml::from_str::<toml::Table>(raw) else {
+        return false;
+    };
+    table.contains_key("state")
+        || [
+            "pinned_repos",
+            "recent_repos",
+            "download_history",
+            "search_history",
+        ]
+        .iter()
+        .any(|key| table.contains_key(*key))
+        || table
+            .get("search")
+            .and_then(|value| value.as_table())
+            .is_some_and(|search| search.contains_key("history"))
 }
 
 impl Serialize for Config {
@@ -667,7 +766,6 @@ impl Serialize for Config {
             },
             search: SearchOut {
                 include_forks: self.search_forks,
-                history: &self.search_history,
             },
             release: ReleaseOut {
                 defaults: ReleaseDefaultsOut {
@@ -681,11 +779,6 @@ impl Serialize for Config {
                 download_dir: &self.download_dir,
                 clone_dir: &self.clone_dir,
                 local_clone_dir: &self.local_clone_dir,
-            },
-            state: StateOut {
-                pinned_repos: &self.pinned_repos,
-                recent_repos: &self.recent_repos,
-                download_history: &self.download_history,
             },
             cli: CliOut {
                 download_dir: &self.cli_download_dir,
@@ -714,12 +807,34 @@ impl Config {
         }
         // 先确保旧版 config.toml 里的收藏夹搬到独立文件，CLI 改配置时也不会漏掉喵~
         let _ = StarFoldersFile::load(paths);
-        let mut config = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| toml::from_str::<Config>(&raw).ok())
+        let raw = fs::read_to_string(&path).ok();
+        let legacy_state = raw.as_deref().is_some_and(has_legacy_state);
+        let mut config = raw
+            .as_deref()
+            .and_then(|raw| toml::from_str::<Config>(raw).ok())
             .unwrap_or_default();
         config.normalize(paths);
+        config.load_runtime_state(paths);
+        // 旧配置里还留着运行状态的话，顺手把 config.toml 也洗干净喵~
+        if legacy_state {
+            let _ = config.save(paths);
+        }
         config
+    }
+
+    fn load_runtime_state(&mut self, paths: &Paths) {
+        if let Some(state) = RuntimeState::load(paths) {
+            self.pinned_repos = state.pinned_repos;
+            self.recent_repos = state.recent_repos;
+            self.download_history = state.download_history;
+            self.search_history = state.search_history;
+            return;
+        }
+        // 旧版 config.toml 里的状态第一次会搬到缓存目录喵~
+        let state = RuntimeState::from_config(self);
+        if !state.is_empty() {
+            let _ = state.save(paths);
+        }
     }
 
     fn normalize(&mut self, paths: &Paths) {
@@ -750,27 +865,11 @@ impl Config {
         self.cli_download_dir = self.cli_download_dir.trim().to_string();
         self.cli_clone_dir = self.cli_clone_dir.trim().to_string();
         self.cli_release_limit = self.cli_release_limit.clamp(1, 100);
-        let mut recent: Vec<String> = Vec::new();
-        for name in self.recent_repos.drain(..) {
-            let name = name.trim().to_string();
-            if !name.is_empty() && !recent.iter().any(|item| item.eq_ignore_ascii_case(&name)) {
-                recent.push(name);
-            }
-        }
-        recent.truncate(8);
-        self.recent_repos = recent;
-        self.download_history
-            .retain(|item| !item.label.trim().is_empty() && !item.path.trim().is_empty());
-        self.download_history.truncate(50);
-        let mut pinned: Vec<String> = Vec::new();
-        for name in self.pinned_repos.drain(..) {
-            let name = name.trim().to_string();
-            if !name.is_empty() && !pinned.iter().any(|item| item.eq_ignore_ascii_case(&name)) {
-                pinned.push(name);
-            }
-        }
-        pinned.truncate(24);
-        self.pinned_repos = pinned;
+        let state = RuntimeState::from_config(self);
+        self.pinned_repos = state.pinned_repos;
+        self.recent_repos = state.recent_repos;
+        self.download_history = state.download_history;
+        self.search_history = state.search_history;
         self.default_page = crate::app::Page::from_default_name(&self.default_page)
             .default_name()
             .to_string();
@@ -789,6 +888,7 @@ impl Config {
     }
 
     pub fn save(&self, paths: &Paths) -> std::io::Result<()> {
+        RuntimeState::from_config(self).save(paths)?;
         fs::create_dir_all(paths.config_dir())?;
         secure_dir(paths.config_dir());
         let raw = toml::to_string_pretty(self)
@@ -854,6 +954,10 @@ impl Paths {
 
     pub fn config_file(&self) -> PathBuf {
         self.config_dir.join("config.toml")
+    }
+
+    pub fn state_file(&self) -> PathBuf {
+        self.cache_dir.join("state.toml")
     }
 
     pub fn star_folders_file(&self) -> PathBuf {

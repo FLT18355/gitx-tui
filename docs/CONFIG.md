@@ -17,7 +17,6 @@ proxy = "https://v4.gh-proxy.org"
 repos_ttl_secs = 300
 detail_ttl_secs = 900
 search_ttl_secs = 600
-search_history = []
 search_forks = false
 show_file_tree = false
 show_readme = false
@@ -25,8 +24,6 @@ language_icons = true
 download_dir = "~/Downloads/gitx-tui"
 clone_dir = "~/gitx-tui/clones"
 local_clone_dir = "~/gitx-tui/local"
-pinned_repos = []
-recent_repos = []
 default_page = "home"
 ```
 
@@ -39,7 +36,6 @@ default_page = "home"
 | `detail_ttl_secs` | 仓库详情、文件树、README、发行版、Actions、议题和通知缓存时间 |
 | `search_ttl_secs` | 搜索结果和热门列表缓存时间 |
 | `commit_limit` | 提交页每页读取的提交条数（滑到底部会自动按这个条数加载下一页），10–100，默认 50 |
-| `search_history` | 最近搜索，最多 8 条 |
 | `search_forks` | 仓库搜索要不要把 Fork 也算进去，默认关闭，可在设置页「界面」里切换 |
 | `show_file_tree` | 是否加载仓库文件树 |
 | `show_readme` | 是否加载 README |
@@ -47,8 +43,6 @@ default_page = "home"
 | `download_dir` | 下载目录，支持 `~/` 开头 |
 | `clone_dir` | 普通 `git clone` 的目录，支持 `~/` 开头 |
 | `local_clone_dir` | 本地克隆管理页的专用目录，和普通克隆分开；在本地页按 `e` 修改 |
-| `pinned_repos` | 首页置顶仓库，`owner/name` 数组，最多 24 个 |
-| `recent_repos` | 首页最近访问的仓库，`owner/name` 数组，最多 8 个，打开仓库时自动记录 |
 | `default_page` | 启动页：`home`、`repositories`、`starred`、`search`、`trending`、`account`、`notifications`、`gists`、`local`、`insights`，默认 `home` |
 
 ## 收藏夹文件
@@ -125,7 +119,9 @@ https://v4.gh-proxy.org/https://github.com/...
 ~/.cache/gitx-tui
 ```
 
-数据按更新时间保存为 JSON。`gxt cache` 可以查看统计，`gxt cache clear` 或 `gxt settings` 里的缓存管理可以清理；`gxt cache prune` 只删 7 天前的旧缓存，TUI 缓存管理（`c` 打开的全屏页）里选中分组后按 `p` 清本组旧缓存、按 `P` 清全部旧缓存，还能翻看每个分组里的文件名、大小和更新时间。缓存键包括：
+运行状态（首页置顶、最近访问、搜索历史、下载记录）单独保存在 `~/.cache/gitx-tui/state.toml`，不写进配置文件；旧版 `config.toml` 里的这些字段会在第一次启动时自动搬过去喵~
+
+普通缓存数据按更新时间保存为 JSON。`gxt cache` 可以查看统计，`gxt cache clear` 或 `gxt settings` 里的缓存管理可以清理；`gxt cache prune` 只删 7 天前的旧缓存，TUI 缓存管理（`c` 打开的全屏页）里选中分组后按 `p` 清本组旧缓存、按 `P` 清全部旧缓存，还能翻看每个分组里的文件名、大小和更新时间。缓存键包括：
 
 - `repos_*`、`starred_*`
 - `search_*`

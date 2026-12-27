@@ -54,7 +54,6 @@ gxc config edit             # 用 $VISUAL / $EDITOR（默认 vi）打开配置�
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
 | `search.include_forks` | `false` | 搜索是否包含 Fork |
-| `search.history` | `[]` | 最近搜索，最多 8 条 |
 
 ### `[release.defaults]`
 
@@ -73,20 +72,15 @@ gxc config edit             # 用 $VISUAL / $EDITOR（默认 vi）打开配置�
 | `paths.clone_dir` | `~/gitx-tui/clones` | TUI clone 目录 |
 | `paths.local_clone_dir` | `~/gitx-tui/local` | 本地克隆管理目录 |
 
-### `[state]`
+### 运行状态在缓存里喵~
 
-| 键 | 默认值 | 说明 |
-| --- | --- | --- |
-| `state.pinned_repos` | `[]` | 置顶仓库，最多 24 个 |
-| `state.recent_repos` | `[]` | 最近访问仓库，最多 8 个 |
-| `state.download_history` | `[]` | 下载记录，程序自动维护，`set` 会拒绝手动修改 |
+置顶仓库、最近访问、搜索历史和下载记录不再写进 `config.toml`，而是住在：
 
-列表可以用逗号分隔设置，例如：
-
-```bash
-gxc config set state.pinned_repos "owner/a,owner/b"
-gxc config set search.history "git,rust"
+```text
+~/.cache/gitx-tui/state.toml
 ```
+
+这些是程序自动维护的小数据，`gxc config` 不管它们；旧版 `config.toml` 里的 `[state]` 和 `search.history` 会在第一次读取时自动搬到缓存喵~
 
 ### `[cli]` 与 `[cli.download]`
 
@@ -107,10 +101,10 @@ gxc config set search.history "git,rust"
 - `proxy` -> `network.proxy`
 - `theme` / `transparent` / `default_page` / `show_file_tree` / `show_readme` / `language_icons` / `commit_limit` -> `tui.*`
 - `repos_ttl_secs` / `detail_ttl_secs` / `search_ttl_secs` -> `cache.ttl.*`
-- `search_forks` -> `search.include_forks`；`search_history` -> `search.history`
+- `search_forks` -> `search.include_forks`
 - `release_default_*` -> `release.defaults.*`
 - `download_dir` / `clone_dir` / `local_clone_dir` -> `paths.*`（注意旧键 `download_dir` 映射到 TUI 路径，不是 `cli.download_dir`）
-- `pinned_repos` / `recent_repos` / `download_history` -> `state.*`
+- 旧的 `pinned_repos` / `recent_repos` / `download_history` / `search_history` 会搬到 `~/.cache/gitx-tui/state.toml`
 
 ## 示例
 

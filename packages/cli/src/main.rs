@@ -9,8 +9,8 @@ mod paint;
 use clap::builder::styling::{AnsiColor, Effects, Styles};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use git::{
-    accelerate, current_branch, display_path, git_at, git_status_at, has_conflicts,
-    has_upstream, normalize_clone_source, remote_is_github, repo_root, url_rewrite_config,
+    accelerate, current_branch, display_path, git_at, git_status_at, has_conflicts, has_upstream,
+    normalize_clone_source, remote_is_github, repo_root, url_rewrite_config,
 };
 use paint::Paint;
 use std::path::{Path, PathBuf};
@@ -68,10 +68,13 @@ GitHub 示例喵~:
   gxc config set cli.download.resume off
   gxc doctor
 
+短别名喵~:
+  gxc st = status · gxc ci = commit · gxc cl = clone · gxc sw = switch
+  gxc tag -n 5 只看前 5 个标签；其他子命令也能写前缀，例如 gxc stat 喵~
+
 加速说明喵~:
   clone 会先走 ~/.config/gitx-tui/config.toml 里的 [network] proxy 镜像，失败自动回退直连
-  pull / fetch 也会顺手加速，--no-proxy 或 [cli] no_proxy 可以全程直连哦喵~"
-;
+  pull / fetch 也会顺手加速，--no-proxy 或 [cli] no_proxy 可以全程直连哦喵~";
 
 #[derive(Parser)]
 #[command(
@@ -106,6 +109,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// 克隆仓库，默认走加速镜像喵~
+    #[command(alias = "cl")]
     Clone {
         /// 仓库地址或 owner/repo 喵~
         repository: String,
@@ -128,6 +132,7 @@ enum Commands {
         bare: bool,
     },
     /// 把改动放进暂存区喵~
+    #[command(alias = "a")]
     Add {
         /// 把所有改动都暂存，包括删除的文件喵~
         #[arg(short = 'A', long)]
@@ -145,6 +150,7 @@ enum Commands {
         paths: Vec<String>,
     },
     /// 把暂存的改动提交喵~
+    #[command(alias = "ci")]
     Commit {
         /// 提交说明喵~
         #[arg(short, long)]
@@ -180,6 +186,7 @@ enum Commands {
         paths: Vec<String>,
     },
     /// 把当前分支推到远端喵~
+    #[command(alias = "ps")]
     Push {
         /// 远端名字，默认自动判断喵~
         remote: Option<String>,
@@ -208,6 +215,7 @@ enum Commands {
         follow_tags: bool,
     },
     /// 拉取远端更新喵~
+    #[command(alias = "pl")]
     Pull {
         /// 用 rebase 方式拉取喵~
         #[arg(long, conflicts_with = "ff_only")]
@@ -223,6 +231,7 @@ enum Commands {
         prune: bool,
     },
     /// 看本地仓库状态喵~
+    #[command(alias = "st")]
     Status {
         /// 用紧凑格式显示喵~
         #[arg(short, long, visible_alias = "porcelain")]
@@ -238,6 +247,7 @@ enum Commands {
         unstaged: bool,
     },
     /// 看最近提交喵~
+    #[command(alias = "lg")]
     Log {
         /// 显示几条提交喵~
         #[arg(short = 'n', long, default_value_t = 10)]
@@ -268,6 +278,7 @@ enum Commands {
         decorate: bool,
     },
     /// 看本地分支、新建、删除或重命名分支喵~
+    #[command(alias = "br")]
     Branch {
         /// 分支名字，不写就列出分支喵~
         name: Option<String>,
@@ -300,6 +311,7 @@ enum Commands {
         contains: Option<String>,
     },
     /// 切换分支喵~
+    #[command(alias = "sw")]
     Switch {
         /// 要切过去的分支名喵~
         branch: String,
@@ -317,6 +329,7 @@ enum Commands {
         track: bool,
     },
     /// 看改动差异喵~
+    #[command(alias = "df")]
     Diff {
         /// 只看已经暂存的改动喵~
         #[arg(long, visible_alias = "cached")]
@@ -340,6 +353,7 @@ enum Commands {
         paths: Vec<String>,
     },
     /// 初始化一个新仓库喵~
+    #[command(alias = "in")]
     Init {
         /// 初始化到哪个目录，默认当前目录喵~
         directory: Option<PathBuf>,
@@ -351,6 +365,7 @@ enum Commands {
         initial_branch: Option<String>,
     },
     /// 拉取远端更新但不合并喵~
+    #[command(alias = "fe")]
     Fetch {
         /// 远端名字，默认自动喵~
         remote: Option<String>,
@@ -377,6 +392,7 @@ enum Commands {
         unshallow: bool,
     },
     /// 合并一个分支进来喵~
+    #[command(alias = "mg")]
     Merge {
         /// 要合进来的分支喵~
         branch: Option<String>,
@@ -403,6 +419,7 @@ enum Commands {
         allow_unrelated: bool,
     },
     /// 变基到另一个分支喵~
+    #[command(alias = "rb")]
     Rebase {
         /// 要变基到的上游分支喵~
         upstream: Option<String>,
@@ -426,9 +443,13 @@ enum Commands {
         interactive: bool,
     },
     /// 看标签、建标签、删标签或推标签喵~
+    #[command(alias = "tg")]
     Tag {
         /// 标签名字，不写就列出标签喵~
         name: Option<String>,
+        /// 只显示前几个标签喵~
+        #[arg(short = 'n', long, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: Option<u32>,
         /// 标签说明，会建带说明的标签喵~
         #[arg(short, long)]
         message: Option<String>,
@@ -464,11 +485,13 @@ enum Commands {
         sort: String,
     },
     /// 暂存和取回改动喵~
+    #[command(alias = "sa")]
     Stash {
         #[command(subcommand)]
         command: Option<extras::StashCmd>,
     },
     /// 重置当前分支到某个提交喵~
+    #[command(alias = "rst")]
     Reset {
         /// 只动提交，不改工作区和暂存区喵~
         #[arg(long, conflicts_with_all = ["mixed", "hard"])]
@@ -492,6 +515,7 @@ enum Commands {
         target: Option<String>,
     },
     /// 恢复文件到某个提交的样子喵~
+    #[command(alias = "rsc")]
     Restore {
         /// 要恢复的文件路径喵~
         paths: Vec<String>,
@@ -518,11 +542,13 @@ enum Commands {
         patch: bool,
     },
     /// 看或管理远端仓库喵~
+    #[command(alias = "rem")]
     Remote {
         #[command(subcommand)]
         command: Option<extras::RemoteCmd>,
     },
     /// 看某次提交或对象的详情喵~
+    #[command(alias = "sh")]
     Show {
         /// 提交号或对象，默认 HEAD 喵~
         object: Option<String>,
@@ -543,6 +569,7 @@ enum Commands {
         summary: bool,
     },
     /// 撤销某次提交喵~
+    #[command(alias = "rvt")]
     Revert {
         /// 要撤销的提交喵~
         commit: Option<String>,
@@ -566,6 +593,7 @@ enum Commands {
         skip: bool,
     },
     /// 把别的提交摘过来喵~
+    #[command(alias = "cp")]
     CherryPick {
         /// 要摘的提交喵~
         commits: Vec<String>,
@@ -625,6 +653,7 @@ enum Commands {
         dry_run: bool,
     },
     /// 列出工作流，或者触发一个工作流喵~
+    #[command(alias = "wf")]
     Workflow {
         /// 仓库 owner/repo，不写就用当前仓库喵~
         #[arg(long)]
@@ -670,6 +699,7 @@ enum Commands {
         event: Option<String>,
     },
     /// 看某次工作流运行的详情或日志喵~
+    #[command(alias = "rn")]
     Run {
         /// 运行编号喵~
         id: String,
@@ -708,6 +738,7 @@ enum Commands {
         base: Option<String>,
     },
     /// 列出议题喵~
+    #[command(alias = "is")]
     Issue {
         /// 仓库 owner/repo，不写就用当前仓库喵~
         #[arg(long)]
@@ -729,6 +760,7 @@ enum Commands {
         assignee: Option<String>,
     },
     /// 列出发布版本喵~
+    #[command(alias = "rel")]
     Release {
         /// 仓库 owner/repo，不写就用当前仓库喵~
         #[arg(long)]
@@ -747,13 +779,16 @@ enum Commands {
         order: Option<String>,
     },
     /// 检查 git / gh / 配置环境喵~
+    #[command(alias = "doc")]
     Doctor,
     /// 查看或修改 gxc 配置喵~
+    #[command(alias = "cfg")]
     Config {
         #[command(subcommand)]
         command: Option<config::ConfigCmd>,
     },
     /// 加速下载文件或 GitHub 仓库源码包喵~
+    #[command(alias = "dl")]
     Download {
         /// 下载链接，或者 owner/repo 下载仓库源码 zip 喵~
         source: String,
@@ -829,6 +864,7 @@ fn styled_command() -> clap::Command {
     let command = Cli::command()
         .version(CLI_VERSION)
         .styles(clap_styles())
+        .infer_subcommands(true)
         .after_help(AFTER_HELP)
         .about("带加速的 git 小帮手喵~ 基础 git 操作 + 工作流 / PR / 发布版本喵~");
     polish_help(command, true)
@@ -936,12 +972,16 @@ fn error_tip(error: &str) -> Option<&'static str> {
         || text.contains("empty ident name")
         || text.contains("unable to auto-detect email")
     {
-        Some("先配置 git 身份喵~运行 git config --global user.name \"你的名字\" 和 git config --global user.email \"你的邮箱\"")
+        Some(
+            "先配置 git 身份喵~运行 git config --global user.name \"你的名字\" 和 git config --global user.email \"你的邮箱\"",
+        )
     } else if text.contains("permission denied (publickey)")
         || text.contains("could not read from remote repository")
         || text.contains("host key verification failed")
     {
-        Some("SSH / 远端连接没成功喵~检查 ssh -T git@github.com，或者运行 gh auth login 看看登录状态喵~")
+        Some(
+            "SSH / 远端连接没成功喵~检查 ssh -T git@github.com，或者运行 gh auth login 看看登录状态喵~",
+        )
     } else if text.contains("no upstream branch") || text.contains("has no upstream branch") {
         Some("这个分支还没有上游喵~用 gxc push -u origin <分支名> 设置一下喵~")
     } else if text.contains("conflict") || text.contains("冲突") {
@@ -1020,7 +1060,13 @@ fn run(cli: Cli) -> Result<(), String> {
             push,
             &paths,
         )
-        .and_then(|()| if push { push_branch(None, None, false, false, false, false, false, false, false) } else { Ok(()) }),
+        .and_then(|()| {
+            if push {
+                push_branch(None, None, false, false, false, false, false, false, false)
+            } else {
+                Ok(())
+            }
+        }),
         Commands::Push {
             remote,
             branch,
@@ -1184,6 +1230,7 @@ fn run(cli: Cli) -> Result<(), String> {
         ),
         Commands::Tag {
             name,
+            limit,
             message,
             delete,
             force,
@@ -1207,6 +1254,7 @@ fn run(cli: Cli) -> Result<(), String> {
             push_remote.as_deref(),
             points_at.as_deref(),
             merged.as_deref(),
+            limit.map(|value| value as usize),
             &sort,
         ),
         Commands::Stash { command } => extras::stash(command),
@@ -1218,15 +1266,7 @@ fn run(cli: Cli) -> Result<(), String> {
             quiet,
             paths,
             target,
-        } => extras::reset(
-            soft,
-            mixed,
-            hard,
-            keep,
-            quiet,
-            &paths,
-            target.as_deref(),
-        ),
+        } => extras::reset(soft, mixed, hard, keep, quiet, &paths, target.as_deref()),
         Commands::Restore {
             paths,
             staged,
@@ -1305,14 +1345,7 @@ fn run(cli: Cli) -> Result<(), String> {
             recursive,
             ignore_unmatch,
             dry_run,
-        } => extras::remove(
-            &paths,
-            cached,
-            force,
-            recursive,
-            ignore_unmatch,
-            dry_run,
-        ),
+        } => extras::remove(&paths, cached, force, recursive, ignore_unmatch, dry_run),
         Commands::Mv {
             source,
             destination,
@@ -1357,13 +1390,7 @@ fn run(cli: Cli) -> Result<(), String> {
             log_failed,
             job,
             watch,
-        } => gh::run_view(
-            &id,
-            log,
-            log_failed,
-            job.as_deref(),
-            watch,
-        ),
+        } => gh::run_view(&id, log, log_failed, job.as_deref(), watch),
         Commands::Pr {
             repo,
             limit,
@@ -1504,8 +1531,7 @@ fn clone_repo(
         None => {
             let cli_cfg = config::RuntimeConfig::load();
             let base = if cli_cfg.clone_dir.trim().is_empty() {
-                std::env::current_dir()
-                    .map_err(|err| format!("找不到当前目录喵~：{err}"))?
+                std::env::current_dir().map_err(|err| format!("找不到当前目录喵~：{err}"))?
             } else {
                 let dir = expand_tilde(Path::new(&cli_cfg.clone_dir));
                 std::fs::create_dir_all(&dir)
@@ -1523,11 +1549,15 @@ fn clone_repo(
             .map(|mut entries| entries.next().is_some())
             .unwrap_or(false);
         if not_empty {
-            return Err(format!("{} 不是空目录喵~换个地方吧喵~", display_path(&target)));
+            return Err(format!(
+                "{} 不是空目录喵~换个地方吧喵~",
+                display_path(&target)
+            ));
         }
     }
     let proxy = load_proxy();
-    let can_proxy = !no_proxy && !proxy.trim().is_empty() && direct.starts_with("https://github.com/");
+    let can_proxy =
+        !no_proxy && !proxy.trim().is_empty() && direct.starts_with("https://github.com/");
     let accelerated = accelerate(&proxy, &direct);
     let use_proxy = can_proxy && accelerated != direct;
     let p = Paint::auto();
@@ -1581,9 +1611,25 @@ fn clone_repo(
     let mut used_proxy = false;
     let mut result = if use_proxy {
         used_proxy = true;
-        clone_command(&accelerated, &target, branch, depth, recurse_submodules, single_branch, bare)
+        clone_command(
+            &accelerated,
+            &target,
+            branch,
+            depth,
+            recurse_submodules,
+            single_branch,
+            bare,
+        )
     } else {
-        clone_command(&direct, &target, branch, depth, recurse_submodules, single_branch, bare)
+        clone_command(
+            &direct,
+            &target,
+            branch,
+            depth,
+            recurse_submodules,
+            single_branch,
+            bare,
+        )
     };
     if result.is_err() && use_proxy {
         cleanup_failed_clone(&target, existed_empty);
@@ -1593,7 +1639,15 @@ fn clone_repo(
             p.fg(paint::YELLOW, BRANCH_ICON)
         );
         used_proxy = false;
-        result = clone_command(&direct, &target, branch, depth, recurse_submodules, single_branch, bare);
+        result = clone_command(
+            &direct,
+            &target,
+            branch,
+            depth,
+            recurse_submodules,
+            single_branch,
+            bare,
+        );
     }
     result?;
     if used_proxy {
@@ -1604,10 +1658,7 @@ fn clone_repo(
         );
     }
     println!();
-    println!(
-        "  {} 克隆完成喵~",
-        p.fg(paint::GREEN, CHECK_ICON)
-    );
+    println!("  {} 克隆完成喵~", p.fg(paint::GREEN, CHECK_ICON));
     println!(
         "  {}  {}",
         p.fg(paint::OVERLAY, "位置"),
@@ -1617,7 +1668,10 @@ fn clone_repo(
         println!(
             "  {} {}",
             p.fg(paint::OVERLAY, "下一步"),
-            p.fg(paint::SUBTEXT, "这是一个裸仓库喵~可以把它当远端用，或者 gxc clone <路径> 克隆工作副本喵~")
+            p.fg(
+                paint::SUBTEXT,
+                "这是一个裸仓库喵~可以把它当远端用，或者 gxc clone <路径> 克隆工作副本喵~"
+            )
         );
     } else {
         println!(
@@ -1625,7 +1679,11 @@ fn clone_repo(
             p.fg(paint::OVERLAY, "下一步"),
             p.fg(
                 paint::SUBTEXT,
-                format!("cd \"{}\" && gxc status 看看仓库状态喵~", display_path(&target)).as_str()
+                format!(
+                    "cd \"{}\" && gxc status 看看仓库状态喵~",
+                    display_path(&target)
+                )
+                .as_str()
             )
         );
     }
@@ -1681,7 +1739,13 @@ fn cleanup_failed_clone(target: &Path, existed_empty: bool) {
     }
 }
 
-fn add_paths(all: bool, update: bool, dry_run: bool, force: bool, paths: &[String]) -> Result<(), String> {
+fn add_paths(
+    all: bool,
+    update: bool,
+    dry_run: bool,
+    force: bool,
+    paths: &[String],
+) -> Result<(), String> {
     let root = repo_root()?;
     let targets: Vec<String> = if paths.is_empty() {
         if all || update {
@@ -1728,19 +1792,11 @@ fn add_paths(all: bool, update: bool, dry_run: bool, force: bool, paths: &[Strin
         }
         return Ok(());
     }
-    let staged = git_at(
-        Some(&root),
-        &[],
-        &["diff", "--cached", "--name-status"],
-    )
-    .unwrap_or_default();
+    let staged =
+        git_at(Some(&root), &[], &["diff", "--cached", "--name-status"]).unwrap_or_default();
     let p = Paint::auto();
     println!();
-    println!(
-        "  {} {}",
-        p.fg(paint::MAUVE, REPO_ICON),
-        p.bold("gxc add")
-    );
+    println!("  {} {}", p.fg(paint::MAUVE, REPO_ICON), p.bold("gxc add"));
     println!();
     let mut count = 0usize;
     for line in staged.lines() {
@@ -1853,11 +1909,7 @@ fn commit_changes(
     git_status_at(Some(&root), &[], &refs)?;
     println!();
     println!("  {} 提交好啦喵~", p.fg(paint::GREEN, CHECK_ICON));
-    if let Ok(info) = git_at(
-        Some(&root),
-        &[],
-        &["log", "-1", "--pretty=format:%h%x1f%s"],
-    ) {
+    if let Ok(info) = git_at(Some(&root), &[], &["log", "-1", "--pretty=format:%h%x1f%s"]) {
         if let Some((hash, subject)) = info.trim().split_once('\u{1f}') {
             println!(
                 "  {} {}  {}",
@@ -1871,7 +1923,10 @@ fn commit_changes(
         println!(
             "  {} {}",
             p.fg(paint::OVERLAY, "下一步"),
-            p.fg(paint::SUBTEXT, "gxc push 推到远端，或者 gxc log -n 3 看看提交记录喵~")
+            p.fg(
+                paint::SUBTEXT,
+                "gxc push 推到远端，或者 gxc log -n 3 看看提交记录喵~"
+            )
         );
     }
     Ok(())
@@ -1919,52 +1974,56 @@ fn push_branch(
         args.push(display_remote.clone());
         args.push("--tags".to_string());
     } else {
-    match (remote, branch) {
-        (Some(remote), Some(branch)) => {
-            if set_upstream {
-                args.push("-u".to_string());
-            }
-            args.push(remote.to_string());
-            args.push(branch.to_string());
-            display_remote = remote.to_string();
-            display_branch = branch.to_string();
-        }
-        (Some(remote), None) => {
-            args.push(remote.to_string());
-            args.push(current.clone());
-            display_remote = remote.to_string();
-        }
-        (None, Some(branch)) => {
-            args.push("origin".to_string());
-            args.push(branch.to_string());
-            display_branch = branch.to_string();
-        }
-        (None, None) => {
-            if has_upstream(&root) {
-                args.push("origin".to_string());
-                args.push(current.clone());
-                let upstream = git_at(
-                    Some(&root),
-                    &[],
-                    &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-                )
-                .unwrap_or_default();
-                if let Some((remote, branch)) = upstream.trim().split_once('/') {
-                    display_remote = remote.to_string();
-                    display_branch = branch.to_string();
+        match (remote, branch) {
+            (Some(remote), Some(branch)) => {
+                if set_upstream {
+                    args.push("-u".to_string());
                 }
-            } else {
-                args.push("-u".to_string());
-                args.push("origin".to_string());
+                args.push(remote.to_string());
+                args.push(branch.to_string());
+                display_remote = remote.to_string();
+                display_branch = branch.to_string();
+            }
+            (Some(remote), None) => {
+                args.push(remote.to_string());
                 args.push(current.clone());
+                display_remote = remote.to_string();
+            }
+            (None, Some(branch)) => {
+                args.push("origin".to_string());
+                args.push(branch.to_string());
+                display_branch = branch.to_string();
+            }
+            (None, None) => {
+                if has_upstream(&root) {
+                    args.push("origin".to_string());
+                    args.push(current.clone());
+                    let upstream = git_at(
+                        Some(&root),
+                        &[],
+                        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+                    )
+                    .unwrap_or_default();
+                    if let Some((remote, branch)) = upstream.trim().split_once('/') {
+                        display_remote = remote.to_string();
+                        display_branch = branch.to_string();
+                    }
+                } else {
+                    args.push("-u".to_string());
+                    args.push("origin".to_string());
+                    args.push(current.clone());
+                }
             }
         }
-    }
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let p = Paint::auto();
     println!();
-    println!("  {} {}", p.fg(paint::MAUVE, BRANCH_ICON), p.bold("gxc push"));
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, BRANCH_ICON),
+        p.bold("gxc push")
+    );
     println!(
         "  {}  {} {} {}",
         p.fg(paint::OVERLAY, "目标"),
@@ -1979,7 +2038,13 @@ fn push_branch(
     Ok(())
 }
 
-fn pull_changes(rebase: bool, ff_only: bool, autostash: bool, prune: bool, no_proxy: bool) -> Result<(), String> {
+fn pull_changes(
+    rebase: bool,
+    ff_only: bool,
+    autostash: bool,
+    prune: bool,
+    no_proxy: bool,
+) -> Result<(), String> {
     let root = repo_root()?;
     let proxy = load_proxy();
     let configs = if no_proxy || !remote_is_github(&root) {
@@ -2003,7 +2068,11 @@ fn pull_changes(rebase: bool, ff_only: bool, autostash: bool, prune: bool, no_pr
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let p = Paint::auto();
     println!();
-    println!("  {} {}", p.fg(paint::MAUVE, BRANCH_ICON), p.bold("gxc pull"));
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, BRANCH_ICON),
+        p.bold("gxc pull")
+    );
     println!(
         "  {}  {}",
         p.fg(paint::OVERLAY, "加速"),
@@ -2054,7 +2123,10 @@ fn parse_status(raw: &str) -> (String, String, Option<u64>, Option<u64>, Vec<Sta
                 None => (rest, None),
             };
             if let Some((_, after)) = left.split_once("...") {
-                branch = left.split_once("...").map(|(a, _)| a.to_string()).unwrap_or_default();
+                branch = left
+                    .split_once("...")
+                    .map(|(a, _)| a.to_string())
+                    .unwrap_or_default();
                 if branch == "HEAD" {
                     branch = "游离 HEAD".to_string();
                 }
@@ -2108,7 +2180,12 @@ fn status_color(code: char) -> &'static str {
     }
 }
 
-fn show_status(short: bool, ignored: bool, staged_only: bool, unstaged_only: bool) -> Result<(), String> {
+fn show_status(
+    short: bool,
+    ignored: bool,
+    staged_only: bool,
+    unstaged_only: bool,
+) -> Result<(), String> {
     let root = repo_root()?;
     let mut args = vec!["status", "--porcelain=v1", "-b"];
     if ignored {
@@ -2138,11 +2215,7 @@ fn show_status(short: bool, ignored: bool, staged_only: bool, unstaged_only: boo
             } else {
                 status_color(entry.worktree)
             };
-            println!(
-                "{} {}",
-                p.fg(color, &label),
-                p.fg(paint::TEXT, &entry.path)
-            );
+            println!("{} {}", p.fg(color, &label), p.fg(paint::TEXT, &entry.path));
         }
         return Ok(());
     }
@@ -2152,7 +2225,10 @@ fn show_status(short: bool, ignored: bool, staged_only: bool, unstaged_only: boo
         p.fg(paint::MAUVE, REPO_ICON),
         p.bold(&display_path(&root)),
         p.fg(paint::LAVENDER, BRANCH_ICON),
-        p.fg(paint::LAVENDER, if branch.is_empty() { "HEAD" } else { &branch })
+        p.fg(
+            paint::LAVENDER,
+            if branch.is_empty() { "HEAD" } else { &branch }
+        )
     );
     let mut track = Vec::new();
     if !tracking.is_empty() {
@@ -2172,10 +2248,7 @@ fn show_status(short: bool, ignored: bool, staged_only: bool, unstaged_only: boo
     }
     if entries.is_empty() {
         println!();
-        println!(
-            "  {} 工作区干干净净喵~",
-            p.fg(paint::GREEN, CHECK_ICON)
-        );
+        println!("  {} 工作区干干净净喵~", p.fg(paint::GREEN, CHECK_ICON));
         return Ok(());
     }
     let staged: Vec<&StatusEntry> = entries
@@ -2371,7 +2444,11 @@ fn branch_cmd(
     let p = Paint::auto();
     if let Some(new_name) = move_to {
         let mut args: Vec<String> = vec!["branch".to_string()];
-        args.push(if force { "-M".to_string() } else { "-m".to_string() });
+        args.push(if force {
+            "-M".to_string()
+        } else {
+            "-m".to_string()
+        });
         if let Some(name) = name {
             args.push(name.to_string());
         }
@@ -2470,7 +2547,11 @@ fn branch_cmd(
             "  {} {}  {}",
             mark,
             p.fg(
-                if current { paint::LAVENDER } else { paint::TEXT },
+                if current {
+                    paint::LAVENDER
+                } else {
+                    paint::TEXT
+                },
                 name
             ),
             p.dim(&detail.join(" "))
@@ -2482,7 +2563,13 @@ fn branch_cmd(
     Ok(())
 }
 
-fn switch_branch(branch: &str, create: bool, detach: bool, discard_changes: bool, track: bool) -> Result<(), String> {
+fn switch_branch(
+    branch: &str,
+    create: bool,
+    detach: bool,
+    discard_changes: bool,
+    track: bool,
+) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
     let mut args: Vec<String> = vec!["switch".to_string()];
