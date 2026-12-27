@@ -688,50 +688,68 @@ fn pick_index(title: &str, items: &[String], p: Paint) -> Result<Option<usize>, 
 pub fn download_release(
     source: &str,
     output: Option<&Path>,
+    tag: Option<&str>,
+    asset_name: Option<&str>,
     force: bool,
     restart: bool,
     no_proxy: bool,
 ) -> Result<(), String> {
     let p = Paint::auto();
     let (repo, _repo_name) = parse_repo_source(source)?;
-    let releases = fetch_releases(&repo)?;
-    if releases.is_empty() {
-        return Err(format!("{repo} 还没有 Release 喵~"));
-    }
-    println!();
-    println!(
-        "  {}  {} 的 Release 列表",
-        p.fg(paint::MAUVE, DOWNLOAD_ICON),
-        p.bold(&repo)
-    );
-    let labels: Vec<String> = releases
-        .iter()
-        .map(|release| {
-            let badge = if release.prerelease {
-                "预发布"
-            } else {
-                "正式版"
-            };
-            let title = if release.name.is_empty() || release.name == release.tag {
-                String::new()
-            } else {
-                format!("  {}", clip(&release.name, 28))
-            };
-            format!(
-                "{}  {}{}  {}",
-                release.tag, badge, title, release.date
-            )
-        })
-        .collect();
-    let Some(release_index) = pick_index("选择要下载的 Release", &labels, p)? else {
-        return Err("取消选择啦喵~".to_string());
+    let release_tag = if let Some(tag) = tag {
+        tag.to_string()
+    } else {
+        let releases = fetch_releases(&repo)?;
+        if releases.is_empty() {
+            return Err(format!("{repo} 还没有 Release 喵~"));
+        }
+        println!();
+        println!(
+            "  {}  {} 的 Release 列表",
+            p.fg(paint::MAUVE, DOWNLOAD_ICON),
+            p.bold(&repo)
+        );
+        let labels: Vec<String> = releases
+            .iter()
+            .map(|release| {
+                let badge = if release.prerelease {
+                    "预发布"
+                } else {
+                    "正式版"
+                };
+                let title = if release.name.is_empty() || release.name == release.tag {
+                    String::new()
+                } else {
+                    format!("  {}", clip(&release.name, 28))
+                };
+                format!(
+                    "{}  {}{}  {}",
+                    release.tag, badge, title, release.date
+                )
+            })
+            .collect();
+        let Some(release_index) = pick_index("选择要下载的 Release", &labels, p)? else {
+            return Err("取消选择啦喵~".to_string());
+        };
+        releases[release_index].tag.clone()
     };
-    let release = &releases[release_index];
-    let assets = fetch_assets(&repo, &release.tag)?;
+    let assets = fetch_assets(&repo, &release_tag)?;
     if assets.is_empty() {
-        return Err(format!("Release {} 里没有可下载的文件喵~", release.tag));
+        return Err(format!("Release {release_tag} 里没有可下载的文件喵~"));
     }
-    let asset_index = if assets.len() == 1 {
+    let asset_index = if let Some(wanted) = asset_name {
+        assets
+            .iter()
+            .position(|asset| asset.name == wanted)
+            .ok_or_else(|| {
+                let names = assets
+                    .iter()
+                    .map(|asset| asset.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                format!("这个 Release 里没有叫 {wanted} 的文件喵~有：{names}")
+            })?
+    } else if assets.len() == 1 {
         0
     } else {
         let asset_labels: Vec<String> = assets
@@ -759,7 +777,7 @@ pub fn download_release(
     println!(
         "  {} {}  {}",
         p.fg(paint::GREEN, CHECK_ICON),
-        p.fg(paint::LAVENDER, &release.tag),
+        p.fg(paint::LAVENDER, &release_tag),
         p.fg(paint::TEXT, &asset.name)
     );
     println!(

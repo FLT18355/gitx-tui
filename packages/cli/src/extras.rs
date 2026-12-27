@@ -15,11 +15,15 @@ fn ok_line(p: Paint, message: &str) {
     println!("  {} {}", p.fg(paint::GREEN, CHECK_ICON), p.fg(paint::GREEN, message));
 }
 
-pub fn init(directory: Option<&Path>, bare: bool) -> Result<(), String> {
+pub fn init(directory: Option<&Path>, bare: bool, initial_branch: Option<&str>) -> Result<(), String> {
     let p = Paint::auto();
     let mut args = vec!["init".to_string()];
     if bare {
         args.push("--bare".to_string());
+    }
+    if let Some(branch) = initial_branch {
+        args.push("-b".to_string());
+        args.push(branch.to_string());
     }
     let target = match directory {
         Some(path) => crate::expand_tilde(path),
@@ -40,6 +44,10 @@ pub fn fetch(
     prune: bool,
     all: bool,
     tags: bool,
+    depth: Option<u32>,
+    force: bool,
+    dry_run: bool,
+    unshallow: bool,
     no_proxy: bool,
 ) -> Result<(), String> {
     let root = repo_root()?;
@@ -53,6 +61,19 @@ pub fn fetch(
     }
     if tags {
         args.push("--tags".to_string());
+    }
+    if let Some(depth) = depth {
+        args.push("--depth".to_string());
+        args.push(depth.to_string());
+    }
+    if force {
+        args.push("--force".to_string());
+    }
+    if dry_run {
+        args.push("--dry-run".to_string());
+    }
+    if unshallow {
+        args.push("--unshallow".to_string());
     }
     if let Some(remote) = remote {
         args.push(remote.to_string());
@@ -83,31 +104,56 @@ pub fn fetch(
 }
 
 pub fn merge(
-    branch: &str,
+    branch: Option<&str>,
     no_ff: bool,
     squash: bool,
     message: Option<&str>,
+    abort: bool,
+    continue_: bool,
+    no_commit: bool,
+    allow_unrelated: bool,
 ) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
     let mut args: Vec<String> = vec!["merge".to_string()];
-    if no_ff {
-        args.push("--no-ff".to_string());
+    if abort {
+        args.push("--abort".to_string());
+    } else if continue_ {
+        args.push("--continue".to_string());
+    } else {
+        let Some(branch) = branch else {
+            return Err("要合并哪个分支呀喵~写个分支名嘛喵~".to_string());
+        };
+        if no_ff {
+            args.push("--no-ff".to_string());
+        }
+        if squash {
+            args.push("--squash".to_string());
+        }
+        if no_commit {
+            args.push("--no-commit".to_string());
+        }
+        if allow_unrelated {
+            args.push("--allow-unrelated-histories".to_string());
+        }
+        if let Some(message) = message {
+            args.push("-m".to_string());
+            args.push(message.to_string());
+        }
+        args.push(branch.to_string());
     }
-    if squash {
-        args.push("--squash".to_string());
-    }
-    if let Some(message) = message {
-        args.push("-m".to_string());
-        args.push(message.to_string());
-    }
-    args.push(branch.to_string());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     println!();
     println!("  {} {}", p.fg(paint::MAUVE, BRANCH_ICON), p.bold("gxc merge"));
     println!();
     git_status_at(Some(&root), &[], &refs)?;
-    ok_line(p, &format!("把 {branch} 合进来啦喵~"));
+    if abort {
+        ok_line(p, "放弃合并啦喵~");
+    } else if continue_ {
+        ok_line(p, "合并完成啦喵~");
+    } else {
+        ok_line(p, &format!("把 {} 合进来啦喵~", branch.unwrap_or("分支")));
+    }
     Ok(())
 }
 
@@ -116,18 +162,36 @@ pub fn rebase(
     continue_: bool,
     abort: bool,
     skip: bool,
+    onto: Option<&str>,
+    autostash: bool,
+    interactive: bool,
 ) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
+    if interactive && upstream.is_none() && !continue_ && !abort && !skip {
+        return Err("交互式变基要写个上游分支喵~".to_string());
+    }
     let mut args: Vec<String> = vec!["rebase".to_string()];
+    if autostash {
+        args.push("--autostash".to_string());
+    }
+    if interactive {
+        args.push("-i".to_string());
+    }
     if continue_ {
         args.push("--continue".to_string());
     } else if abort {
         args.push("--abort".to_string());
     } else if skip {
         args.push("--skip".to_string());
-    } else if let Some(upstream) = upstream {
-        args.push(upstream.to_string());
+    } else {
+        if let Some(onto) = onto {
+            args.push("--onto".to_string());
+            args.push(onto.to_string());
+        }
+        if let Some(upstream) = upstream {
+            args.push(upstream.to_string());
+        }
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     println!();
@@ -147,6 +211,9 @@ pub fn tag(
     contains: Option<&str>,
     remote: Option<&str>,
     push: bool,
+    push_remote: Option<&str>,
+    points_at: Option<&str>,
+    merged: Option<&str>,
     sort: &str,
 ) -> Result<(), String> {
     let root = repo_root()?;
@@ -217,9 +284,10 @@ pub fn tag(
             git_at(Some(&root), &[], &refs)?;
             ok_line(p, &format!("建好轻量标签 {name} 啦喵~"));
         }
-        if push {
-            git_at(Some(&root), &[], &["push", "origin", name])?;
-            ok_line(p, &format!("标签 {name} 推到 origin 啦喵~"));
+        if push || push_remote.is_some() {
+            let target = push_remote.unwrap_or("origin");
+            git_at(Some(&root), &[], &["push", target, name])?;
+            ok_line(p, &format!("标签 {name} 推到 {target} 啦喵~"));
         }
         return Ok(());
     }
@@ -234,6 +302,14 @@ pub fn tag(
     }
     if let Some(commit) = contains {
         args.push("--contains".to_string());
+        args.push(commit.to_string());
+    }
+    if let Some(commit) = points_at {
+        args.push("--points-at".to_string());
+        args.push(commit.to_string());
+    }
+    if let Some(commit) = merged {
+        args.push("--merged".to_string());
         args.push(commit.to_string());
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -281,20 +357,36 @@ pub enum StashCmd {
         #[arg(short, long)]
         message: Option<String>,
         /// 把未跟踪的文件也一起暂存喵~
-        #[arg(short, long)]
+        #[arg(short = 'u', long)]
         include_untracked: bool,
+        /// 连被忽略的文件也一起暂存喵~
+        #[arg(short, long, conflicts_with = "include_untracked")]
+        all: bool,
+        /// 保留暂存区的改动不动喵~
+        #[arg(short = 'k', long)]
+        keep_index: bool,
     },
     /// 列出暂存记录喵~
-    List,
+    List {
+        /// 按说明搜一下暂存记录喵~
+        #[arg(long, value_name = "PATTERN")]
+        grep: Option<String>,
+    },
     /// 取回最近一次暂存并删掉它喵~
     Pop {
         /// 第几条暂存，默认最近一条喵~
         stash: Option<String>,
+        /// 尽量把暂存区也恢复回去喵~
+        #[arg(long)]
+        index: bool,
     },
     /// 应用一次暂存但保留记录喵~
     Apply {
         /// 第几条暂存，默认最近一条喵~
         stash: Option<String>,
+        /// 尽量把暂存区也恢复回去喵~
+        #[arg(long)]
+        index: bool,
     },
     /// 删掉一条暂存记录喵~
     Drop {
@@ -308,6 +400,9 @@ pub enum StashCmd {
         /// 连改动差异一起看喵~
         #[arg(short, long)]
         patch: bool,
+        /// 只看改了多少行喵~
+        #[arg(long, conflicts_with = "patch")]
+        stat: bool,
     },
     /// 清空所有暂存记录喵~
     Clear,
@@ -319,14 +414,24 @@ pub fn stash(command: Option<StashCmd>) -> Result<(), String> {
     match command.unwrap_or(StashCmd::Push {
         message: None,
         include_untracked: false,
+        all: false,
+        keep_index: false,
     }) {
         StashCmd::Push {
             message,
             include_untracked,
+            all,
+            keep_index,
         } => {
             let mut args: Vec<String> = vec!["stash".to_string(), "push".to_string()];
             if include_untracked {
                 args.push("--include-untracked".to_string());
+            }
+            if all {
+                args.push("--all".to_string());
+            }
+            if keep_index {
+                args.push("--keep-index".to_string());
             }
             if let Some(message) = message {
                 args.push("-m".to_string());
@@ -336,8 +441,16 @@ pub fn stash(command: Option<StashCmd>) -> Result<(), String> {
             git_at(Some(&root), &[], &refs)?;
             ok_line(p, "改动收进暂存小口袋啦喵~");
         }
-        StashCmd::List => {
+        StashCmd::List { grep } => {
             let raw = git_at(Some(&root), &[], &["stash", "list"])?;
+            let raw = match grep {
+                Some(pattern) => raw
+                    .lines()
+                    .filter(|line| line.contains(&pattern))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                None => raw,
+            };
             println!();
             println!(
                 "  {} {}",
@@ -361,14 +474,24 @@ pub fn stash(command: Option<StashCmd>) -> Result<(), String> {
                 }
             }
         }
-        StashCmd::Pop { stash } => {
+        StashCmd::Pop { stash, index } => {
             let target = stash.as_deref().unwrap_or("stash@{0}");
-            git_at(Some(&root), &[], &["stash", "pop", target])?;
+            let mut args = vec!["stash", "pop"];
+            if index {
+                args.push("--index");
+            }
+            args.push(target);
+            git_at(Some(&root), &[], &args)?;
             ok_line(p, "取回暂存改动啦喵~");
         }
-        StashCmd::Apply { stash } => {
+        StashCmd::Apply { stash, index } => {
             let target = stash.as_deref().unwrap_or("stash@{0}");
-            git_at(Some(&root), &[], &["stash", "apply", target])?;
+            let mut args = vec!["stash", "apply"];
+            if index {
+                args.push("--index");
+            }
+            args.push(target);
+            git_at(Some(&root), &[], &args)?;
             ok_line(p, "应用暂存改动啦喵~记录还留着哦喵~");
         }
         StashCmd::Drop { stash } => {
@@ -376,11 +499,14 @@ pub fn stash(command: Option<StashCmd>) -> Result<(), String> {
             git_at(Some(&root), &[], &["stash", "drop", target])?;
             ok_line(p, "删掉这条暂存记录啦喵~");
         }
-        StashCmd::Show { stash, patch } => {
+        StashCmd::Show { stash, patch, stat } => {
             let target = stash.as_deref().unwrap_or("stash@{0}");
             let mut args = vec!["stash", "show"];
             if patch {
                 args.push("--patch");
+            }
+            if stat {
+                args.push("--stat");
             }
             args.push(target);
             git_status_at(Some(&root), &[], &args)?;
@@ -393,7 +519,15 @@ pub fn stash(command: Option<StashCmd>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn reset(soft: bool, mixed: bool, hard: bool, target: Option<&str>) -> Result<(), String> {
+pub fn reset(
+    soft: bool,
+    mixed: bool,
+    hard: bool,
+    keep: bool,
+    quiet: bool,
+    paths: &[String],
+    target: Option<&str>,
+) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
     let mut args: Vec<String> = vec!["reset".to_string()];
@@ -403,8 +537,17 @@ pub fn reset(soft: bool, mixed: bool, hard: bool, target: Option<&str>) -> Resul
         args.push("--mixed".to_string());
     } else if hard {
         args.push("--hard".to_string());
+    } else if keep {
+        args.push("--keep".to_string());
+    }
+    if quiet {
+        args.push("-q".to_string());
     }
     args.push(target.unwrap_or("HEAD").to_string());
+    if !paths.is_empty() {
+        args.push("--".to_string());
+        args.extend(paths.iter().cloned());
+    }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     println!();
     println!("  {} {}", p.fg(paint::MAUVE, COMMIT_ICON), p.bold("gxc reset"));
@@ -419,6 +562,10 @@ pub fn restore(
     staged: bool,
     worktree: bool,
     source: Option<&str>,
+    ours: bool,
+    theirs: bool,
+    merge: bool,
+    patch: bool,
 ) -> Result<(), String> {
     if paths.is_empty() {
         return Err("要恢复哪些文件呀喵~写个路径嘛喵~".to_string());
@@ -434,6 +581,18 @@ pub fn restore(
     }
     if let Some(source) = source {
         args.push(format!("--source={source}"));
+    }
+    if ours {
+        args.push("--ours".to_string());
+    }
+    if theirs {
+        args.push("--theirs".to_string());
+    }
+    if merge {
+        args.push("--merge".to_string());
+    }
+    if patch {
+        args.push("--patch".to_string());
     }
     args.push("--".to_string());
     args.extend(paths.iter().cloned());
@@ -512,7 +671,14 @@ pub fn remote(command: Option<RemoteCmd>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn show(object: Option<&str>, stat: bool, name_only: bool) -> Result<(), String> {
+pub fn show(
+    object: Option<&str>,
+    stat: bool,
+    name_only: bool,
+    name_status: bool,
+    no_patch: bool,
+    summary: bool,
+) -> Result<(), String> {
     let root = repo_root()?;
     let mut args: Vec<String> = vec!["show".to_string()];
     if stat {
@@ -521,22 +687,54 @@ pub fn show(object: Option<&str>, stat: bool, name_only: bool) -> Result<(), Str
     if name_only {
         args.push("--name-only".to_string());
     }
+    if name_status {
+        args.push("--name-status".to_string());
+    }
+    if no_patch {
+        args.push("--no-patch".to_string());
+    }
+    if summary {
+        args.push("--summary".to_string());
+    }
     args.push(object.unwrap_or("HEAD").to_string());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     git_status_at(Some(&root), &[], &refs)
 }
 
-pub fn revert(commit: &str, no_edit: bool, no_commit: bool) -> Result<(), String> {
+pub fn revert(
+    commit: Option<&str>,
+    no_edit: bool,
+    no_commit: bool,
+    mainline: Option<u32>,
+    continue_: bool,
+    abort: bool,
+    skip: bool,
+) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
     let mut args: Vec<String> = vec!["revert".to_string()];
-    if no_edit {
-        args.push("--no-edit".to_string());
+    if continue_ {
+        args.push("--continue".to_string());
+    } else if abort {
+        args.push("--abort".to_string());
+    } else if skip {
+        args.push("--skip".to_string());
+    } else {
+        let Some(commit) = commit else {
+            return Err("要撤销哪个提交呀喵~写个提交号嘛喵~".to_string());
+        };
+        if no_edit {
+            args.push("--no-edit".to_string());
+        }
+        if no_commit {
+            args.push("--no-commit".to_string());
+        }
+        if let Some(mainline) = mainline {
+            args.push("-m".to_string());
+            args.push(mainline.to_string());
+        }
+        args.push(commit.to_string());
     }
-    if no_commit {
-        args.push("--no-commit".to_string());
-    }
-    args.push(commit.to_string());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     println!();
     println!("  {} {}", p.fg(paint::MAUVE, COMMIT_ICON), p.bold("gxc revert"));
@@ -552,6 +750,9 @@ pub fn cherry_pick(
     continue_: bool,
     abort: bool,
     skip: bool,
+    edit: bool,
+    signoff: bool,
+    mainline: Option<u32>,
 ) -> Result<(), String> {
     if commits.is_empty() && !continue_ && !abort && !skip {
         return Err("要摘哪个提交呀喵~写个提交号嘛喵~".to_string());
@@ -561,6 +762,16 @@ pub fn cherry_pick(
     let mut args: Vec<String> = vec!["cherry-pick".to_string()];
     if no_commit {
         args.push("--no-commit".to_string());
+    }
+    if edit {
+        args.push("--edit".to_string());
+    }
+    if signoff {
+        args.push("--signoff".to_string());
+    }
+    if let Some(mainline) = mainline {
+        args.push("-m".to_string());
+        args.push(mainline.to_string());
     }
     if continue_ {
         args.push("--continue".to_string());
@@ -584,7 +795,14 @@ pub fn cherry_pick(
     Ok(())
 }
 
-pub fn remove(paths: &[String], cached: bool, force: bool) -> Result<(), String> {
+pub fn remove(
+    paths: &[String],
+    cached: bool,
+    force: bool,
+    recursive: bool,
+    ignore_unmatch: bool,
+    dry_run: bool,
+) -> Result<(), String> {
     if paths.is_empty() {
         return Err("要删哪些文件呀喵~写个路径嘛喵~".to_string());
     }
@@ -597,18 +815,51 @@ pub fn remove(paths: &[String], cached: bool, force: bool) -> Result<(), String>
     if force {
         args.push("-f".to_string());
     }
+    if recursive {
+        args.push("-r".to_string());
+    }
+    if ignore_unmatch {
+        args.push("--ignore-unmatch".to_string());
+    }
+    if dry_run {
+        args.push("--dry-run".to_string());
+    }
     args.push("--".to_string());
     args.extend(paths.iter().cloned());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    git_at(Some(&root), &[], &refs)?;
-    ok_line(p, &format!("删掉 {} 个路径啦喵~", paths.len()));
+    let out = git_at(Some(&root), &[], &refs)?;
+    if dry_run {
+        if !out.trim().is_empty() {
+            println!("{}", out);
+        }
+        ok_line(p, &format!("演习删掉 {} 个路径喵~", paths.len()));
+    } else {
+        ok_line(p, &format!("删掉 {} 个路径啦喵~", paths.len()));
+    }
     Ok(())
 }
 
-pub fn mv(source: &str, destination: &str) -> Result<(), String> {
+pub fn mv(source: &str, destination: &str, force: bool, dry_run: bool) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
-    git_at(Some(&root), &[], &["mv", "--", source, destination])?;
-    ok_line(p, &format!("把 {source} 挪到 {destination} 啦喵~"));
+    let mut args: Vec<&str> = vec!["mv"];
+    if force {
+        args.push("-f");
+    }
+    if dry_run {
+        args.push("-n");
+    }
+    args.push("--");
+    args.push(source);
+    args.push(destination);
+    let out = git_at(Some(&root), &[], &args)?;
+    if dry_run && !out.trim().is_empty() {
+        println!("{}", out);
+    }
+    if dry_run {
+        ok_line(p, &format!("演习把 {source} 挪到 {destination} 喵~"));
+    } else {
+        ok_line(p, &format!("把 {source} 挪到 {destination} 啦喵~"));
+    }
     Ok(())
 }

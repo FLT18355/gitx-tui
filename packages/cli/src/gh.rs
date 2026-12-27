@@ -87,8 +87,76 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
-pub fn workflow(repo: Option<&str>, run: Option<&str>, git_ref: Option<&str>) -> Result<(), String> {
+fn stream_gh(args: &[&str]) -> Result<(), String> {
+    let status = Command::new("gh")
+        .args(args)
+        .status()
+        .map_err(|err| format!("跑不了 gh 喵~先装一下 GitHub CLI 吧喵~：{err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("gh {} 没有成功喵~", args.join(" ")))
+    }
+}
+
+pub fn workflow(
+    repo: Option<&str>,
+    run: Option<&str>,
+    git_ref: Option<&str>,
+    view: Option<&str>,
+    enable: Option<&str>,
+    disable: Option<&str>,
+) -> Result<(), String> {
     let p = Paint::auto();
+    if let Some(name) = view {
+        let mut args = vec!["workflow".to_string(), "view".to_string(), name.to_string()];
+        repo_args(&mut args, repo);
+        let out = gh_output(&args)?;
+        println!();
+        println!(
+            "  {} {} {}",
+            p.fg(paint::MAUVE, WORKFLOW_ICON),
+            p.bold("工作流详情"),
+            p.fg(paint::LAVENDER, name)
+        );
+        println!();
+        if !out.trim().is_empty() {
+            println!("{}", out.trim_end());
+        }
+        return Ok(());
+    }
+    if let Some(name) = enable {
+        let mut args = vec![
+            "workflow".to_string(),
+            "enable".to_string(),
+            name.to_string(),
+        ];
+        repo_args(&mut args, repo);
+        gh_output(&args)?;
+        println!();
+        println!(
+            "  {} 启用工作流 {} 啦喵~",
+            p.fg(paint::GREEN, CHECK_ICON),
+            p.fg(paint::LAVENDER, name)
+        );
+        return Ok(());
+    }
+    if let Some(name) = disable {
+        let mut args = vec![
+            "workflow".to_string(),
+            "disable".to_string(),
+            name.to_string(),
+        ];
+        repo_args(&mut args, repo);
+        gh_output(&args)?;
+        println!();
+        println!(
+            "  {} 停用工作流 {} 啦喵~",
+            p.fg(paint::YELLOW, CROSS_ICON),
+            p.fg(paint::LAVENDER, name)
+        );
+        return Ok(());
+    }
     if let Some(name) = run {
         let mut args = vec!["workflow".to_string(), "run".to_string(), name.to_string()];
         if let Some(git_ref) = git_ref {
@@ -165,7 +233,15 @@ fn status_style(status: &str, conclusion: &str) -> (&'static str, &'static str) 
     }
 }
 
-pub fn runs(limit: usize, repo: Option<&str>, workflow_filter: Option<&str>) -> Result<(), String> {
+pub fn runs(
+    limit: usize,
+    repo: Option<&str>,
+    workflow_filter: Option<&str>,
+    branch: Option<&str>,
+    status: Option<&str>,
+    user: Option<&str>,
+    event: Option<&str>,
+) -> Result<(), String> {
     let limit = limit.max(1).to_string();
     let mut args = vec![
         "run".to_string(),
@@ -179,6 +255,22 @@ pub fn runs(limit: usize, repo: Option<&str>, workflow_filter: Option<&str>) -> 
     if let Some(workflow_filter) = workflow_filter {
         args.push("--workflow".to_string());
         args.push(workflow_filter.to_string());
+    }
+    if let Some(branch) = branch {
+        args.push("--branch".to_string());
+        args.push(branch.to_string());
+    }
+    if let Some(status) = status {
+        args.push("--status".to_string());
+        args.push(status.to_string());
+    }
+    if let Some(user) = user {
+        args.push("--user".to_string());
+        args.push(user.to_string());
+    }
+    if let Some(event) = event {
+        args.push("--event".to_string());
+        args.push(event.to_string());
     }
     let value = gh_json(&args)?;
     let list = value.as_array().cloned().unwrap_or_default();
@@ -227,16 +319,37 @@ pub fn runs(limit: usize, repo: Option<&str>, workflow_filter: Option<&str>) -> 
     Ok(())
 }
 
-pub fn run_view(id: &str, log: bool) -> Result<(), String> {
-    if log {
-        let status = Command::new("gh")
-            .args(["run", "view", id, "--log"])
+pub fn run_view(
+    id: &str,
+    log: bool,
+    log_failed: bool,
+    job: Option<&str>,
+    watch: bool,
+) -> Result<(), String> {
+    if watch {
+        return stream_gh(&["run", "watch", id, "--exit-status"]);
+    }
+    if log || log_failed {
+        let mut cmd = Command::new("gh");
+        cmd.args(["run", "view", id]);
+        if log_failed {
+            cmd.arg("--log-failed");
+        } else {
+            cmd.arg("--log");
+        }
+        if let Some(job) = job {
+            cmd.args(["--job", job]);
+        }
+        let status = cmd
             .status()
             .map_err(|err| format!("跑不了 gh 喵~先装一下 GitHub CLI 吧喵~：{err}"))?;
         if status.success() {
             return Ok(());
         }
         return Err(format!("查看运行 #{id} 的日志没成功喵~"));
+    }
+    if let Some(job) = job {
+        return stream_gh(&["run", "view", id, "--job", job]);
     }
     let args = vec![
         "run".to_string(),
@@ -302,10 +415,15 @@ pub fn run_view(id: &str, log: bool) -> Result<(), String> {
             } else {
                 job_conclusion
             };
+            let job_id = job
+                .get("databaseId")
+                .map(|value| value.to_string().trim_matches('"').to_string())
+                .unwrap_or_default();
             println!(
-                "    {} {}  {}",
+                "    {} {}  {}  {}",
                 p.fg(job_color, job_icon),
                 p.fg(paint::TEXT, name),
+                p.dim(&format!("#{job_id}")),
                 p.dim(label)
             );
         }
@@ -313,7 +431,14 @@ pub fn run_view(id: &str, log: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn prs(limit: usize, repo: Option<&str>, state: PrState) -> Result<(), String> {
+pub fn prs(
+    limit: usize,
+    repo: Option<&str>,
+    state: PrState,
+    author: Option<&str>,
+    label: Option<&str>,
+    base: Option<&str>,
+) -> Result<(), String> {
     let limit = limit.max(1).to_string();
     let mut args = vec![
         "pr".to_string(),
@@ -326,6 +451,18 @@ pub fn prs(limit: usize, repo: Option<&str>, state: PrState) -> Result<(), Strin
         "number,title,author,headRefName,state,url".to_string(),
     ];
     repo_args(&mut args, repo);
+    if let Some(author) = author {
+        args.push("--author".to_string());
+        args.push(author.to_string());
+    }
+    if let Some(label) = label {
+        args.push("--label".to_string());
+        args.push(label.to_string());
+    }
+    if let Some(base) = base {
+        args.push("--base".to_string());
+        args.push(base.to_string());
+    }
     let value = gh_json(&args)?;
     let list = value.as_array().cloned().unwrap_or_default();
     let p = Paint::auto();
@@ -366,7 +503,13 @@ pub fn prs(limit: usize, repo: Option<&str>, state: PrState) -> Result<(), Strin
     Ok(())
 }
 
-pub fn releases(limit: usize, repo: Option<&str>) -> Result<(), String> {
+pub fn releases(
+    limit: usize,
+    repo: Option<&str>,
+    exclude_drafts: bool,
+    exclude_prereleases: bool,
+    order: Option<&str>,
+) -> Result<(), String> {
     let limit = limit.max(1).to_string();
     let mut args = vec![
         "release".to_string(),
@@ -377,6 +520,16 @@ pub fn releases(limit: usize, repo: Option<&str>) -> Result<(), String> {
         "tagName,name,isPrerelease,publishedAt".to_string(),
     ];
     repo_args(&mut args, repo);
+    if exclude_drafts {
+        args.push("--exclude-drafts".to_string());
+    }
+    if exclude_prereleases {
+        args.push("--exclude-pre-releases".to_string());
+    }
+    if let Some(order) = order {
+        args.push("--order".to_string());
+        args.push(order.to_string());
+    }
     let value = gh_json(&args)?;
     let list = value.as_array().cloned().unwrap_or_default();
     let p = Paint::auto();
@@ -415,7 +568,14 @@ pub fn releases(limit: usize, repo: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn issues(limit: usize, repo: Option<&str>, state: IssueState) -> Result<(), String> {
+pub fn issues(
+    limit: usize,
+    repo: Option<&str>,
+    state: IssueState,
+    author: Option<&str>,
+    label: Option<&str>,
+    assignee: Option<&str>,
+) -> Result<(), String> {
     let limit = limit.max(1).to_string();
     let mut args = vec![
         "issue".to_string(),
@@ -428,6 +588,18 @@ pub fn issues(limit: usize, repo: Option<&str>, state: IssueState) -> Result<(),
         "number,title,author,labels,state".to_string(),
     ];
     repo_args(&mut args, repo);
+    if let Some(author) = author {
+        args.push("--author".to_string());
+        args.push(author.to_string());
+    }
+    if let Some(label) = label {
+        args.push("--label".to_string());
+        args.push(label.to_string());
+    }
+    if let Some(assignee) = assignee {
+        args.push("--assignee".to_string());
+        args.push(assignee.to_string());
+    }
     let value = gh_json(&args)?;
     let list = value.as_array().cloned().unwrap_or_default();
     let p = Paint::auto();
