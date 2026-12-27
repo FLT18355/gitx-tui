@@ -18,7 +18,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 
-const CLI_VERSION: &str = "v0.1.0.cli-beta.1";
+const CLI_VERSION: &str = "v0.1.0.cli-beta.2";
 const REPO_ICON: &str = "\u{f02a6}";
 const BRANCH_ICON: &str = "\u{e0a0}";
 const COMMIT_ICON: &str = "\u{f417}";
