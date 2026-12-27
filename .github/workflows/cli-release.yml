@@ -1,0 +1,92 @@
+name: CLI Prerelease
+
+on:
+  push:
+    tags:
+      # gxc 的标签和主程序 v* 分开，免得两个发布流程打架喵~
+      - "gxc-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build gxc ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check CLI version matches tag
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#gxc-v}"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' packages/cli/Cargo.toml | head -n1)"
+          echo "tag=$tag cargo=$cargo_version"
+          test "$tag" = "$cargo_version" || {
+            echo "::error::packages/cli/Cargo.toml 版本 $cargo_version 和标签 $tag 不一致喵~"
+            exit 1
+          }
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-${{ matrix.target }}
+
+      - name: Build gxc
+        run: cargo build --release --locked --target ${{ matrix.target }} -p gxc
+
+      - name: Package (unix)
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#gxc-v}"
+          name="gxc-${version}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/gxc" "dist/$name/"
+          cp README.md LICENSE "dist/$name/" 2>/dev/null || true
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -rf "dist/$name"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish CLI prerelease
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS
+
+      - name: Publish prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          prerelease: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true

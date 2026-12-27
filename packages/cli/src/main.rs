@@ -82,9 +82,21 @@ enum Commands {
         repository: String,
         /// 克隆到哪个目录喵~（默认当前目录下的仓库名）
         directory: Option<PathBuf>,
+        /// 只克隆这个分支喵~
+        #[arg(short, long)]
+        branch: Option<String>,
+        /// 浅克隆深度喵~
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        depth: Option<u32>,
     },
     /// 把改动放进暂存区喵~
     Add {
+        /// 把所有改动都暂存，包括删除的文件喵~
+        #[arg(short = 'A', long)]
+        all: bool,
+        /// 只暂存已经跟踪的文件改动喵~
+        #[arg(short, long)]
+        update: bool,
         /// 要暂存的路径，默认当前目录喵~
         paths: Vec<String>,
     },
@@ -102,6 +114,12 @@ enum Commands {
         /// 允许空提交喵~
         #[arg(long)]
         allow_empty: bool,
+        /// 给提交加上 Signed-off-by 喵~
+        #[arg(short, long)]
+        signoff: bool,
+        /// 提交成功后顺手推送喵~
+        #[arg(long)]
+        push: bool,
         /// 不自动暂存改动，只提交暂存区喵~
         #[arg(long)]
         no_add: bool,
@@ -117,24 +135,48 @@ enum Commands {
         /// 顺便设置上游分支喵~
         #[arg(short = 'u', long)]
         set_upstream: bool,
+        /// 推送所有标签喵~
+        #[arg(long)]
+        tags: bool,
+        /// 用 --force-with-lease 安全强推喵~
+        #[arg(short, long)]
+        force: bool,
+        /// 只演习一下，不真的推送喵~
+        #[arg(long)]
+        dry_run: bool,
     },
     /// 拉取远端更新喵~
     Pull {
         /// 用 rebase 方式拉取喵~
-        #[arg(long)]
+        #[arg(long, conflicts_with = "ff_only")]
         rebase: bool,
+        /// 只允许快进合并喵~
+        #[arg(long)]
+        ff_only: bool,
     },
     /// 看本地仓库状态喵~
     Status {
         /// 用紧凑格式显示喵~
         #[arg(short, long)]
         short: bool,
+        /// 顺便列出被忽略的文件喵~
+        #[arg(long)]
+        ignored: bool,
     },
     /// 看最近提交喵~
     Log {
         /// 显示几条提交喵~
         #[arg(short = 'n', long, default_value_t = 10)]
         limit: usize,
+        /// 看所有分支的提交喵~
+        #[arg(long)]
+        all: bool,
+        /// 只看某个作者的提交喵~
+        #[arg(long)]
+        author: Option<String>,
+        /// 按提交说明搜索喵~
+        #[arg(long)]
+        grep: Option<String>,
     },
     /// 看本地分支、新建分支或删除分支喵~
     Branch {
@@ -146,6 +188,9 @@ enum Commands {
         /// 顺便列出远端分支喵~
         #[arg(short, long)]
         all: bool,
+        /// 只看远端分支喵~
+        #[arg(short, long)]
+        remote: bool,
     },
     /// 切换分支喵~
     Switch {
@@ -154,12 +199,21 @@ enum Commands {
         /// 分支不存在就新建再切过去喵~
         #[arg(short, long)]
         create: bool,
+        /// 切到游离 HEAD，不绑分支喵~
+        #[arg(long, conflicts_with = "create")]
+        detach: bool,
     },
     /// 看改动差异喵~
     Diff {
         /// 只看已经暂存的改动喵~
-        #[arg(long)]
+        #[arg(long, visible_alias = "cached")]
         staged: bool,
+        /// 只看改动统计喵~
+        #[arg(long)]
+        stat: bool,
+        /// 只看改了哪些文件名喵~
+        #[arg(long)]
+        name_only: bool,
         /// 只看这些路径的改动喵~
         paths: Vec<String>,
     },
@@ -219,13 +273,27 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::Clone {
             repository,
             directory,
-        } => clone_repo(&repository, directory.as_deref(), no_proxy),
-        Commands::Add { paths } => add_paths(&paths),
+            branch,
+            depth,
+        } => clone_repo(
+            &repository,
+            directory.as_deref(),
+            branch.as_deref(),
+            depth,
+            no_proxy,
+        ),
+        Commands::Add {
+            all,
+            update,
+            paths,
+        } => add_paths(all, update, &paths),
         Commands::Commit {
             message,
             all,
             amend,
             allow_empty,
+            signoff,
+            push,
             no_add,
             paths,
         } => commit_changes(
@@ -233,20 +301,51 @@ fn run(cli: Cli) -> Result<(), String> {
             all,
             amend,
             allow_empty,
+            signoff,
             no_add,
             &paths,
-        ),
+        )
+        .and_then(|()| if push { push_branch(None, None, false, false, false, false) } else { Ok(()) }),
         Commands::Push {
             remote,
             branch,
             set_upstream,
-        } => push_branch(remote.as_deref(), branch.as_deref(), set_upstream),
-        Commands::Pull { rebase } => pull_changes(rebase, no_proxy),
-        Commands::Status { short } => show_status(short),
-        Commands::Log { limit } => show_log(limit),
-        Commands::Branch { name, delete, all } => branch_cmd(name.as_deref(), delete, all),
-        Commands::Switch { branch, create } => switch_branch(&branch, create),
-        Commands::Diff { staged, paths } => show_diff(staged, &paths),
+            tags,
+            force,
+            dry_run,
+        } => push_branch(
+            remote.as_deref(),
+            branch.as_deref(),
+            set_upstream,
+            tags,
+            force,
+            dry_run,
+        ),
+        Commands::Pull { rebase, ff_only } => pull_changes(rebase, ff_only, no_proxy),
+        Commands::Status { short, ignored } => show_status(short, ignored),
+        Commands::Log {
+            limit,
+            all,
+            author,
+            grep,
+        } => show_log(limit, all, author.as_deref(), grep.as_deref()),
+        Commands::Branch {
+            name,
+            delete,
+            all,
+            remote,
+        } => branch_cmd(name.as_deref(), delete, all, remote),
+        Commands::Switch {
+            branch,
+            create,
+            detach,
+        } => switch_branch(&branch, create, detach),
+        Commands::Diff {
+            staged,
+            stat,
+            name_only,
+            paths,
+        } => show_diff(staged, stat, name_only, &paths),
         Commands::Help { command } => show_help(command.as_deref()),
     }
 }
@@ -318,7 +417,13 @@ fn expand_tilde(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn clone_repo(raw: &str, directory: Option<&Path>, no_proxy: bool) -> Result<(), String> {
+fn clone_repo(
+    raw: &str,
+    directory: Option<&Path>,
+    branch: Option<&str>,
+    depth: Option<u32>,
+    no_proxy: bool,
+) -> Result<(), String> {
     let (full_name, direct) = normalize_clone_source(raw)?;
     let name = full_name.rsplit('/').next().unwrap_or("repo").to_string();
     let target = match directory {
@@ -371,15 +476,29 @@ fn clone_repo(raw: &str, directory: Option<&Path>, no_proxy: bool) -> Result<(),
         p.fg(paint::OVERLAY, "位置"),
         p.fg(paint::SUBTEXT, &display_path(&target))
     );
+    if let Some(branch) = branch {
+        println!(
+            "  {}  {}",
+            p.fg(paint::OVERLAY, "分支"),
+            p.fg(paint::LAVENDER, branch)
+        );
+    }
+    if let Some(depth) = depth {
+        println!(
+            "  {}  {} 层",
+            p.fg(paint::OVERLAY, "深度"),
+            p.fg(paint::YELLOW, &depth.to_string())
+        );
+    }
     println!();
 
     let existed_empty = target.exists();
     let mut used_proxy = false;
     let mut result = if use_proxy {
         used_proxy = true;
-        clone_command(&accelerated, &target)
+        clone_command(&accelerated, &target, branch, depth)
     } else {
-        clone_command(&direct, &target)
+        clone_command(&direct, &target, branch, depth)
     };
     if result.is_err() && use_proxy {
         cleanup_failed_clone(&target, existed_empty);
@@ -389,7 +508,7 @@ fn clone_repo(raw: &str, directory: Option<&Path>, no_proxy: bool) -> Result<(),
             p.fg(paint::YELLOW, BRANCH_ICON)
         );
         used_proxy = false;
-        result = clone_command(&direct, &target);
+        result = clone_command(&direct, &target, branch, depth);
     }
     result?;
     if used_proxy {
@@ -412,11 +531,22 @@ fn clone_repo(raw: &str, directory: Option<&Path>, no_proxy: bool) -> Result<(),
     Ok(())
 }
 
-fn clone_command(url: &str, target: &Path) -> Result<(), String> {
-    let status = std::process::Command::new("git")
-        .args(["clone", "--progress", "--"])
-        .arg(url)
-        .arg(target)
+fn clone_command(
+    url: &str,
+    target: &Path,
+    branch: Option<&str>,
+    depth: Option<u32>,
+) -> Result<(), String> {
+    let mut command = std::process::Command::new("git");
+    command.args(["clone", "--progress"]);
+    if let Some(branch) = branch {
+        command.args(["--branch", branch]);
+    }
+    if let Some(depth) = depth {
+        command.args(["--depth", &depth.to_string()]);
+    }
+    command.arg("--").arg(url).arg(target);
+    let status = command
         .status()
         .map_err(|err| format!("跑不了 git 喵~：{err}"))?;
     if status.success() {
@@ -438,15 +568,27 @@ fn cleanup_failed_clone(target: &Path, existed_empty: bool) {
     }
 }
 
-fn add_paths(paths: &[String]) -> Result<(), String> {
+fn add_paths(all: bool, update: bool, paths: &[String]) -> Result<(), String> {
     let root = repo_root()?;
     let targets: Vec<String> = if paths.is_empty() {
-        vec![".".to_string()]
+        if all || update {
+            Vec::new()
+        } else {
+            vec![".".to_string()]
+        }
     } else {
         paths.to_vec()
     };
-    let mut args: Vec<String> = vec!["add".to_string(), "--".to_string()];
-    args.extend(targets);
+    let mut args: Vec<String> = vec!["add".to_string()];
+    if all {
+        args.push("-A".to_string());
+    } else if update {
+        args.push("-u".to_string());
+    }
+    if !targets.is_empty() {
+        args.push("--".to_string());
+        args.extend(targets);
+    }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     git_at(Some(&root), &[], &refs)?;
     let staged = git_at(
@@ -497,6 +639,7 @@ fn commit_changes(
     all: bool,
     amend: bool,
     allow_empty: bool,
+    signoff: bool,
     no_add: bool,
     paths: &[String],
 ) -> Result<(), String> {
@@ -534,6 +677,9 @@ fn commit_changes(
     if allow_empty {
         args.push("--allow-empty".to_string());
     }
+    if signoff {
+        args.push("--signoff".to_string());
+    }
     if !paths.is_empty() {
         args.push("--".to_string());
         args.extend(paths.iter().cloned());
@@ -558,12 +704,27 @@ fn push_branch(
     remote: Option<&str>,
     branch: Option<&str>,
     set_upstream: bool,
+    tags: bool,
+    force: bool,
+    dry_run: bool,
 ) -> Result<(), String> {
     let root = repo_root()?;
     let current = current_branch(&root)?;
     let mut args: Vec<String> = vec!["push".to_string()];
+    if force {
+        args.push("--force-with-lease".to_string());
+    }
+    if dry_run {
+        args.push("--dry-run".to_string());
+    }
     let mut display_remote = "origin".to_string();
     let mut display_branch = current.clone();
+    if tags {
+        display_remote = remote.unwrap_or("origin").to_string();
+        display_branch = "所有标签".to_string();
+        args.push(display_remote.clone());
+        args.push("--tags".to_string());
+    } else {
     match (remote, branch) {
         (Some(remote), Some(branch)) => {
             if set_upstream {
@@ -605,6 +766,7 @@ fn push_branch(
             }
         }
     }
+    }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let p = Paint::auto();
     println!();
@@ -623,7 +785,7 @@ fn push_branch(
     Ok(())
 }
 
-fn pull_changes(rebase: bool, no_proxy: bool) -> Result<(), String> {
+fn pull_changes(rebase: bool, ff_only: bool, no_proxy: bool) -> Result<(), String> {
     let root = repo_root()?;
     let proxy = load_proxy();
     let configs = if no_proxy {
@@ -634,6 +796,9 @@ fn pull_changes(rebase: bool, no_proxy: bool) -> Result<(), String> {
     let mut args: Vec<String> = vec!["pull".to_string()];
     if rebase {
         args.push("--rebase".to_string());
+    }
+    if ff_only {
+        args.push("--ff-only".to_string());
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let p = Paint::auto();
@@ -743,9 +908,13 @@ fn status_color(code: char) -> &'static str {
     }
 }
 
-fn show_status(short: bool) -> Result<(), String> {
+fn show_status(short: bool, ignored: bool) -> Result<(), String> {
     let root = repo_root()?;
-    let raw = git_at(Some(&root), &[], &["status", "--porcelain=v1", "-b"])?;
+    let mut args = vec!["status", "--porcelain=v1", "-b"];
+    if ignored {
+        args.push("--ignored");
+    }
+    let raw = git_at(Some(&root), &[], &args)?;
     let (branch, tracking, ahead, behind, entries) = parse_status(&raw);
     let p = Paint::auto();
     if short {
@@ -757,7 +926,9 @@ fn show_status(short: bool) -> Result<(), String> {
             };
             let color = if entry.index == '?' {
                 paint::MAUVE
-            } else if entry.index != ' ' && entry.index != '?' {
+            } else if entry.index == '!' {
+                paint::OVERLAY
+            } else if entry.index != ' ' {
                 status_color(entry.index)
             } else {
                 status_color(entry.worktree)
@@ -804,15 +975,25 @@ fn show_status(short: bool) -> Result<(), String> {
     }
     let staged: Vec<&StatusEntry> = entries
         .iter()
-        .filter(|entry| entry.index != ' ' && entry.index != '?')
+        .filter(|entry| entry.index != ' ' && entry.index != '?' && entry.index != '!')
         .collect();
     let unstaged: Vec<&StatusEntry> = entries
         .iter()
-        .filter(|entry| entry.worktree != ' ' && entry.worktree != '?' && entry.index != '?')
+        .filter(|entry| {
+            entry.worktree != ' '
+                && entry.worktree != '?'
+                && entry.worktree != '!'
+                && entry.index != '?'
+                && entry.index != '!'
+        })
         .collect();
     let untracked: Vec<&StatusEntry> = entries
         .iter()
         .filter(|entry| entry.index == '?' && entry.worktree == '?')
+        .collect();
+    let ignored_files: Vec<&StatusEntry> = entries
+        .iter()
+        .filter(|entry| entry.index == '!' && entry.worktree == '!')
         .collect();
     let section = |title: &str, color: &str| {
         println!();
@@ -848,24 +1029,46 @@ fn show_status(short: bool) -> Result<(), String> {
             );
         }
     }
+    if !ignored_files.is_empty() {
+        section("已忽略", paint::OVERLAY);
+        for entry in ignored_files {
+            println!(
+                "    {}  {}",
+                p.fg(paint::OVERLAY, "!!"),
+                p.fg(paint::SUBTEXT, &entry.path)
+            );
+        }
+    }
     Ok(())
 }
 
-fn show_log(limit: usize) -> Result<(), String> {
+fn show_log(
+    limit: usize,
+    all: bool,
+    author: Option<&str>,
+    grep: Option<&str>,
+) -> Result<(), String> {
     let root = repo_root()?;
     let limit = limit.max(1);
     let limit_text = limit.to_string();
-    let raw = match git_at(
-        Some(&root),
-        &[],
-        &[
-            "log",
-            "-n",
-            &limit_text,
-            "--date=relative",
-            "--pretty=format:%h%x1f%an%x1f%ar%x1f%s",
-        ],
-    ) {
+    let mut args: Vec<String> = vec![
+        "log".to_string(),
+        "-n".to_string(),
+        limit_text,
+        "--date=relative".to_string(),
+        "--pretty=format:%h%x1f%an%x1f%ar%x1f%s".to_string(),
+    ];
+    if all {
+        args.push("--all".to_string());
+    }
+    if let Some(author) = author {
+        args.push(format!("--author={author}"));
+    }
+    if let Some(grep) = grep {
+        args.push(format!("--grep={grep}"));
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let raw = match git_at(Some(&root), &[], &refs) {
         Ok(raw) => raw,
         Err(error)
             if error.contains("does not have any commits")
@@ -915,7 +1118,7 @@ fn show_log(limit: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn branch_cmd(name: Option<&str>, delete: bool, all: bool) -> Result<(), String> {
+fn branch_cmd(name: Option<&str>, delete: bool, all: bool, remote: bool) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
     if delete {
@@ -948,6 +1151,8 @@ fn branch_cmd(name: Option<&str>, delete: bool, all: bool) -> Result<(), String>
     ];
     if all {
         args.insert(1, "--all");
+    } else if remote {
+        args.insert(1, "--remotes");
     }
     let raw = git_at(Some(&root), &[], &args)?;
     println!();
@@ -994,11 +1199,13 @@ fn branch_cmd(name: Option<&str>, delete: bool, all: bool) -> Result<(), String>
     Ok(())
 }
 
-fn switch_branch(branch: &str, create: bool) -> Result<(), String> {
+fn switch_branch(branch: &str, create: bool, detach: bool) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
     let args: Vec<&str> = if create {
         vec!["switch", "-c", branch]
+    } else if detach {
+        vec!["switch", "--detach", branch]
     } else {
         vec!["switch", branch]
     };
@@ -1012,11 +1219,17 @@ fn switch_branch(branch: &str, create: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn show_diff(staged: bool, paths: &[String]) -> Result<(), String> {
+fn show_diff(staged: bool, stat: bool, name_only: bool, paths: &[String]) -> Result<(), String> {
     let root = repo_root()?;
     let mut args: Vec<String> = vec!["diff".to_string()];
     if staged {
         args.push("--staged".to_string());
+    }
+    if stat {
+        args.push("--stat".to_string());
+    }
+    if name_only {
+        args.push("--name-only".to_string());
     }
     if !paths.is_empty() {
         args.push("--".to_string());
