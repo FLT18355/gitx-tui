@@ -23,17 +23,24 @@ const COMMIT_ICON: &str = "\u{f417}";
 const CHECK_ICON: &str = "\u{f00c}";
 const CROSS_ICON: &str = "\u{f00d}";
 const INFO_ICON: &str = "\u{f05a}";
+const BANNER: &str = include_str!("../assets/banner.txt");
 
-
-const HELP_TEMPLATE: &str = "\
+const ROOT_HELP_TEMPLATE: &str = "\
 {name} {version}  {about}
 
-{usage-heading} {usage}
+用法: {usage}
+
+{all-args}{after-help}";
+
+const SUB_HELP_TEMPLATE: &str = "\
+{about}
+
+用法: {usage}
 
 {all-args}{after-help}";
 
 const AFTER_HELP: &str = "\
-示例喵~:
+常用示例喵~:
   gxc clone ratatui/ratatui
   gxc commit -m \"feat: 加点新东西喵~\"
   gxc push
@@ -47,10 +54,14 @@ const AFTER_HELP: &str = "\
   gxc fetch --prune
   gxc merge dev
   gxc stash
+
+GitHub 示例喵~:
   gxc workflow
   gxc runs -n 5
   gxc pr
   gxc release
+
+下载与配置喵~:
   gxc download owner/repo
   gxc download https://example.com/file.zip -o file.zip
   gxc config list
@@ -786,22 +797,112 @@ fn clap_styles() -> Styles {
         .invalid(AnsiColor::BrightYellow.on_default())
 }
 
+fn polish_help(mut command: clap::Command, root: bool) -> clap::Command {
+    let template = if root {
+        ROOT_HELP_TEMPLATE
+    } else {
+        SUB_HELP_TEMPLATE
+    };
+    let mut positional_order = 0usize;
+    command = command
+        .help_template(template)
+        .subcommand_help_heading("命令")
+        .mut_args(|arg| {
+            if arg.is_positional() {
+                positional_order += 1;
+                arg.help_heading("参数").display_order(positional_order)
+            } else {
+                arg.help_heading("选项")
+            }
+        });
+    let names: Vec<String> = command
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    for name in names {
+        command = command.mut_subcommand(name, |sub| polish_help(sub, false));
+    }
+    command
+}
+
 fn styled_command() -> clap::Command {
-    Cli::command()
+    let command = Cli::command()
         .version(CLI_VERSION)
         .styles(clap_styles())
-        .help_template(HELP_TEMPLATE)
         .after_help(AFTER_HELP)
-        .about("带加速的 git 小帮手喵~ 基础 git 操作 + 工作流 / PR / 发布版本喵~")
+        .about("带加速的 git 小帮手喵~ 基础 git 操作 + 工作流 / PR / 发布版本喵~");
+    polish_help(command, true)
+}
+
+fn print_home() {
+    let p = Paint::auto();
+    const BANNER_COLORS: [&str; 6] = [
+        paint::LAVENDER,
+        paint::LAVENDER,
+        paint::MAUVE,
+        paint::MAUVE,
+        paint::PEACH,
+        paint::PEACH,
+    ];
+    println!();
+    for (index, line) in BANNER.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let color = BANNER_COLORS.get(index).copied().unwrap_or(paint::MAUVE);
+        println!("  {}", p.fg(color, line));
+    }
+    println!();
+    println!(
+        "  {}  {}",
+        p.bold("加速 Git & GitHub 小帮手"),
+        p.dim(CLI_VERSION)
+    );
+    if let Ok(root) = repo_root()
+        && let Ok(branch) = current_branch(&root)
+    {
+        println!(
+            "  {}  {}  {}",
+            p.fg(paint::OVERLAY, "当前仓库"),
+            p.fg(paint::TEXT, &display_path(&root)),
+            p.fg(paint::MAUVE, &format!("{BRANCH_ICON} {branch}"))
+        );
+    }
+    println!();
+    println!("  {}", p.fg(paint::MAUVE, "▎常用命令"));
+    println!();
+    for (name, description) in [
+        ("clone", "克隆仓库，自动走加速镜像"),
+        ("commit", "暂存全部改动并提交"),
+        ("push", "把当前分支推到远端"),
+        ("status", "看看仓库现在怎么样"),
+        ("download", "下载文件、源码包或 Release"),
+        ("doctor", "检查 git / gh / 配置环境"),
+    ] {
+        println!(
+            "    {}  {}",
+            p.fg(paint::LAVENDER, &format!("{name:<9}")),
+            p.fg(paint::TEXT, description)
+        );
+    }
+    println!();
+    println!(
+        "  {}  {}  ·  {}  ·  {}",
+        p.fg(paint::OVERLAY, "更多"),
+        p.fg(paint::SUBTEXT, "gxc -h 查看完整帮助"),
+        p.fg(paint::SUBTEXT, "gxc config list 查看配置"),
+        p.fg(paint::SUBTEXT, "--no-proxy 全程直连")
+    );
+    println!();
 }
 
 fn main() -> ExitCode {
-    let mut command = styled_command();
+    let command = styled_command();
     if std::env::args_os().len() == 1 {
-        let _ = command.print_long_help();
-        println!();
+        print_home();
         return ExitCode::SUCCESS;
     }
+    let mut command = command;
     let matches = command.clone().get_matches();
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
