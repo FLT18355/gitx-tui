@@ -96,6 +96,23 @@ pub fn has_upstream(root: &Path) -> bool {
     .is_ok()
 }
 
+/// 当前分支的远端是不是 GitHub 的 https 地址喵~
+pub fn remote_is_github(root: &Path) -> bool {
+    let branch = current_branch(root).unwrap_or_default();
+    let remote = git_at(
+        Some(root),
+        &[],
+        &["config", "--get", &format!("branch.{branch}.remote")],
+    )
+    .ok()
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty())
+    .unwrap_or_else(|| "origin".to_string());
+    git_at(Some(root), &[], &["remote", "get-url", &remote])
+        .map(|url| url.trim().starts_with("https://github.com/"))
+        .unwrap_or(false)
+}
+
 pub fn has_conflicts(root: &Path) -> bool {
     git_at(
         Some(root),
@@ -147,7 +164,22 @@ pub fn normalize_clone_source(raw: &str) -> Result<(String, String), String> {
         let rest = rest.trim_end_matches('/');
         let path = rest.strip_suffix(".git").unwrap_or(rest);
         (path.to_string(), format!("https://github.com/{path}.git"))
-    } else if raw.starts_with("https://") || raw.starts_with("http://") || raw.starts_with("ssh://")
+    } else if raw.starts_with("git@")
+        && !raw.starts_with("git@github.com:")
+    {
+        let name = raw
+            .trim_end_matches('/')
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or("repo")
+            .trim_end_matches(".git")
+            .to_string();
+        return Ok((name, raw.to_string()));
+    } else if raw.contains("://")
+        || raw.starts_with('/')
+        || raw.starts_with("./")
+        || raw.starts_with("../")
+        || raw.starts_with("~/")
     {
         let name = raw
             .trim_end_matches('/')

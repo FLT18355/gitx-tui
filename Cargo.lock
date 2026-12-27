@@ -665,6 +665,7 @@ version = "0.1.0-cli-beta.1"
 dependencies = [
  "clap",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]

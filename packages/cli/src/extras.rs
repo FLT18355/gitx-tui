@@ -185,7 +185,7 @@ pub fn tag(
         &[
             "tag",
             "--sort=-creatordate",
-            "--format=%(refname:short)%x1f%(creatordate:relative)%x1f%(subject)",
+            "--format=%(refname:short)%00%(creatordate:relative)%00%(subject)",
         ],
     )?;
     println!();
@@ -201,7 +201,7 @@ pub fn tag(
             continue;
         }
         count += 1;
-        let mut fields = line.split('\u{1f}');
+        let mut fields = line.split('\0');
         let name = fields.next().unwrap_or("");
         let when = fields.next().unwrap_or("");
         let subject = fields.next().unwrap_or("");
@@ -534,7 +534,7 @@ pub fn cherry_pick(
     Ok(())
 }
 
-pub fn remove(paths: &[String], cached: bool) -> Result<(), String> {
+pub fn remove(paths: &[String], cached: bool, force: bool) -> Result<(), String> {
     if paths.is_empty() {
         return Err("要删哪些文件呀喵~写个路径嘛喵~".to_string());
     }
@@ -543,6 +543,9 @@ pub fn remove(paths: &[String], cached: bool) -> Result<(), String> {
     let mut args: Vec<String> = vec!["rm".to_string()];
     if cached {
         args.push("--cached".to_string());
+    }
+    if force {
+        args.push("-f".to_string());
     }
     args.push("--".to_string());
     args.extend(paths.iter().cloned());

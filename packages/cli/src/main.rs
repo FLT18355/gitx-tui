@@ -1,3 +1,4 @@
+mod download;
 mod extras;
 mod gh;
 mod git;
@@ -7,7 +8,7 @@ use clap::builder::styling::{AnsiColor, Effects, Styles};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use git::{
     accelerate, current_branch, display_path, git_at, git_status_at, has_conflicts,
-    has_upstream, normalize_clone_source, repo_root, url_rewrite_config,
+    has_upstream, normalize_clone_source, remote_is_github, repo_root, url_rewrite_config,
 };
 use paint::Paint;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,8 @@ const AFTER_HELP: &str = "\
   gxc runs -n 5
   gxc pr
   gxc release
+  gxc download owner/repo
+  gxc download https://example.com/file.zip -o file.zip
 
 加速说明喵~:
   clone 会先走 ~/.config/gitx-tui/config.toml 里的 proxy 镜像，失败自动回退直连
@@ -375,6 +378,9 @@ enum Commands {
         /// 只从暂存区移掉，不删工作区文件喵~
         #[arg(long)]
         cached: bool,
+        /// 就算暂存区有变更也强行删除喵~
+        #[arg(short, long)]
+        force: bool,
     },
     /// 移动或重命名文件喵~
     Mv {
@@ -447,6 +453,23 @@ enum Commands {
         /// 显示几条喵~
         #[arg(short = 'n', long, default_value_t = 5)]
         limit: usize,
+    },
+    /// 加速下载文件或 GitHub 仓库源码包喵~
+    Download {
+        /// 下载链接，或者 owner/repo 下载仓库源码 zip 喵~
+        source: String,
+        /// 保存到哪个文件或目录喵~
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// 下载仓库源码包时用哪个分支喵~
+        #[arg(short, long)]
+        branch: Option<String>,
+        /// 已经存在同名文件时覆盖它喵~
+        #[arg(short, long)]
+        force: bool,
+        /// 不恢复旧的 .part 文件，重新下载喵~
+        #[arg(long)]
+        restart: bool,
     },
     /// 显示帮助喵~
     Help {
@@ -631,7 +654,11 @@ fn run(cli: Cli) -> Result<(), String> {
             abort,
             skip,
         } => extras::cherry_pick(&commits, no_commit, continue_rebase, abort, skip),
-        Commands::Rm { paths, cached } => extras::remove(&paths, cached),
+        Commands::Rm {
+            paths,
+            cached,
+            force,
+        } => extras::remove(&paths, cached, force),
         Commands::Mv {
             source,
             destination,
@@ -658,6 +685,20 @@ fn run(cli: Cli) -> Result<(), String> {
             state,
         } => gh::issues(limit, repo.as_deref(), state),
         Commands::Release { repo, limit } => gh::releases(limit, repo.as_deref()),
+        Commands::Download {
+            source,
+            output,
+            branch,
+            force,
+            restart,
+        } => download::run(
+            &source,
+            output.as_deref(),
+            branch.as_deref(),
+            force,
+            restart,
+            no_proxy,
+        ),
         Commands::Help { command } => show_help(command.as_deref()),
     }
 }
@@ -778,8 +819,10 @@ fn clone_repo(
             paint::GREEN,
             if use_proxy {
                 "加速镜像"
-            } else {
+            } else if direct.starts_with("https://github.com/") {
                 "直连 GitHub"
+            } else {
+                "直连"
             }
         )
     );
@@ -1100,7 +1143,7 @@ fn push_branch(
 fn pull_changes(rebase: bool, ff_only: bool, no_proxy: bool) -> Result<(), String> {
     let root = repo_root()?;
     let proxy = load_proxy();
-    let configs = if no_proxy {
+    let configs = if no_proxy || !remote_is_github(&root) {
         Vec::new()
     } else {
         url_rewrite_config(&proxy)
@@ -1459,7 +1502,7 @@ fn branch_cmd(name: Option<&str>, delete: bool, all: bool, remote: bool) -> Resu
     }
     let mut args = vec![
         "branch",
-        "--format=%(HEAD)%x1f%(refname:short)%x1f%(upstream:short)%x1f%(objectname:short)",
+        "--format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(objectname:short)",
     ];
     if all {
         args.insert(1, "--all");
@@ -1479,7 +1522,7 @@ fn branch_cmd(name: Option<&str>, delete: bool, all: bool, remote: bool) -> Resu
         if line.trim().is_empty() {
             continue;
         }
-        let mut fields = line.split('\u{1f}');
+        let mut fields = line.split('\0');
         let head = fields.next().unwrap_or("");
         let name = fields.next().unwrap_or("");
         let upstream = fields.next().unwrap_or("");
