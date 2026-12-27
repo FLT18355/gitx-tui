@@ -1,8 +1,19 @@
 //! gh 小功能喵~ 工作流、运行记录、PR 和发布版本都包一层好看输出喵~
+use crate::output;
 use crate::paint::{self, Paint};
 use clap::ValueEnum;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::process::Command;
+
+fn apply_noninteractive(command: &mut Command) {
+    if crate::output::no_input() {
+        command
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_PAGER", "cat")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", "true");
+    }
+}
 
 const CHECK_ICON: &str = "\u{f00c}";
 const CROSS_ICON: &str = "\u{f00d}";
@@ -48,8 +59,10 @@ impl IssueState {
 }
 
 fn gh_output(args: &[String]) -> Result<String, String> {
-    let output = Command::new("gh")
-        .args(args)
+    let mut command = Command::new("gh");
+    command.args(args);
+    apply_noninteractive(&mut command);
+    let output = command
         .output()
         .map_err(|err| format!("跑不了 gh 喵~先装一下 GitHub CLI 吧喵~：{err}"))?;
     if output.status.success() {
@@ -88,8 +101,10 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 fn stream_gh(args: &[&str]) -> Result<(), String> {
-    let status = Command::new("gh")
-        .args(args)
+    let mut command = Command::new("gh");
+    command.args(args);
+    apply_noninteractive(&mut command);
+    let status = command
         .status()
         .map_err(|err| format!("跑不了 gh 喵~先装一下 GitHub CLI 吧喵~：{err}"))?;
     if status.success() {
@@ -112,6 +127,10 @@ pub fn workflow(
         let mut args = vec!["workflow".to_string(), "view".to_string(), name.to_string()];
         repo_args(&mut args, repo);
         let out = gh_output(&args)?;
+        if output::json_mode() {
+            output::success(json!({ "action": "view", "workflow": name, "text": out }));
+            return Ok(());
+        }
         println!();
         println!(
             "  {} {} {}",
@@ -133,6 +152,10 @@ pub fn workflow(
         ];
         repo_args(&mut args, repo);
         gh_output(&args)?;
+        if output::json_mode() {
+            output::success(json!({ "action": "enable", "workflow": name }));
+            return Ok(());
+        }
         println!();
         println!(
             "  {} 启用工作流 {} 啦喵~",
@@ -149,6 +172,10 @@ pub fn workflow(
         ];
         repo_args(&mut args, repo);
         gh_output(&args)?;
+        if output::json_mode() {
+            output::success(json!({ "action": "disable", "workflow": name }));
+            return Ok(());
+        }
         println!();
         println!(
             "  {} 停用工作流 {} 啦喵~",
@@ -165,6 +192,14 @@ pub fn workflow(
         }
         repo_args(&mut args, repo);
         gh_output(&args)?;
+        if output::json_mode() {
+            output::success(json!({
+                "action": "run",
+                "workflow": name,
+                "ref": git_ref,
+            }));
+            return Ok(());
+        }
         println!();
         println!(
             "  {} 触发工作流 {} 啦喵~用 gxc runs -n 5 看看跑得怎么样喵~",
@@ -183,6 +218,10 @@ pub fn workflow(
     repo_args(&mut args, repo);
     let value = gh_json(&args)?;
     let list = value.as_array().cloned().unwrap_or_default();
+    if output::json_mode() {
+        output::success(json!({ "repo": repo, "workflows": list }));
+        return Ok(());
+    }
     println!();
     println!(
         "  {} {}",
@@ -274,6 +313,10 @@ pub fn runs(
     }
     let value = gh_json(&args)?;
     let list = value.as_array().cloned().unwrap_or_default();
+    if output::json_mode() {
+        output::success(json!({ "repo": repo, "runs": list }));
+        return Ok(());
+    }
     let p = Paint::auto();
     println!();
     println!(
@@ -332,6 +375,7 @@ pub fn run_view(
     if log || log_failed {
         let mut cmd = Command::new("gh");
         cmd.args(["run", "view", id]);
+        apply_noninteractive(&mut cmd);
         if log_failed {
             cmd.arg("--log-failed");
         } else {
@@ -465,6 +509,10 @@ pub fn prs(
     }
     let value = gh_json(&args)?;
     let list = value.as_array().cloned().unwrap_or_default();
+    if output::json_mode() {
+        output::success(json!({ "repo": repo, "prs": list }));
+        return Ok(());
+    }
     let p = Paint::auto();
     println!();
     println!("  {} {}", p.fg(paint::MAUVE, PR_ICON), p.bold("拉取请求"));
@@ -532,6 +580,10 @@ pub fn releases(
     }
     let value = gh_json(&args)?;
     let list = value.as_array().cloned().unwrap_or_default();
+    if output::json_mode() {
+        output::success(json!({ "repo": repo, "releases": list }));
+        return Ok(());
+    }
     let p = Paint::auto();
     println!();
     println!("  {} {}", p.fg(paint::MAUVE, TAG_ICON), p.bold("发布版本"));
@@ -602,6 +654,10 @@ pub fn issues(
     }
     let value = gh_json(&args)?;
     let list = value.as_array().cloned().unwrap_or_default();
+    if output::json_mode() {
+        output::success(json!({ "repo": repo, "issues": list }));
+        return Ok(());
+    }
     let p = Paint::auto();
     println!();
     println!(

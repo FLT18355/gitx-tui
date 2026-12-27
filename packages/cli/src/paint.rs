@@ -28,7 +28,10 @@ impl Paint {
         let no_color = env::var_os("NO_COLOR").is_some();
         let dumb = env::var("TERM").is_ok_and(|term| term == "dumb");
         Self {
-            on: std::io::stdout().is_terminal() && !no_color && !dumb,
+            on: std::io::stdout().is_terminal()
+                && !no_color
+                && !dumb
+                && !crate::output::no_color(),
         }
     }
 

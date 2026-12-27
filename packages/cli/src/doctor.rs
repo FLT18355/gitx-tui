@@ -1,6 +1,8 @@
 //! gxc 环境自检小助手喵~ 检查 git、gh、配置和当前仓库，给出小提示喵~
 use crate::config::{self, RuntimeConfig};
+use crate::output;
 use crate::paint::{self, Paint};
+use serde_json::json;
 use std::process::Command;
 
 const CHECK_ICON: &str = "\u{f00c}";
@@ -30,6 +32,46 @@ fn command_text(args: &[&str]) -> Result<String, String> {
 }
 
 pub fn run() -> Result<(), String> {
+    if crate::output::json_mode() {
+        let git = command_text(&["git", "--version"]).ok();
+        let gh = command_text(&["gh", "--version"])
+            .ok()
+            .and_then(|version| version.lines().next().map(str::to_string));
+        let gh_login = gh
+            .as_ref()
+            .is_some_and(|_| command_text(&["gh", "auth", "status"]).is_ok());
+        let path = config::config_path();
+        let config_error = config::validate_config().err();
+        let cfg = RuntimeConfig::load();
+        let repository = command_text(&["git", "rev-parse", "--show-toplevel"])
+            .ok()
+            .map(|root| {
+                let branch = command_text(&["git", "branch", "--show-current"])
+                    .ok()
+                    .filter(|branch| !branch.is_empty())
+                    .unwrap_or_else(|| "HEAD".to_string());
+                json!({ "root": root, "branch": branch })
+            });
+        output::success(json!({
+            "version": crate::CLI_VERSION,
+            "git": { "available": git.is_some(), "version": git },
+            "gh": { "available": gh.is_some(), "version": gh, "logged_in": gh_login },
+            "config": {
+                "path": config::display_path(&path),
+                "valid": config_error.is_none(),
+                "error": config_error,
+            },
+            "runtime": {
+                "proxy": cfg.proxy,
+                "download_dir": cfg.download_dir,
+                "clone_dir": cfg.clone_dir,
+                "no_proxy": cfg.no_proxy,
+                "resume": cfg.resume,
+            },
+            "repository": repository,
+        }));
+        return Ok(());
+    }
     let p = Paint::auto();
     let mut warnings: Vec<String> = Vec::new();
 

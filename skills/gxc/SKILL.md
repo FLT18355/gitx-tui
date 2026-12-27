@@ -1,6 +1,6 @@
 ---
 name: gxc
-description: "使用带加速的 gxc CLI 完成 git 与 GitHub 操作，包括克隆、提交、分支、标签、合并、变基、stash、PR/Issue/Release 查询、工作流管理，以及带断点续传的文件、仓库源码和 Release 资产下载。当用户要求使用 gxc、需要加速的 git/GitHub 操作，或要下载 GitHub 仓库/Release/文件时使用。"
+description: "使用带加速的 gxc CLI 完成 git 与 GitHub 操作，包括克隆、提交、分支、标签、合并、变基、stash、PR/Issue/Release 查询、工作流管理、带断点续传的下载，以及面向 AI/脚本的 --json 机器输出。当用户要求使用 gxc、需要加速的 git/GitHub 操作、机器可读结果或无人值守执行时使用。"
 ---
 
 # gxc CLI 技能
@@ -45,6 +45,7 @@ cargo build -p gxc
 8. **不要假装成功**：如果命令报错，检查 stderr 和退出码；遇到冲突（`merge`/`rebase`/`cherry-pick`/`revert`）先解决冲突，再使用对应的 `--continue` / `--abort` / `--skip`，不要盲目强推。
 9. **配置用 `gxc config` 管理**：配置文件按 `[network]`、`[cache.ttl]`、`[tui]`、`[search]`、`[release.defaults]`、`[paths]`、`[cli]`、`[cli.download]` 分区；支持 `path`、`show`、`list`、`get`、`set`、`reset`、`edit`，键名大小写不敏感，旧版平铺键会自动兼容迁移。置顶仓库、最近访问、搜索历史和下载记录属于运行状态，住在 `~/.cache/gitx-tui/state.toml`，不再写进 config.toml 喵~
 10. **环境不确定先自检**：`gxc doctor` 会检查 git、gh 登录、配置和当前仓库，并给出下一步提示。
+11. **AI / 脚本优先机器模式**：需要解析结果时加 `--json`，需要无人值守时加 `--no-input`；JSON 成功信封是 `{"ok":true,"data":...}`，失败是 `{"ok":false,"error":...}`。
 
 ## 常用速查
 
@@ -67,6 +68,8 @@ cargo build -p gxc
 | 下载 Release 资产 | `gxc download owner/repo --release --tag v1.0.0 --asset file.tar.gz -o dir/` |
 | 查看/修改 gxc 配置 | `gxc config list`、`gxc config get network.proxy`、`gxc config set cli.download.resume off` |
 | 环境自检 | `gxc doctor` |
+| AI / 脚本 JSON 输出 | `gxc --json status`、`gxc --json help` |
+| 无人值守 | `gxc --no-input --json clone owner/repo` |
 
 ## 按需读取详细参考
 
@@ -77,6 +80,7 @@ cargo build -p gxc
 - `references/github.md`：`workflow`、`runs`、`run`、`pr`、`issue`、`release`。
 - `references/download.md`：`download` 的文件、仓库源码、Release 交互/非交互选择、断点续传和覆盖策略。
 - `references/config.md`：`gxc config` 的完整命令、所有配置键、默认值和旧配置兼容规则。
+- `references/ai.md`：`--json` / `--no-input` / `--no-color`、JSON 信封、支持 JSON 的命令和 AI 推荐流程。
 
 ## 典型协作流程
 

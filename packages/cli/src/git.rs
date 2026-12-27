@@ -2,6 +2,16 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+fn apply_noninteractive(command: &mut Command) {
+    if crate::output::no_input() {
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", "true")
+            .env("GIT_PAGER", "cat")
+            .env("GIT_ASKPASS", "true");
+    }
+}
+
 /// 跑一条 git 并抓输出喵~
 pub fn git(args: &[&str]) -> Result<String, String> {
     git_at(None, &[], args)
@@ -20,6 +30,7 @@ pub fn git_at(
         command.arg("-c").arg(config);
     }
     command.args(args);
+    apply_noninteractive(&mut command);
     let output = command
         .output()
         .map_err(|err| format!("跑不了 git 喵~：{err}"))?;
@@ -48,9 +59,14 @@ pub fn git_status_at(
     for config in configs {
         command.arg("-c").arg(config);
     }
+    command.args(args);
+    apply_noninteractive(&mut command);
+    if crate::output::no_input() {
+        command.stdin(Stdio::null());
+    } else {
+        command.stdin(Stdio::inherit());
+    }
     let status = command
-        .args(args)
-        .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()

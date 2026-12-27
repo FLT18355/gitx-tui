@@ -1,6 +1,8 @@
 //! git 基础命令小集合喵~ 每个都包一层可爱提示和配色喵~
 use crate::git::{display_path, git_at, git_status_at, repo_root, url_rewrite_config};
+use crate::output;
 use crate::paint::{self, Paint};
+use serde_json::json;
 use clap::Subcommand;
 use std::path::Path;
 
@@ -276,6 +278,14 @@ pub fn tag(
         if let Some(limit) = limit {
             rows.truncate(limit);
         }
+        if output::json_mode() {
+            let tags: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|(name, sha)| json!({ "name": name, "hash": sha }))
+                .collect();
+            output::success(json!({ "remote": remote, "tags": tags }));
+            return Ok(());
+        }
         println!();
         println!(
             "  {}  {} 的远端标签{}",
@@ -302,11 +312,16 @@ pub fn tag(
             return Err("要删哪个标签呀喵~写个标签名嘛喵~".to_string());
         };
         git_at(Some(&root), &[], &["tag", "-d", name])?;
-        ok_line(p, &format!("删掉标签 {name} 啦喵~"));
+        if output::json_mode() {
+            output::success(json!({ "action": "delete", "tag": name }));
+        } else {
+            ok_line(p, &format!("删掉标签 {name} 啦喵~"));
+        }
         return Ok(());
     }
     if let Some(name) = name {
-        if message.is_some() {
+        let annotated = message.is_some();
+        if annotated {
             let mut args: Vec<String> = vec!["tag".to_string()];
             if force {
                 args.push("-f".to_string());
@@ -317,7 +332,9 @@ pub fn tag(
             args.push(message.unwrap_or("").to_string());
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             git_at(Some(&root), &[], &refs)?;
-            ok_line(p, &format!("建好带说明的标签 {name} 啦喵~"));
+            if !output::json_mode() {
+                ok_line(p, &format!("建好带说明的标签 {name} 啦喵~"));
+            }
         } else {
             let mut args: Vec<String> = vec!["tag".to_string()];
             if force {
@@ -326,17 +343,33 @@ pub fn tag(
             args.push(name.to_string());
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             git_at(Some(&root), &[], &refs)?;
-            ok_line(p, &format!("建好轻量标签 {name} 啦喵~"));
+            if !output::json_mode() {
+                ok_line(p, &format!("建好轻量标签 {name} 啦喵~"));
+            }
         }
+        let mut pushed = false;
+        let mut target = String::new();
         if push || push_remote.is_some() {
-            let target = push_remote.unwrap_or("origin");
-            git_at(Some(&root), &[], &["push", target, name])?;
-            ok_line(p, &format!("标签 {name} 推到 {target} 啦喵~"));
-        } else {
+            target = push_remote.unwrap_or("origin").to_string();
+            git_at(Some(&root), &[], &["push", &target, name])?;
+            pushed = true;
+            if !output::json_mode() {
+                ok_line(p, &format!("标签 {name} 推到 {target} 啦喵~"));
+            }
+        } else if !output::json_mode() {
             hint_line(
                 p,
                 "想推到远端可以加 --push，或者之后运行 gxc push --tags 喵~",
             );
+        }
+        if output::json_mode() {
+            output::success(json!({
+                "action": "create",
+                "tag": name,
+                "annotated": annotated,
+                "pushed": pushed,
+                "remote": if pushed { target.as_str() } else { "" },
+            }));
         }
         return Ok(());
     }
@@ -363,6 +396,33 @@ pub fn tag(
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let raw = git_at(Some(&root), &[], &refs)?;
+    if output::json_mode() {
+        let mut tags = Vec::new();
+        for line in raw.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(limit) = limit
+                && tags.len() >= limit
+            {
+                break;
+            }
+            let mut fields = line.split('\0');
+            let name = fields.next().unwrap_or("");
+            let when = fields.next().unwrap_or("");
+            let subject = fields.next().unwrap_or("");
+            tags.push(json!({
+                "name": name,
+                "date": when,
+                "subject": if subject == name { "" } else { subject },
+            }));
+        }
+        output::success(json!({
+            "repository": root.display().to_string(),
+            "tags": tags,
+        }));
+        return Ok(());
+    }
     println!();
     println!(
         "  {}  {} 的标签{}",
@@ -687,6 +747,25 @@ pub fn remote(command: Option<RemoteCmd>) -> Result<(), String> {
     match command {
         None => {
             let raw = git_at(Some(&root), &[], &["remote", "-v"])?;
+            if output::json_mode() {
+                let remotes: Vec<serde_json::Value> = raw
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .map(|line| {
+                        let mut parts = line.split_whitespace();
+                        json!({
+                            "name": parts.next().unwrap_or(""),
+                            "url": parts.next().unwrap_or(""),
+                            "kind": parts.next().unwrap_or("").trim_matches(|ch| ch == '(' || ch == ')'),
+                        })
+                    })
+                    .collect();
+                output::success(json!({
+                    "repository": root.display().to_string(),
+                    "remotes": remotes,
+                }));
+                return Ok(());
+            }
             println!();
             println!(
                 "  {}  {} 的远端",
@@ -719,15 +798,27 @@ pub fn remote(command: Option<RemoteCmd>) -> Result<(), String> {
         }
         Some(RemoteCmd::Add { name, url }) => {
             git_at(Some(&root), &[], &["remote", "add", &name, &url])?;
-            ok_line(p, &format!("添加远端 {name} 啦喵~"));
+            if output::json_mode() {
+                output::success(json!({ "action": "add", "name": name, "url": url }));
+            } else {
+                ok_line(p, &format!("添加远端 {name} 啦喵~"));
+            }
         }
         Some(RemoteCmd::Remove { name }) => {
             git_at(Some(&root), &[], &["remote", "remove", &name])?;
-            ok_line(p, &format!("删掉远端 {name} 啦喵~"));
+            if output::json_mode() {
+                output::success(json!({ "action": "remove", "name": name }));
+            } else {
+                ok_line(p, &format!("删掉远端 {name} 啦喵~"));
+            }
         }
         Some(RemoteCmd::SetUrl { name, url }) => {
             git_at(Some(&root), &[], &["remote", "set-url", &name, &url])?;
-            ok_line(p, &format!("把远端 {name} 的地址换好啦喵~"));
+            if output::json_mode() {
+                output::success(json!({ "action": "set-url", "name": name, "url": url }));
+            } else {
+                ok_line(p, &format!("把远端 {name} 的地址换好啦喵~"));
+            }
         }
     }
     Ok(())
@@ -758,8 +849,18 @@ pub fn show(
     if summary {
         args.push("--summary".to_string());
     }
-    args.push(object.unwrap_or("HEAD").to_string());
+    let object = object.unwrap_or("HEAD").to_string();
+    args.push(object.clone());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if output::json_mode() {
+        let raw = git_at(Some(&root), &[], &refs)?;
+        output::success(json!({
+            "repository": root.display().to_string(),
+            "object": object,
+            "text": raw,
+        }));
+        return Ok(());
+    }
     git_status_at(Some(&root), &[], &refs)
 }
 

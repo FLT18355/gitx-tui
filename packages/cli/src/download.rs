@@ -3,11 +3,22 @@ use crate::git::accelerate;
 use crate::paint::{self, Paint};
 use crossterm::event::{read, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+fn apply_noninteractive(command: &mut Command) {
+    if crate::output::no_input() {
+        command
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_PAGER", "cat")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", "true");
+    }
+}
+
 use std::time::{Duration, Instant};
 
 const DOWNLOAD_ICON: &str = "\u{f019}";
@@ -27,6 +38,7 @@ pub fn run(
     no_proxy: bool,
 ) -> Result<(), String> {
     let p = Paint::auto();
+    let json_mode = crate::output::json_mode();
     let cfg = crate::config::RuntimeConfig::load();
     let output_path = configured_output(output, &cfg)?;
     let candidates = resolve_candidates(source, branch)?;
@@ -43,35 +55,37 @@ pub fn run(
         let use_proxy = !no_proxy && candidate.url.starts_with("https://github.com/");
         let accelerated = accelerate(&proxy, &candidate.url);
         let use_proxy = use_proxy && accelerated != candidate.url;
-        println!();
-        println!(
-            "  {} {}",
-            p.fg(paint::MAUVE, DOWNLOAD_ICON),
-            p.bold("gxc download")
-        );
-        println!(
-            "  {}  {}",
-            p.fg(paint::OVERLAY, "地址"),
-            p.fg(paint::TEXT, &candidate.url)
-        );
-        println!(
-            "  {}  {}",
-            p.fg(paint::OVERLAY, "位置"),
-            p.fg(paint::SUBTEXT, &crate::git::display_path(&destination))
-        );
-        println!(
-            "  {}  {}",
-            p.fg(paint::OVERLAY, "通道"),
-            p.fg(
-                paint::GREEN,
-                if use_proxy {
-                    "加速镜像"
-                } else {
-                    "直连"
-                }
-            )
-        );
-        println!();
+        if !json_mode {
+            println!();
+            println!(
+                "  {} {}",
+                p.fg(paint::MAUVE, DOWNLOAD_ICON),
+                p.bold("gxc download")
+            );
+            println!(
+                "  {}  {}",
+                p.fg(paint::OVERLAY, "地址"),
+                p.fg(paint::TEXT, &candidate.url)
+            );
+            println!(
+                "  {}  {}",
+                p.fg(paint::OVERLAY, "位置"),
+                p.fg(paint::SUBTEXT, &crate::git::display_path(&destination))
+            );
+            println!(
+                "  {}  {}",
+                p.fg(paint::OVERLAY, "通道"),
+                p.fg(
+                    paint::GREEN,
+                    if use_proxy {
+                        "加速镜像"
+                    } else {
+                        "直连"
+                    }
+                )
+            );
+            println!();
+        }
         let part = part_path(&destination);
         if restart || !cfg.resume {
             let _ = fs::remove_file(&part);
@@ -81,6 +95,17 @@ pub fn run(
             Ok(size) => {
                 let elapsed = started.elapsed().as_secs_f64().max(0.001);
                 let speed = human_size((size as f64 / elapsed) as u64);
+                if json_mode {
+                    crate::output::success(json!({
+                        "action": "download",
+                        "source": source,
+                        "path": destination.display().to_string(),
+                        "size": size,
+                        "elapsed_seconds": elapsed,
+                        "channel": if use_proxy { "proxy" } else { "direct" },
+                    }));
+                    return Ok(());
+                }
                 if progress_enabled() {
                     print!("\r\x1b[2K");
                     let _ = std::io::stdout().flush();
@@ -101,7 +126,7 @@ pub fn run(
             }
             Err(error) => {
                 last_error = error;
-                if index + 1 < candidates.len() {
+                if index + 1 < candidates.len() && !json_mode {
                     println!(
                         "  {} 这个分支没下到，换下一个分支试试喵~",
                         p.fg(paint::YELLOW, "\u{f252}")
@@ -211,7 +236,9 @@ fn part_path(destination: &Path) -> PathBuf {
 }
 
 fn progress_enabled() -> bool {
-    std::io::stdout().is_terminal() && std::env::var("TERM").is_ok_and(|term| term != "dumb")
+    !crate::output::json_mode()
+        && std::io::stdout().is_terminal()
+        && std::env::var("TERM").is_ok_and(|term| term != "dumb")
 }
 
 fn human_size(bytes: u64) -> String {
@@ -517,8 +544,10 @@ fn parse_repo_source(source: &str) -> Result<(String, String), String> {
 }
 
 fn gh_json(args: &[String]) -> Result<Value, String> {
-    let output = Command::new("gh")
-        .args(args)
+    let mut command = Command::new("gh");
+    command.args(args);
+    apply_noninteractive(&mut command);
+    let output = command
         .output()
         .map_err(|err| format!("跑不了 gh 喵~先装一下 GitHub CLI 吧喵~：{err}"))?;
     if !output.status.success() {
@@ -625,6 +654,9 @@ fn pick_index(title: &str, items: &[String], p: Paint) -> Result<Option<usize>, 
     if items.is_empty() {
         return Ok(None);
     }
+    if crate::output::no_input() {
+        return Err("--no-input 下不能上下选择喵~请用 --tag / --asset 指定喵~".to_string());
+    }
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err("上下选择要在交互终端里哦喵~不能重定向输入喵~".to_string());
     }
@@ -712,9 +744,13 @@ pub fn download_release(
     no_proxy: bool,
 ) -> Result<(), String> {
     let p = Paint::auto();
+    let json_mode = crate::output::json_mode();
     let cfg = crate::config::RuntimeConfig::load();
     let output_path = configured_output(output, &cfg)?;
     let (repo, _repo_name) = parse_repo_source(source)?;
+    if json_mode && tag.is_none() {
+        return Err("--json 下请用 --tag 指定 Release，再用 --asset 指定文件喵~".to_string());
+    }
     let release_tag = if let Some(tag) = tag {
         tag.to_string()
     } else {
@@ -756,6 +792,9 @@ pub fn download_release(
     if assets.is_empty() {
         return Err(format!("Release {release_tag} 里没有可下载的文件喵~"));
     }
+    if json_mode && asset_name.is_none() && assets.len() > 1 {
+        return Err("--json 下 Release 有多个文件，请用 --asset 指定要下载哪个喵~".to_string());
+    }
     let asset_index = if let Some(wanted) = asset_name {
         assets
             .iter()
@@ -792,29 +831,31 @@ pub fn download_release(
     let accelerated = accelerate(&proxy, &asset.url);
     let use_proxy =
         !no_proxy && asset.url.starts_with("https://github.com/") && accelerated != asset.url;
-    println!();
-    println!(
-        "  {} {}  {}",
-        p.fg(paint::GREEN, CHECK_ICON),
-        p.fg(paint::LAVENDER, &release_tag),
-        p.fg(paint::TEXT, &asset.name)
-    );
-    println!(
-        "  {}  {}",
-        p.fg(paint::OVERLAY, "地址"),
-        p.fg(paint::TEXT, &asset.url)
-    );
-    println!(
-        "  {}  {}",
-        p.fg(paint::OVERLAY, "位置"),
-        p.fg(paint::SUBTEXT, &crate::git::display_path(&destination))
-    );
-    println!(
-        "  {}  {}",
-        p.fg(paint::OVERLAY, "通道"),
-        p.fg(paint::GREEN, if use_proxy { "加速镜像" } else { "直连" })
-    );
-    println!();
+    if !json_mode {
+        println!();
+        println!(
+            "  {} {}  {}",
+            p.fg(paint::GREEN, CHECK_ICON),
+            p.fg(paint::LAVENDER, &release_tag),
+            p.fg(paint::TEXT, &asset.name)
+        );
+        println!(
+            "  {}  {}",
+            p.fg(paint::OVERLAY, "地址"),
+            p.fg(paint::TEXT, &asset.url)
+        );
+        println!(
+            "  {}  {}",
+            p.fg(paint::OVERLAY, "位置"),
+            p.fg(paint::SUBTEXT, &crate::git::display_path(&destination))
+        );
+        println!(
+            "  {}  {}",
+            p.fg(paint::OVERLAY, "通道"),
+            p.fg(paint::GREEN, if use_proxy { "加速镜像" } else { "直连" })
+        );
+        println!();
+    }
     let part = part_path(&destination);
     if restart || !cfg.resume {
         let _ = fs::remove_file(&part);
@@ -823,6 +864,19 @@ pub fn download_release(
     let size = download_with_fallback(&asset.url, &destination, &part, use_proxy, &p)?;
     let elapsed = started.elapsed().as_secs_f64().max(0.001);
     let speed = human_size((size as f64 / elapsed) as u64);
+    if json_mode {
+        crate::output::success(json!({
+            "action": "download-release",
+            "repository": repo,
+            "tag": release_tag,
+            "asset": asset.name.as_str(),
+            "path": destination.display().to_string(),
+            "size": size,
+            "elapsed_seconds": elapsed,
+            "channel": if use_proxy { "proxy" } else { "direct" },
+        }));
+        return Ok(());
+    }
     if progress_enabled() {
         print!("\r\x1b[2K");
         let _ = std::io::stdout().flush();

@@ -4,6 +4,7 @@ mod download;
 mod extras;
 mod gh;
 mod git;
+mod output;
 mod paint;
 
 use clap::builder::styling::{AnsiColor, Effects, Styles};
@@ -13,8 +14,9 @@ use git::{
     normalize_clone_source, remote_is_github, repo_root, url_rewrite_config,
 };
 use paint::Paint;
+use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 
 const CLI_VERSION: &str = "v0.1.0.cli-beta.1";
 const REPO_ICON: &str = "\u{f02a6}";
@@ -72,6 +74,11 @@ GitHub 示例喵~:
   gxc st = status · gxc ci = commit · gxc cl = clone · gxc sw = switch
   gxc tag -n 5 只看前 5 个标签；其他子命令也能写前缀，例如 gxc stat 喵~
 
+给 AI / 脚本喵~:
+  --json 输出 {\"ok\":true,\"data\":...} 机器可读结果（clone/status/log/branch/tag/remote/diff/show/doctor/config/workflow/runs/pr/issue/release/download/help）
+  --no-input 禁止 git / gh 交互提问，适合无人值守
+  --no-color 强制纯文本输出
+
 加速说明喵~:
   clone 会先走 ~/.config/gitx-tui/config.toml 里的 [network] proxy 镜像，失败自动回退直连
   pull / fetch 也会顺手加速，--no-proxy 或 [cli] no_proxy 可以全程直连哦喵~";
@@ -88,6 +95,18 @@ struct Cli {
     /// 不走近路，直接连 GitHub 喵~
     #[arg(long, global = true)]
     no_proxy: bool,
+
+    /// 输出 JSON，方便 AI 和脚本解析喵~
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// 禁止交互提问，适合无人值守喵~
+    #[arg(long, global = true)]
+    no_input: bool,
+
+    /// 强制不要颜色喵~
+    #[arg(long, global = true)]
+    no_color: bool,
 
     /// 显示帮助喵~
     #[arg(short = 'h', long = "help", global = true, action = clap::ArgAction::Help)]
@@ -944,25 +963,59 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => error.format(&mut command).exit(),
     };
+    output::configure(cli.json, cli.no_input, cli.no_color);
+    if cli.json && !json_supported(&cli.command) {
+        output::error(
+            "这个子命令暂时还不支持 --json 喵~支持 clone/status/log/branch/tag/remote/diff/show/doctor/config/workflow/runs/pr/issue/release/download/help",
+        );
+        return ExitCode::FAILURE;
+    }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let p = Paint::auto();
-            eprintln!(
-                "\n  {} {}",
-                p.fg(paint::RED, CROSS_ICON),
-                p.fg(paint::RED, &error)
-            );
-            if let Some(tip) = error_tip(&error) {
+            if output::json_mode() {
+                output::error(&error);
+            } else {
+                let p = Paint::auto();
                 eprintln!(
-                    "  {} {}",
-                    p.fg(paint::YELLOW, INFO_ICON),
-                    p.fg(paint::SUBTEXT, tip)
+                    "\n  {} {}",
+                    p.fg(paint::RED, CROSS_ICON),
+                    p.fg(paint::RED, &error)
                 );
+                if let Some(tip) = error_tip(&error) {
+                    eprintln!(
+                        "  {} {}",
+                        p.fg(paint::YELLOW, INFO_ICON),
+                        p.fg(paint::SUBTEXT, tip)
+                    );
+                }
             }
             ExitCode::FAILURE
         }
     }
+}
+
+fn json_supported(command: &Commands) -> bool {
+    matches!(
+        command,
+        Commands::Clone { .. }
+            | Commands::Status { .. }
+            | Commands::Log { .. }
+            | Commands::Branch { .. }
+            | Commands::Tag { .. }
+            | Commands::Remote { .. }
+            | Commands::Diff { .. }
+            | Commands::Show { .. }
+            | Commands::Doctor
+            | Commands::Workflow { .. }
+            | Commands::Runs { .. }
+            | Commands::Pr { .. }
+            | Commands::Issue { .. }
+            | Commands::Release { .. }
+            | Commands::Download { .. }
+            | Commands::Config { .. }
+            | Commands::Help { .. }
+    )
 }
 
 fn error_tip(error: &str) -> Option<&'static str> {
@@ -1473,6 +1526,64 @@ fn run(cli: Cli) -> Result<(), String> {
 
 fn show_help(topic: Option<&str>) -> Result<(), String> {
     let mut command = styled_command();
+    if output::json_mode() {
+        if let Some(name) = topic {
+            let Some(sub) = command.find_subcommand_mut(name) else {
+                return Err(format!(
+                    "没有 {name} 这个命令喵~敲 gxc --help 看看所有用法吧喵~"
+                ));
+            };
+            let mut sub = sub.clone();
+            let args: Vec<serde_json::Value> = sub
+                .get_arguments()
+                .map(|arg| {
+                    json!({
+                        "id": arg.get_id().to_string(),
+                        "short": arg.get_short().map(|ch| ch.to_string()),
+                        "long": arg.get_long(),
+                        "help": arg.get_help().map(|help| help.to_string()).unwrap_or_default(),
+                        "required": arg.is_required_set(),
+                        "positional": arg.is_positional(),
+                    })
+                })
+                .collect();
+            let usage = sub
+                .render_usage()
+                .to_string()
+                .replacen("Usage: ", "Usage: gxc ", 1);
+            output::success(json!({
+                "name": sub.get_name(),
+                "about": sub.get_about().map(|about| about.to_string()).unwrap_or_default(),
+                "aliases": sub.get_all_aliases().collect::<Vec<_>>(),
+                "usage": usage,
+                "arguments": args,
+            }));
+            return Ok(());
+        }
+        let commands: Vec<serde_json::Value> = command
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .map(|sub| {
+                let mut sub = sub.clone();
+                let usage = sub
+                    .render_usage()
+                    .to_string()
+                    .replacen("Usage: ", "Usage: gxc ", 1);
+                json!({
+                    "name": sub.get_name(),
+                    "about": sub.get_about().map(|about| about.to_string()).unwrap_or_default(),
+                    "aliases": sub.get_all_aliases().collect::<Vec<_>>(),
+                    "usage": usage,
+                })
+            })
+            .collect();
+        output::success(json!({
+            "name": "gxc",
+            "version": CLI_VERSION,
+            "commands": commands,
+        }));
+        return Ok(());
+    }
     match topic {
         Some(name) => match command.find_subcommand_mut(name) {
             Some(sub) => {
@@ -1560,7 +1671,9 @@ fn clone_repo(
         !no_proxy && !proxy.trim().is_empty() && direct.starts_with("https://github.com/");
     let accelerated = accelerate(&proxy, &direct);
     let use_proxy = can_proxy && accelerated != direct;
+    let json_mode = output::json_mode();
     let p = Paint::auto();
+    if !json_mode {
     println!();
     println!(
         "  {} {}",
@@ -1606,6 +1719,7 @@ fn clone_repo(
         );
     }
     println!();
+    }
 
     let existed_empty = target.exists();
     let mut used_proxy = false;
@@ -1633,11 +1747,13 @@ fn clone_repo(
     };
     if result.is_err() && use_proxy {
         cleanup_failed_clone(&target, existed_empty);
-        println!();
-        println!(
-            "  {} 加速镜像没拉下来，换直连再试一次喵~",
-            p.fg(paint::YELLOW, BRANCH_ICON)
-        );
+        if !json_mode {
+            println!();
+            println!(
+                "  {} 加速镜像没拉下来，换直连再试一次喵~",
+                p.fg(paint::YELLOW, BRANCH_ICON)
+            );
+        }
         used_proxy = false;
         result = clone_command(
             &direct,
@@ -1656,6 +1772,18 @@ fn clone_repo(
             &[],
             &["remote", "set-url", "origin", &direct],
         );
+    }
+    if json_mode {
+        output::success(json!({
+            "action": "clone",
+            "repository": full_name,
+            "path": target.display().to_string(),
+            "branch": branch,
+            "depth": depth,
+            "bare": bare,
+            "proxy": used_proxy,
+        }));
+        return Ok(());
     }
     println!();
     println!("  {} 克隆完成喵~", p.fg(paint::GREEN, CHECK_ICON));
@@ -1700,7 +1828,11 @@ fn clone_command(
     bare: bool,
 ) -> Result<(), String> {
     let mut command = std::process::Command::new("git");
-    command.args(["clone", "--progress"]);
+    if output::json_mode() {
+        command.args(["clone", "--quiet"]);
+    } else {
+        command.args(["clone", "--progress"]);
+    }
     if let Some(branch) = branch {
         command.args(["--branch", branch]);
     }
@@ -1717,6 +1849,14 @@ fn clone_command(
         command.arg("--bare");
     }
     command.arg("--").arg(url).arg(target);
+    if output::no_input() {
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", "true")
+            .env("GIT_PAGER", "cat")
+            .env("GIT_ASKPASS", "true")
+            .stdin(Stdio::null());
+    }
     let status = command
         .status()
         .map_err(|err| format!("跑不了 git 喵~：{err}"))?;
@@ -2198,6 +2338,36 @@ fn show_status(
     } else if unstaged_only {
         entries.retain(|e| e.worktree != ' ' && e.worktree != '?' && e.worktree != '!');
     }
+    if output::json_mode() {
+        let files: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|entry| {
+                let untracked = entry.index == '?';
+                let ignored = entry.index == '!';
+                let staged = !untracked && !ignored && entry.index != ' ';
+                let unstaged = !untracked && !ignored && entry.worktree != ' ';
+                json!({
+                    "path": entry.path,
+                    "index": entry.index.to_string(),
+                    "worktree": entry.worktree.to_string(),
+                    "staged": staged,
+                    "unstaged": unstaged,
+                    "untracked": untracked,
+                    "ignored": ignored,
+                })
+            })
+            .collect();
+        output::success(json!({
+            "repository": root.display().to_string(),
+            "branch": if branch.is_empty() { "HEAD" } else { branch.as_str() },
+            "tracking": tracking,
+            "ahead": ahead,
+            "behind": behind,
+            "clean": entries.is_empty(),
+            "files": files,
+        }));
+        return Ok(());
+    }
     let p = Paint::auto();
     if short {
         for entry in &entries {
@@ -2335,9 +2505,9 @@ fn show_log(
     let limit = limit.max(1);
     let limit_text = limit.to_string();
     let pretty = if decorate {
-        "--pretty=format:%h%x1f%an%x1f%ar%x1f%s%x1f%d"
+        "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1f%d"
     } else {
-        "--pretty=format:%h%x1f%an%x1f%ar%x1f%s"
+        "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s"
     };
     let mut args: Vec<String> = vec![
         "log".to_string(),
@@ -2376,6 +2546,15 @@ fn show_log(
                 || error.contains("your current branch")
                 || error.contains("bad default revision") =>
         {
+            if output::json_mode() {
+                let branch = current_branch(&root).unwrap_or_else(|_| "HEAD".to_string());
+                output::success(json!({
+                    "repository": root.display().to_string(),
+                    "branch": branch,
+                    "commits": [],
+                }));
+                return Ok(());
+            }
             let p = Paint::auto();
             println!();
             println!("  {}", p.dim("还没有任何提交喵~"));
@@ -2384,6 +2563,35 @@ fn show_log(
         Err(error) => return Err(error),
     };
     let branch = current_branch(&root).unwrap_or_else(|_| "HEAD".to_string());
+    if output::json_mode() {
+        let commits: Vec<serde_json::Value> = raw
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut fields = line.split('\u{1f}');
+                let full_hash = fields.next().unwrap_or("");
+                let hash = fields.next().unwrap_or("");
+                let author = fields.next().unwrap_or("");
+                let when = fields.next().unwrap_or("");
+                let subject = fields.next().unwrap_or("");
+                let refs = fields.next().unwrap_or("").trim();
+                json!({
+                    "hash": full_hash,
+                    "short_hash": hash,
+                    "author": author,
+                    "date": when,
+                    "subject": subject,
+                    "refs": refs,
+                })
+            })
+            .collect();
+        output::success(json!({
+            "repository": root.display().to_string(),
+            "branch": branch,
+            "commits": commits,
+        }));
+        return Ok(());
+    }
     let p = Paint::auto();
     println!();
     println!(
@@ -2400,6 +2608,7 @@ fn show_log(
             continue;
         }
         let mut fields = line.split('\u{1f}');
+        let _full_hash = fields.next().unwrap_or("");
         let hash = fields.next().unwrap_or("");
         let author = fields.next().unwrap_or("");
         let when = fields.next().unwrap_or("");
@@ -2455,12 +2664,20 @@ fn branch_cmd(
         args.push(new_name.to_string());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         git_at(Some(&root), &[], &refs)?;
-        println!();
-        println!(
-            "  {} 分支重命名成 {} 啦喵~",
-            p.fg(paint::GREEN, CHECK_ICON),
-            p.fg(paint::LAVENDER, new_name)
-        );
+        if output::json_mode() {
+            output::success(json!({
+                "action": "rename",
+                "branch": name.unwrap_or("HEAD"),
+                "to": new_name,
+            }));
+        } else {
+            println!();
+            println!(
+                "  {} 分支重命名成 {} 啦喵~",
+                p.fg(paint::GREEN, CHECK_ICON),
+                p.fg(paint::LAVENDER, new_name)
+            );
+        }
         return Ok(());
     }
     if delete {
@@ -2469,12 +2686,16 @@ fn branch_cmd(
         };
         let del_flag = if force { "-D" } else { "-d" };
         git_at(Some(&root), &[], &["branch", del_flag, name])?;
-        println!();
-        println!(
-            "  {} 删掉分支 {} 啦喵~",
-            p.fg(paint::GREEN, CHECK_ICON),
-            p.fg(paint::LAVENDER, name)
-        );
+        if output::json_mode() {
+            output::success(json!({ "action": "delete", "branch": name }));
+        } else {
+            println!();
+            println!(
+                "  {} 删掉分支 {} 啦喵~",
+                p.fg(paint::GREEN, CHECK_ICON),
+                p.fg(paint::LAVENDER, name)
+            );
+        }
         return Ok(());
     }
     if let Some(name) = name {
@@ -2485,13 +2706,17 @@ fn branch_cmd(
         args.push(name.to_string());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         git_at(Some(&root), &[], &refs)?;
-        println!();
-        println!(
-            "  {} 新建分支 {} 啦喵~用 gxc switch {} 切过去哦喵~",
-            p.fg(paint::GREEN, CHECK_ICON),
-            p.fg(paint::LAVENDER, name),
-            name
-        );
+        if output::json_mode() {
+            output::success(json!({ "action": "create", "branch": name }));
+        } else {
+            println!();
+            println!(
+                "  {} 新建分支 {} 啦喵~用 gxc switch {} 切过去哦喵~",
+                p.fg(paint::GREEN, CHECK_ICON),
+                p.fg(paint::LAVENDER, name),
+                name
+            );
+        }
         return Ok(());
     }
     let mut args: Vec<String> = vec![
@@ -2515,6 +2740,30 @@ fn branch_cmd(
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let raw = git_at(Some(&root), &[], &refs)?;
+    if output::json_mode() {
+        let branches: Vec<serde_json::Value> = raw
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut fields = line.split('\0');
+                let head = fields.next().unwrap_or("");
+                let name = fields.next().unwrap_or("");
+                let upstream = fields.next().unwrap_or("");
+                let hash = fields.next().unwrap_or("");
+                json!({
+                    "name": name,
+                    "current": head.trim() == "*",
+                    "upstream": upstream,
+                    "hash": hash,
+                })
+            })
+            .collect();
+        output::success(json!({
+            "repository": root.display().to_string(),
+            "branches": branches,
+        }));
+        return Ok(());
+    }
     println!();
     println!(
         "  {}  {} 的分支",
@@ -2655,5 +2904,38 @@ fn show_diff(
         args.extend(paths.iter().cloned());
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if output::json_mode() {
+        let raw = git_at(Some(&root), &[], &refs)?;
+        let mut data = json!({
+            "repository": root.display().to_string(),
+            "staged": staged,
+            "stat": stat,
+            "name_only": name_only,
+            "name_status": name_status,
+            "check": check,
+            "ignore_space": ignore_space,
+        });
+        if name_only {
+            let files: Vec<&str> = raw.lines().filter(|line| !line.trim().is_empty()).collect();
+            data["files"] = json!(files);
+        } else if name_status {
+            let files: Vec<serde_json::Value> = raw
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| {
+                    let mut parts = line.splitn(2, '\t');
+                    json!({
+                        "status": parts.next().unwrap_or(""),
+                        "path": parts.next().unwrap_or(""),
+                    })
+                })
+                .collect();
+            data["files"] = json!(files);
+        } else {
+            data["output"] = json!(raw);
+        }
+        output::success(data);
+        return Ok(());
+    }
     git_status_at(Some(&root), &[], &refs)
 }

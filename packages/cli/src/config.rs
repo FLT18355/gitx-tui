@@ -1,6 +1,8 @@
 //! gxc 配置小管家喵~ 和 TUI 共用 ~/.config/gitx-tui/config.toml，
 //! 新版按 [network] [tui] [cli] 等区块组织，旧版平铺配置也能自动搬家喵~
+use crate::output;
 use crate::paint::{self, Paint};
+use serde_json::json;
 use clap::Subcommand;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -545,17 +547,47 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
     match command.unwrap_or(ConfigCmd::List) {
         ConfigCmd::Path => {
             let path = ensure_config()?;
-            println!("{}", display_path(&path));
+            if output::json_mode() {
+                output::success(json!({ "path": display_path(&path) }));
+            } else {
+                println!("{}", display_path(&path));
+            }
             Ok(())
         }
         ConfigCmd::Show => {
             let raw = read_raw()?;
-            print!("{raw}");
+            if output::json_mode() {
+                output::success(json!({
+                    "path": display_path(&config_path()),
+                    "content": raw,
+                }));
+            } else {
+                print!("{raw}");
+            }
             Ok(())
         }
         ConfigCmd::List => {
             let path = ensure_config()?;
             let table = read_table()?;
+            if output::json_mode() {
+                let items: Vec<serde_json::Value> = SPECS
+                    .iter()
+                    .map(|spec| {
+                        json!({
+                            "key": spec.key,
+                            "value": get_path(&table, spec.key)
+                                .map(value_text)
+                                .unwrap_or_default(),
+                        })
+                    })
+                    .collect();
+                output::success(json!({
+                    "path": display_path(&path),
+                    "state_path": display_path(&state_path()),
+                    "items": items,
+                }));
+                return Ok(());
+            }
             println!();
             println!(
                 "  {}  {}  {}",
@@ -599,7 +631,11 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
             let key = normalize_key(&key)?;
             let table = read_table()?;
             let value = get_path(&table, &key).map(value_text).unwrap_or_default();
-            println!("{value}");
+            if output::json_mode() {
+                output::success(json!({ "key": key, "value": value }));
+            } else {
+                println!("{value}");
+            }
             Ok(())
         }
         ConfigCmd::Set { key, value } => {
@@ -610,18 +646,26 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
             insert_path(&mut table, &key, parsed);
             save_table(&table)?;
             let display_value = get_path(&table, &key).map(value_text).unwrap_or_default();
-            println!();
-            println!(
-                "  {} {} = {}",
-                p.fg(paint::GREEN, CHECK_ICON),
-                p.fg(paint::LAVENDER, &key),
-                p.fg(paint::TEXT, &display_value)
-            );
-            println!(
-                "  {}  已保存到 {}",
-                p.fg(paint::OVERLAY, "配置"),
-                p.fg(paint::SUBTEXT, &display_path(&config_path()))
-            );
+            if output::json_mode() {
+                output::success(json!({
+                    "key": key,
+                    "value": display_value,
+                    "path": display_path(&config_path()),
+                }));
+            } else {
+                println!();
+                println!(
+                    "  {} {} = {}",
+                    p.fg(paint::GREEN, CHECK_ICON),
+                    p.fg(paint::LAVENDER, &key),
+                    p.fg(paint::TEXT, &display_value)
+                );
+                println!(
+                    "  {}  已保存到 {}",
+                    p.fg(paint::OVERLAY, "配置"),
+                    p.fg(paint::SUBTEXT, &display_path(&config_path()))
+                );
+            }
             Ok(())
         }
         ConfigCmd::Reset => {
@@ -639,12 +683,19 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
             fs::write(&path, DEFAULT_CONFIG)
                 .map_err(|err| format!("默认配置写不出来喵~：{err}"))?;
             secure_file(&path);
-            println!();
-            println!(
-                "  {} 配置恢复成默认啦喵~ {}",
-                p.fg(paint::GREEN, CHECK_ICON),
-                p.fg(paint::SUBTEXT, &display_path(&path))
-            );
+            if output::json_mode() {
+                output::success(json!({
+                    "action": "reset",
+                    "path": display_path(&path),
+                }));
+            } else {
+                println!();
+                println!(
+                    "  {} 配置恢复成默认啦喵~ {}",
+                    p.fg(paint::GREEN, CHECK_ICON),
+                    p.fg(paint::SUBTEXT, &display_path(&path))
+                );
+            }
             Ok(())
         }
         ConfigCmd::Edit => {
@@ -674,12 +725,19 @@ pub fn run(command: Option<ConfigCmd>) -> Result<(), String> {
                     "编辑器 {editor} 退出码不对喵~配置不一定保存成功哦喵~"
                 ));
             }
-            println!();
-            println!(
-                "  {} 配置编辑完啦喵~ {}",
-                p.fg(paint::GREEN, CHECK_ICON),
-                p.fg(paint::SUBTEXT, &display_path(&path))
-            );
+            if output::json_mode() {
+                output::success(json!({
+                    "action": "edit",
+                    "path": display_path(&path),
+                }));
+            } else {
+                println!();
+                println!(
+                    "  {} 配置编辑完啦喵~ {}",
+                    p.fg(paint::GREEN, CHECK_ICON),
+                    p.fg(paint::SUBTEXT, &display_path(&path))
+                );
+            }
             Ok(())
         }
     }
