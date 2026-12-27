@@ -28,9 +28,11 @@ jobs:
         shell: bash
         run: |
           tag="${GITHUB_REF_NAME#gxc-v}"
+          # 展示版 tag 可能写成 0.1.0.cli-beta.1，Cargo 里是 0.1.0-cli-beta.1 喵~
+          tag_version="$(printf '%s' "$tag" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)\./\1-/')"
           cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' packages/cli/Cargo.toml | head -n1)"
-          echo "tag=$tag cargo=$cargo_version"
-          test "$tag" = "$cargo_version" || {
+          echo "tag=$tag normalized=$tag_version cargo=$cargo_version"
+          test "$tag_version" = "$cargo_version" || {
             echo "::error::packages/cli/Cargo.toml 版本 $cargo_version 和标签 $tag 不一致喵~"
             exit 1
           }
