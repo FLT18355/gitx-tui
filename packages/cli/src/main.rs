@@ -11,6 +11,7 @@ use paint::Paint;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+const CLI_VERSION: &str = "v0.1.0.cli-beta.1";
 const REPO_ICON: &str = "\u{f02a6}";
 const BRANCH_ICON: &str = "\u{e0a0}";
 const COMMIT_ICON: &str = "\u{f417}";
@@ -29,20 +30,24 @@ const HELP_TEMPLATE: &str = "\
 const AFTER_HELP: &str = "\
 示例喵~:
   gxc clone ratatui/ratatui
-  gxc clone ratatui/ratatui ~/code/ratatui
-  gxc add . && gxc commit -m \"feat: 加点新东西喵~\"
+  gxc commit -m \"feat: 加点新东西喵~\"
   gxc push
   gxc pull --rebase
   gxc status
   gxc log -n 5
+  gxc branch
+  gxc switch main
+  gxc diff --staged
 
 加速说明喵~:
   clone 会先走 ~/.config/gitx-tui/config.toml 里的 proxy 镜像，失败自动回退直连
-  pull 的 fetch 也会顺手加速，--no-proxy 可以全程直连哦喵~";
+  pull 的 fetch 也会顺手加速，--no-proxy 可以全程直连哦喵~"
+;
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = CLI_VERSION,
+    propagate_version = true,
     disable_help_subcommand = true,
     disable_help_flag = true,
     disable_version_flag = true
@@ -53,11 +58,16 @@ struct Cli {
     no_proxy: bool,
 
     /// 显示帮助喵~
-    #[arg(short = 'h', long = "help", action = clap::ArgAction::Help)]
+    #[arg(short = 'h', long = "help", global = true, action = clap::ArgAction::Help)]
     help: Option<bool>,
 
     /// 显示版本喵~
-    #[arg(short = 'V', long = "version", action = clap::ArgAction::Version)]
+    #[arg(
+        short = 'V',
+        long = "version",
+        global = true,
+        action = clap::ArgAction::Version
+    )]
     version: Option<bool>,
 
     #[command(subcommand)]
@@ -92,7 +102,10 @@ enum Commands {
         /// 允许空提交喵~
         #[arg(long)]
         allow_empty: bool,
-        /// 只提交这些路径喵~
+        /// 不自动暂存改动，只提交暂存区喵~
+        #[arg(long)]
+        no_add: bool,
+        /// 只自动暂存并提交这些路径喵~
         paths: Vec<String>,
     },
     /// 把当前分支推到远端喵~
@@ -123,6 +136,33 @@ enum Commands {
         #[arg(short = 'n', long, default_value_t = 10)]
         limit: usize,
     },
+    /// 看本地分支、新建分支或删除分支喵~
+    Branch {
+        /// 分支名字，不写就列出分支喵~
+        name: Option<String>,
+        /// 删除这个分支喵~
+        #[arg(short, long)]
+        delete: bool,
+        /// 顺便列出远端分支喵~
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// 切换分支喵~
+    Switch {
+        /// 要切过去的分支名喵~
+        branch: String,
+        /// 分支不存在就新建再切过去喵~
+        #[arg(short, long)]
+        create: bool,
+    },
+    /// 看改动差异喵~
+    Diff {
+        /// 只看已经暂存的改动喵~
+        #[arg(long)]
+        staged: bool,
+        /// 只看这些路径的改动喵~
+        paths: Vec<String>,
+    },
     /// 显示帮助喵~
     Help {
         /// 想看哪个子命令的帮助喵~
@@ -143,11 +183,13 @@ fn clap_styles() -> Styles {
 
 fn styled_command() -> clap::Command {
     Cli::command()
-        .version(env!("CARGO_PKG_VERSION"))
+        .version(CLI_VERSION)
         .styles(clap_styles())
         .help_template(HELP_TEMPLATE)
         .after_help(AFTER_HELP)
-        .about("带加速的 git 小帮手喵~ clone / add / commit / push / pull / status / log")
+        .about(
+            "带加速的 git 小帮手喵~ clone / add / commit / push / pull / status / log / branch / switch / diff",
+        )
 }
 
 fn main() -> ExitCode {
@@ -184,8 +226,16 @@ fn run(cli: Cli) -> Result<(), String> {
             all,
             amend,
             allow_empty,
+            no_add,
             paths,
-        } => commit_changes(message.as_deref(), all, amend, allow_empty, &paths),
+        } => commit_changes(
+            message.as_deref(),
+            all,
+            amend,
+            allow_empty,
+            no_add,
+            &paths,
+        ),
         Commands::Push {
             remote,
             branch,
@@ -194,6 +244,9 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::Pull { rebase } => pull_changes(rebase, no_proxy),
         Commands::Status { short } => show_status(short),
         Commands::Log { limit } => show_log(limit),
+        Commands::Branch { name, delete, all } => branch_cmd(name.as_deref(), delete, all),
+        Commands::Switch { branch, create } => switch_branch(&branch, create),
+        Commands::Diff { staged, paths } => show_diff(staged, &paths),
         Commands::Help { command } => show_help(command.as_deref()),
     }
 }
@@ -208,7 +261,7 @@ fn show_help(topic: Option<&str>) -> Result<(), String> {
             }
             None => {
                 return Err(format!(
-                    "没有 {name} 这个命令喵~可用：clone / add / commit / push / pull / status / log"
+                    "没有 {name} 这个命令喵~可用：clone / add / commit / push / pull / status / log / branch / switch / diff"
                 ));
             }
         },
@@ -444,9 +497,27 @@ fn commit_changes(
     all: bool,
     amend: bool,
     allow_empty: bool,
+    no_add: bool,
     paths: &[String],
 ) -> Result<(), String> {
     let root = repo_root()?;
+    let p = Paint::auto();
+    if !no_add {
+        // 不用先 add 啦喵~ 提交前自动把所有改动放进暂存区喵~
+        let mut add_args: Vec<String> = vec!["add".to_string(), "-A".to_string(), "--".to_string()];
+        if paths.is_empty() {
+            add_args.push(".".to_string());
+        } else {
+            add_args.extend(paths.iter().cloned());
+        }
+        let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
+        git_at(Some(&root), &[], &add_refs)?;
+        println!();
+        println!(
+            "  {} 已经自动把改动都暂存好啦喵~",
+            p.fg(paint::GREEN, CHECK_ICON)
+        );
+    }
     let mut args: Vec<String> = vec!["commit".to_string()];
     if let Some(message) = message {
         args.push("-m".to_string());
@@ -468,8 +539,9 @@ fn commit_changes(
         args.extend(paths.iter().cloned());
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let p = Paint::auto();
-    println!();
+    if no_add {
+        println!();
+    }
     println!(
         "  {} {}",
         p.fg(paint::MAUVE, COMMIT_ICON),
@@ -841,4 +913,115 @@ fn show_log(limit: usize) -> Result<(), String> {
         println!("  {}", p.dim("还没有任何提交喵~"));
     }
     Ok(())
+}
+
+fn branch_cmd(name: Option<&str>, delete: bool, all: bool) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    if delete {
+        let Some(name) = name else {
+            return Err("要删哪个分支呀喵~写个分支名嘛喵~".to_string());
+        };
+        git_at(Some(&root), &[], &["branch", "-d", name])?;
+        println!();
+        println!(
+            "  {} 删掉分支 {} 啦喵~",
+            p.fg(paint::GREEN, CHECK_ICON),
+            p.fg(paint::LAVENDER, name)
+        );
+        return Ok(());
+    }
+    if let Some(name) = name {
+        git_at(Some(&root), &[], &["branch", name])?;
+        println!();
+        println!(
+            "  {} 新建分支 {} 啦喵~用 gxc switch {} 切过去哦喵~",
+            p.fg(paint::GREEN, CHECK_ICON),
+            p.fg(paint::LAVENDER, name),
+            name
+        );
+        return Ok(());
+    }
+    let mut args = vec![
+        "branch",
+        "--format=%(HEAD)%x1f%(refname:short)%x1f%(upstream:short)%x1f%(objectname:short)",
+    ];
+    if all {
+        args.insert(1, "--all");
+    }
+    let raw = git_at(Some(&root), &[], &args)?;
+    println!();
+    println!(
+        "  {}  {} 的分支",
+        p.fg(paint::MAUVE, BRANCH_ICON),
+        p.bold(&display_path(&root))
+    );
+    println!();
+    let mut count = 0usize;
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut fields = line.split('\u{1f}');
+        let head = fields.next().unwrap_or("");
+        let name = fields.next().unwrap_or("");
+        let upstream = fields.next().unwrap_or("");
+        let hash = fields.next().unwrap_or("");
+        let current = head.trim() == "*";
+        count += 1;
+        let mark = if current {
+            p.fg(paint::GREEN, "*")
+        } else {
+            p.dim(" ")
+        };
+        let mut detail = vec![p.fg(paint::YELLOW, hash)];
+        if !upstream.is_empty() {
+            detail.push(p.fg(paint::SUBTEXT, &format!("-> {upstream}")));
+        }
+        println!(
+            "  {} {}  {}",
+            mark,
+            p.fg(
+                if current { paint::LAVENDER } else { paint::TEXT },
+                name
+            ),
+            p.dim(&detail.join(" "))
+        );
+    }
+    if count == 0 {
+        println!("  {}", p.dim("还没有分支喵~"));
+    }
+    Ok(())
+}
+
+fn switch_branch(branch: &str, create: bool) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let args: Vec<&str> = if create {
+        vec!["switch", "-c", branch]
+    } else {
+        vec!["switch", branch]
+    };
+    git_at(Some(&root), &[], &args)?;
+    println!();
+    println!(
+        "  {} 切到 {} 分支啦喵~",
+        p.fg(paint::GREEN, CHECK_ICON),
+        p.fg(paint::LAVENDER, branch)
+    );
+    Ok(())
+}
+
+fn show_diff(staged: bool, paths: &[String]) -> Result<(), String> {
+    let root = repo_root()?;
+    let mut args: Vec<String> = vec!["diff".to_string()];
+    if staged {
+        args.push("--staged".to_string());
+    }
+    if !paths.is_empty() {
+        args.push("--".to_string());
+        args.extend(paths.iter().cloned());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_status_at(Some(&root), &[], &refs)
 }

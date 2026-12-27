@@ -1,6 +1,6 @@
 [package]
 name = "gxc"
-version = "0.1.0"
+version = "0.1.0-cli-beta.1"
 edition = "2024"
 rust-version = "1.88"
 description = "带加速的 git 命令行小帮手喵~"
