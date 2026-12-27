@@ -143,9 +143,49 @@ pub fn tag(
     message: Option<&str>,
     delete: bool,
     force: bool,
+    list: Option<&str>,
+    contains: Option<&str>,
+    remote: Option<&str>,
+    push: bool,
+    sort: &str,
 ) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
+    if let Some(remote) = remote {
+        let raw = git_at(Some(&root), &[], &["ls-remote", "--tags", "--refs", remote])?;
+        let mut rows: Vec<(String, String)> = Vec::new();
+        for line in raw.lines() {
+            let mut parts = line.split_whitespace();
+            let sha = parts.next().unwrap_or("");
+            let reference = parts.next().unwrap_or("");
+            if let Some(tag_name) = reference.strip_prefix("refs/tags/") {
+                rows.push((
+                    tag_name.to_string(),
+                    sha.chars().take(7).collect::<String>(),
+                ));
+            }
+        }
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        println!();
+        println!(
+            "  {}  {} 的远端标签",
+            p.fg(paint::MAUVE, TAG_ICON),
+            p.bold(remote)
+        );
+        println!();
+        if rows.is_empty() {
+            println!("  {}", p.dim("远端还没有标签喵~"));
+        } else {
+            for (tag_name, sha) in &rows {
+                println!(
+                    "  {}  {}",
+                    p.fg(paint::LAVENDER, tag_name),
+                    p.fg(paint::YELLOW, sha)
+                );
+            }
+        }
+        return Ok(());
+    }
     if delete {
         let Some(name) = name else {
             return Err("要删哪个标签呀喵~写个标签名嘛喵~".to_string());
@@ -177,17 +217,27 @@ pub fn tag(
             git_at(Some(&root), &[], &refs)?;
             ok_line(p, &format!("建好轻量标签 {name} 啦喵~"));
         }
+        if push {
+            git_at(Some(&root), &[], &["push", "origin", name])?;
+            ok_line(p, &format!("标签 {name} 推到 origin 啦喵~"));
+        }
         return Ok(());
     }
-    let raw = git_at(
-        Some(&root),
-        &[],
-        &[
-            "tag",
-            "--sort=-creatordate",
-            "--format=%(refname:short)%00%(creatordate:relative)%00%(subject)",
-        ],
-    )?;
+    let mut args: Vec<String> = vec![
+        "tag".to_string(),
+        format!("--sort={sort}"),
+        "--format=%(refname:short)%00%(creatordate:relative)%00%(subject)".to_string(),
+    ];
+    if let Some(pattern) = list {
+        args.push("-l".to_string());
+        args.push(pattern.to_string());
+    }
+    if let Some(commit) = contains {
+        args.push("--contains".to_string());
+        args.push(commit.to_string());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let raw = git_at(Some(&root), &[], &refs)?;
     println!();
     println!(
         "  {}  {} 的标签",

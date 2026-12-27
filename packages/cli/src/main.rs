@@ -191,7 +191,7 @@ enum Commands {
         #[arg(long)]
         grep: Option<String>,
     },
-    /// 看本地分支、新建分支或删除分支喵~
+    /// 看本地分支、新建、删除或重命名分支喵~
     Branch {
         /// 分支名字，不写就列出分支喵~
         name: Option<String>,
@@ -204,6 +204,24 @@ enum Commands {
         /// 只看远端分支喵~
         #[arg(short, long)]
         remote: bool,
+        /// 重命名分支喵~（不写原名就改当前分支）
+        #[arg(short = 'm', long = "move", value_name = "NEW")]
+        move_to: Option<String>,
+        /// 删除或创建时强制一点喵~
+        #[arg(short, long)]
+        force: bool,
+        /// 强制删除分支，等同 -d -f 喵~
+        #[arg(short = 'D', long = "delete-force")]
+        force_delete: bool,
+        /// 只看已经合并的分支喵~
+        #[arg(long, conflicts_with_all = ["no_merged", "contains", "remote"])]
+        merged: bool,
+        /// 只看还没合并的分支喵~
+        #[arg(long, conflicts_with_all = ["merged", "contains", "remote"])]
+        no_merged: bool,
+        /// 只看包含某个提交的分支喵~
+        #[arg(long, value_name = "COMMIT", conflicts_with_all = ["merged", "no_merged", "remote"])]
+        contains: Option<String>,
     },
     /// 切换分支喵~
     Switch {
@@ -280,7 +298,7 @@ enum Commands {
         #[arg(long, conflicts_with_all = ["continue_rebase", "abort"])]
         skip: bool,
     },
-    /// 看标签、建标签或删标签喵~
+    /// 看标签、建标签、删标签或推标签喵~
     Tag {
         /// 标签名字，不写就列出标签喵~
         name: Option<String>,
@@ -293,6 +311,21 @@ enum Commands {
         /// 同名标签已存在时覆盖喵~
         #[arg(short, long)]
         force: bool,
+        /// 按模式筛选标签喵~
+        #[arg(short, long, num_args = 0..=1, default_missing_value = "*", value_name = "模式")]
+        list: Option<String>,
+        /// 只看包含某个提交的标签喵~
+        #[arg(long, value_name = "COMMIT")]
+        contains: Option<String>,
+        /// 看远端仓库的标签喵~
+        #[arg(long, num_args = 0..=1, default_missing_value = "origin", value_name = "REMOTE")]
+        remote: Option<String>,
+        /// 建好标签后顺便推到 origin 喵~
+        #[arg(long)]
+        push: bool,
+        /// 标签列表的排序方式喵~
+        #[arg(long, default_value = "-creatordate", value_name = "KEY")]
+        sort: String,
     },
     /// 暂存和取回改动喵~
     Stash {
@@ -470,6 +503,9 @@ enum Commands {
         /// 不恢复旧的 .part 文件，重新下载喵~
         #[arg(long)]
         restart: bool,
+        /// 从仓库的 Release 里挑一个文件下载喵~
+        #[arg(long, conflicts_with = "branch")]
+        release: bool,
     },
     /// 显示帮助喵~
     Help {
@@ -586,7 +622,23 @@ fn run(cli: Cli) -> Result<(), String> {
             delete,
             all,
             remote,
-        } => branch_cmd(name.as_deref(), delete, all, remote),
+            move_to,
+            force,
+            force_delete,
+            merged,
+            no_merged,
+            contains,
+        } => branch_cmd(
+            name.as_deref(),
+            delete || force_delete,
+            all,
+            remote,
+            move_to.as_deref(),
+            force || force_delete,
+            merged,
+            no_merged,
+            contains.as_deref(),
+        ),
         Commands::Switch {
             branch,
             create,
@@ -622,7 +674,22 @@ fn run(cli: Cli) -> Result<(), String> {
             message,
             delete,
             force,
-        } => extras::tag(name.as_deref(), message.as_deref(), delete, force),
+            list,
+            contains,
+            remote,
+            push,
+            sort,
+        } => extras::tag(
+            name.as_deref(),
+            message.as_deref(),
+            delete,
+            force,
+            list.as_deref(),
+            contains.as_deref(),
+            remote.as_deref(),
+            push,
+            &sort,
+        ),
         Commands::Stash { command } => extras::stash(command),
         Commands::Reset {
             soft,
@@ -691,14 +758,21 @@ fn run(cli: Cli) -> Result<(), String> {
             branch,
             force,
             restart,
-        } => download::run(
-            &source,
-            output.as_deref(),
-            branch.as_deref(),
-            force,
-            restart,
-            no_proxy,
-        ),
+            release,
+        } => {
+            if release {
+                download::download_release(&source, output.as_deref(), force, restart, no_proxy)
+            } else {
+                download::run(
+                    &source,
+                    output.as_deref(),
+                    branch.as_deref(),
+                    force,
+                    restart,
+                    no_proxy,
+                )
+            }
+        }
         Commands::Help { command } => show_help(command.as_deref()),
     }
 }
@@ -1473,14 +1547,42 @@ fn show_log(
     Ok(())
 }
 
-fn branch_cmd(name: Option<&str>, delete: bool, all: bool, remote: bool) -> Result<(), String> {
+fn branch_cmd(
+    name: Option<&str>,
+    delete: bool,
+    all: bool,
+    remote: bool,
+    move_to: Option<&str>,
+    force: bool,
+    merged: bool,
+    no_merged: bool,
+    contains: Option<&str>,
+) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
+    if let Some(new_name) = move_to {
+        let mut args: Vec<String> = vec!["branch".to_string()];
+        args.push(if force { "-M".to_string() } else { "-m".to_string() });
+        if let Some(name) = name {
+            args.push(name.to_string());
+        }
+        args.push(new_name.to_string());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        git_at(Some(&root), &[], &refs)?;
+        println!();
+        println!(
+            "  {} 分支重命名成 {} 啦喵~",
+            p.fg(paint::GREEN, CHECK_ICON),
+            p.fg(paint::LAVENDER, new_name)
+        );
+        return Ok(());
+    }
     if delete {
         let Some(name) = name else {
             return Err("要删哪个分支呀喵~写个分支名嘛喵~".to_string());
         };
-        git_at(Some(&root), &[], &["branch", "-d", name])?;
+        let del_flag = if force { "-D" } else { "-d" };
+        git_at(Some(&root), &[], &["branch", del_flag, name])?;
         println!();
         println!(
             "  {} 删掉分支 {} 啦喵~",
@@ -1490,7 +1592,13 @@ fn branch_cmd(name: Option<&str>, delete: bool, all: bool, remote: bool) -> Resu
         return Ok(());
     }
     if let Some(name) = name {
-        git_at(Some(&root), &[], &["branch", name])?;
+        let mut args = vec!["branch".to_string()];
+        if force {
+            args.push("-f".to_string());
+        }
+        args.push(name.to_string());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        git_at(Some(&root), &[], &refs)?;
         println!();
         println!(
             "  {} 新建分支 {} 啦喵~用 gxc switch {} 切过去哦喵~",
@@ -1500,16 +1608,27 @@ fn branch_cmd(name: Option<&str>, delete: bool, all: bool, remote: bool) -> Resu
         );
         return Ok(());
     }
-    let mut args = vec![
-        "branch",
-        "--format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(objectname:short)",
+    let mut args: Vec<String> = vec![
+        "branch".to_string(),
+        "--format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(objectname:short)".to_string(),
     ];
     if all {
-        args.insert(1, "--all");
+        args.insert(1, "--all".to_string());
     } else if remote {
-        args.insert(1, "--remotes");
+        args.insert(1, "--remotes".to_string());
     }
-    let raw = git_at(Some(&root), &[], &args)?;
+    if merged {
+        args.push("--merged".to_string());
+    }
+    if no_merged {
+        args.push("--no-merged".to_string());
+    }
+    if let Some(commit) = contains {
+        args.push("--contains".to_string());
+        args.push(commit.to_string());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let raw = git_at(Some(&root), &[], &refs)?;
     println!();
     println!(
         "  {}  {} 的分支",

@@ -1,9 +1,13 @@
 //! 带加速和断点续传的下载小工具喵~
 use crate::git::accelerate;
 use crate::paint::{self, Paint};
+use crossterm::event::{read, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use serde_json::Value;
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 const DOWNLOAD_ICON: &str = "\u{f019}";
@@ -445,6 +449,360 @@ fn download_attempt(
         return Err((format!("下载好了，但是改名没成功：{err}喵~"), false));
     }
     Ok(received)
+}
+
+struct ReleaseInfo {
+    tag: String,
+    name: String,
+    prerelease: bool,
+    date: String,
+}
+
+struct AssetInfo {
+    name: String,
+    url: String,
+    size: u64,
+}
+
+fn clip(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn parse_repo_source(source: &str) -> Result<(String, String), String> {
+    let source = source.trim();
+    let stripped = source
+        .strip_prefix("https://github.com/")
+        .or_else(|| source.strip_prefix("http://github.com/"))
+        .unwrap_or(source);
+    let cleaned = stripped.split(['?', '#']).next().unwrap_or(stripped);
+    let cleaned = cleaned.trim_end_matches('/');
+    let cleaned = cleaned.strip_suffix(".git").unwrap_or(cleaned);
+    let parts: Vec<&str> = cleaned.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.len() != 2
+        || parts.iter().any(|part| {
+            part.starts_with('.')
+                || part.contains(':')
+                || part.chars().any(char::is_whitespace)
+        })
+    {
+        return Err(format!(
+            "Release 下载要写 owner/repo 或者 GitHub 仓库链接喵~：{source}"
+        ));
+    }
+    Ok((format!("{}/{}", parts[0], parts[1]), parts[1].to_string()))
+}
+
+fn gh_json(args: &[String]) -> Result<Value, String> {
+    let output = Command::new("gh")
+        .args(args)
+        .output()
+        .map_err(|err| format!("跑不了 gh 喵~先装一下 GitHub CLI 吧喵~：{err}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            format!("gh {} 没有成功喵~", args.join(" "))
+        } else {
+            detail
+        });
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("gh 返回的数据人家看不懂喵~：{err}"))
+}
+
+fn fetch_releases(repo: &str) -> Result<Vec<ReleaseInfo>, String> {
+    let args: Vec<String> = vec![
+        "release".to_string(),
+        "list".to_string(),
+        "--repo".to_string(),
+        repo.to_string(),
+        "--limit".to_string(),
+        "30".to_string(),
+        "--json".to_string(),
+        "tagName,name,isPrerelease,publishedAt".to_string(),
+    ];
+    let value = gh_json(&args)?;
+    let list = value.as_array().cloned().unwrap_or_default();
+    Ok(list
+        .into_iter()
+        .filter_map(|item| {
+            let tag = item.get("tagName")?.as_str()?.to_string();
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let prerelease = item
+                .get("isPrerelease")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let published = item
+                .get("publishedAt")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let date = published.get(..10).unwrap_or(published).to_string();
+            Some(ReleaseInfo {
+                tag,
+                name,
+                prerelease,
+                date,
+            })
+        })
+        .collect())
+}
+
+fn fetch_assets(repo: &str, tag: &str) -> Result<Vec<AssetInfo>, String> {
+    let args: Vec<String> = vec![
+        "release".to_string(),
+        "view".to_string(),
+        tag.to_string(),
+        "--repo".to_string(),
+        repo.to_string(),
+        "--json".to_string(),
+        "assets".to_string(),
+    ];
+    let value = gh_json(&args)?;
+    let list = value
+        .get("assets")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(list
+        .into_iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.to_string();
+            let url = item
+                .get("url")
+                .or_else(|| item.get("browserDownloadUrl"))
+                .and_then(Value::as_str)?
+                .to_string();
+            let size = item.get("size").and_then(Value::as_u64).unwrap_or(0);
+            Some(AssetInfo { name, url, size })
+        })
+        .collect())
+}
+
+struct RawModeGuard;
+
+impl RawModeGuard {
+    fn new() -> Result<Self, String> {
+        enable_raw_mode().map_err(|err| format!("终端切不到选择模式喵~：{err}"))?;
+        Ok(Self)
+    }
+}
+
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+    }
+}
+
+/// 上下键选择列表项喵~ 返回 None 表示用户取消啦~
+fn pick_index(title: &str, items: &[String], p: Paint) -> Result<Option<usize>, String> {
+    if items.is_empty() {
+        return Ok(None);
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("上下选择要在交互终端里哦喵~不能重定向输入喵~".to_string());
+    }
+    let page = 10usize;
+    let mut selected = 0usize;
+    let mut offset = 0usize;
+    println!();
+    println!(
+        "  {} {}  {}",
+        p.fg(paint::MAUVE, DOWNLOAD_ICON),
+        p.bold(title),
+        p.dim("↑/↓ 选择 · Enter 确认 · Esc 取消")
+    );
+    let _guard = RawModeGuard::new()?;
+    let mut drawn = 0usize;
+    loop {
+        if selected < offset {
+            offset = selected;
+        }
+        if selected >= offset + page {
+            offset = selected + 1 - page;
+        }
+        let end = (offset + page).min(items.len());
+        let mut lines: Vec<String> = Vec::new();
+        for (index, item) in items.iter().enumerate().skip(offset).take(end - offset) {
+            if index == selected {
+                lines.push(format!(
+                    "  {} {}",
+                    p.fg(paint::GREEN, ">"),
+                    p.fg(paint::LAVENDER, item)
+                ));
+            } else {
+                lines.push(format!("    {}", p.fg(paint::TEXT, item)));
+            }
+        }
+        lines.push(format!(
+            "  {}",
+            p.dim(&format!("{}/{}", selected + 1, items.len()))
+        ));
+        let mut out = std::io::stdout();
+        if drawn > 0 {
+            let _ = write!(out, "\x1b[{drawn}A\x1b[J");
+        }
+        for line in &lines {
+            let _ = write!(out, "\r\x1b[2K{line}\r\n");
+        }
+        let _ = out.flush();
+        drawn = lines.len();
+        let event = read().map_err(|err| format!("读按键失败喵~：{err}"))?;
+        if let Event::Key(key) = event {
+            if key.kind != KeyEventKind::Press && key.kind != KeyEventKind::Repeat {
+                continue;
+            }
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    selected = selected.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if selected + 1 < items.len() {
+                        selected += 1;
+                    }
+                }
+                KeyCode::PageUp => selected = selected.saturating_sub(page),
+                KeyCode::PageDown => selected = (selected + page).min(items.len() - 1),
+                KeyCode::Home => selected = 0,
+                KeyCode::End => selected = items.len() - 1,
+                KeyCode::Enter => return Ok(Some(selected)),
+                KeyCode::Esc | KeyCode::Char('q') => return Ok(None),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn download_release(
+    source: &str,
+    output: Option<&Path>,
+    force: bool,
+    restart: bool,
+    no_proxy: bool,
+) -> Result<(), String> {
+    let p = Paint::auto();
+    let (repo, _repo_name) = parse_repo_source(source)?;
+    let releases = fetch_releases(&repo)?;
+    if releases.is_empty() {
+        return Err(format!("{repo} 还没有 Release 喵~"));
+    }
+    println!();
+    println!(
+        "  {}  {} 的 Release 列表",
+        p.fg(paint::MAUVE, DOWNLOAD_ICON),
+        p.bold(&repo)
+    );
+    let labels: Vec<String> = releases
+        .iter()
+        .map(|release| {
+            let badge = if release.prerelease {
+                "预发布"
+            } else {
+                "正式版"
+            };
+            let title = if release.name.is_empty() || release.name == release.tag {
+                String::new()
+            } else {
+                format!("  {}", clip(&release.name, 28))
+            };
+            format!(
+                "{}  {}{}  {}",
+                release.tag, badge, title, release.date
+            )
+        })
+        .collect();
+    let Some(release_index) = pick_index("选择要下载的 Release", &labels, p)? else {
+        return Err("取消选择啦喵~".to_string());
+    };
+    let release = &releases[release_index];
+    let assets = fetch_assets(&repo, &release.tag)?;
+    if assets.is_empty() {
+        return Err(format!("Release {} 里没有可下载的文件喵~", release.tag));
+    }
+    let asset_index = if assets.len() == 1 {
+        0
+    } else {
+        let asset_labels: Vec<String> = assets
+            .iter()
+            .map(|asset| format!("{}  {}", asset.name, human_size(asset.size)))
+            .collect();
+        let Some(index) = pick_index("选择要下载的文件", &asset_labels, p)? else {
+            return Err("取消选择啦喵~".to_string());
+        };
+        index
+    };
+    let asset = &assets[asset_index];
+    let destination = destination_for(&asset.name, output)?;
+    if destination.exists() && !force {
+        return Err(format!(
+            "{} 已经存在啦喵~想覆盖就加 --force 哦喵~",
+            crate::git::display_path(&destination)
+        ));
+    }
+    let proxy = crate::load_proxy();
+    let accelerated = accelerate(&proxy, &asset.url);
+    let use_proxy =
+        !no_proxy && asset.url.starts_with("https://github.com/") && accelerated != asset.url;
+    println!();
+    println!(
+        "  {} {}  {}",
+        p.fg(paint::GREEN, CHECK_ICON),
+        p.fg(paint::LAVENDER, &release.tag),
+        p.fg(paint::TEXT, &asset.name)
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "地址"),
+        p.fg(paint::TEXT, &asset.url)
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "位置"),
+        p.fg(paint::SUBTEXT, &crate::git::display_path(&destination))
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "通道"),
+        p.fg(paint::GREEN, if use_proxy { "加速镜像" } else { "直连" })
+    );
+    println!();
+    let part = part_path(&destination);
+    if restart {
+        let _ = fs::remove_file(&part);
+    }
+    let started = Instant::now();
+    let size = download_with_fallback(&asset.url, &destination, &part, use_proxy, &p)?;
+    let elapsed = started.elapsed().as_secs_f64().max(0.001);
+    let speed = human_size((size as f64 / elapsed) as u64);
+    if progress_enabled() {
+        print!("\r\x1b[2K");
+        let _ = std::io::stdout().flush();
+    }
+    println!(
+        "  {} 下载完成喵~ {} · {:.1}s · {}/s",
+        p.fg(paint::GREEN, CHECK_ICON),
+        p.fg(paint::TEXT, &human_size(size)),
+        elapsed,
+        p.fg(paint::LAVENDER, &speed)
+    );
+    println!(
+        "  {}  {}",
+        p.fg(paint::OVERLAY, "文件"),
+        p.fg(paint::TEXT, &crate::git::display_path(&destination))
+    );
+    Ok(())
 }
 
 fn build_agent() -> ureq::Agent {
