@@ -44,7 +44,11 @@ gxc --no-color branch
 - `remote`（列表、添加、删除、修改地址）
 - `diff`
 - `show`
+- `undo`
+- `discard`
+- `squash`
 - `doctor`
+- `about`
 - `config`（path / show / list / get / set / reset）
 - `workflow`
 - `runs`
@@ -61,6 +65,11 @@ gxc --json status
 gxc --json log -n 5
 gxc --json branch
 gxc --json tag -n 10
+gxc --json undo
+gxc --json undo -n 2
+gxc --json discard --keep -n 2
+gxc --json squash -n 3 -m "feat: 合并提交"
+gxc --json about
 gxc --json release -n 5
 gxc --json help
 gxc --json help tag
@@ -101,3 +110,6 @@ gxc --json help push
 ```
 
 然后按普通方式执行；写操作目前以退出码为准，stdout 的人类提示不影响 AI 判断成功与否喵~
+
+`undo --hard`、`discard` 这类会丢改动的写操作在 `--no-input` / `--json` 下必须显式加 `--force`，否则会报错而不是卡在确认提示喵~
+`--json about` 会返回项目名、版本、仓库、`works_with: ["pi"]` 和功能清单，适合让 AI 自报家门喵~

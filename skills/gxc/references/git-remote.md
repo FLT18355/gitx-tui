@@ -116,11 +116,12 @@ gxc merge --abort | --continue
 变基，或处理冲突中的变基。
 
 ```bash
-gxc rebase <上游> [--onto <新基底>] [--autostash] [-i/--interactive]
+gxc rebase <上游> [--onto <新基底>] [--autostash] [-i/--interactive] [--autosquash]
 gxc rebase --continue | --abort | --skip
 ```
 
 - `-i/--interactive`：交互式变基，需要上游并会打开编辑器；非交互环境不要用。
+- `--autosquash`：配合 `-i`，自动把 `fixup!` / `squash!` 提交排到目标后面。
 - `--onto <新基底>`：把提交搬到另一个基底上。
 - `--autostash`：变基前自动收起本地改动。
 - 冲突解决后 `gxc rebase --continue`，放弃 `--abort`，跳过当前提交 `--skip`。

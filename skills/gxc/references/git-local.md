@@ -45,6 +45,10 @@ gxc commit -m "说明" [路径...] [选项]
 - `--author <名字 <邮箱>>`：指定作者。
 - `--no-verify`：跳过提交钩子。
 - `-e/--edit`：打开编辑器编辑提交说明。
+- `--fixup <提交>` / `--squash <提交>`：创建 `fixup!` / `squash!` 提交，之后配合交互式 rebase autosquash。
+- `--reset-author`：把作者改回当前 git 身份。
+- `--date <DATE>`：覆盖提交时间。
+- `--no-edit`：修改说明时不打开编辑器。
 - 末尾写 `paths...` 时，只自动暂存并提交这些路径。
 
 示例：
@@ -53,7 +57,59 @@ gxc commit -m "feat: add download command"
 gxc commit -m "fix: ..." src/main.rs Cargo.toml
 gxc commit -m "chore: ..." --no-add
 gxc commit -m "feat: ..." -s --push
+gxc commit --amend --no-edit
+gxc commit --reset-author --no-edit
+gxc commit --fixup HEAD~2
 ```
+
+## undo
+
+撤销最近几次提交，默认只动提交、把改动留在暂存区（`reset --soft`）。
+
+```bash
+gxc undo [-n/--count <条数>] [--hard] [-f/--force]
+```
+
+- 默认撤销 1 条，`-n 3` 撤销最近 3 条。
+- `--hard` 连工作区改动一起丢掉，会先问确认。
+- `-f/--force` 跳过确认，给脚本用。
+- 不能撤销到空历史之外：至少留一条根提交。
+
+## discard
+
+丢弃提交历史，比 `undo` 更狠一点喵~
+
+```bash
+gxc discard [-n/--count <条数>] [--keep] [--backup] [-f/--force]
+gxc discard --all [-m/--message <说明>] [--backup] [-f/--force]
+```
+
+- 默认 `reset --hard HEAD~1`：提交和改动都丢掉。
+- `--keep`：`reset --mixed`，提交记录丢掉，改动留在工作区。
+- `--all`：把当前文件快照变成全新的初始提交，旧历史全部断开。
+- `--message <说明>`：`--all` 时新初始提交的说明（默认 `chore: 从当前快照重新开始`）。
+- `--backup`：动手前先建一条 `gxc-backup-<时间戳>` 分支指向旧 HEAD。
+- `-f/--force`：跳过确认；`--no-input` 下不带 `--force` 会直接报错。
+
+示例：
+```bash
+gxc discard --keep -n 2
+gxc discard --all --backup --message "chore: 新起点"
+gxc --no-input --json discard --all --force
+```
+
+## squash
+
+把最近几次提交压成一个（`reset --soft` + 重新提交），要求暂存区干净。
+
+```bash
+gxc squash [-n/--count <条数>] [-m/--message <说明>] [--no-edit]
+```
+
+- 默认压缩最近 2 条，至少 2 条。
+- `-m` 指定新的提交说明；不写会用原来的 subject 合并，并在 TTY 下打开编辑器。
+- `--no-edit` 不打开编辑器。
+- 已经 push 过的提交压缩后通常需要 `gxc push --force`（带 `--force-with-lease`）。
 
 ## status
 

@@ -36,8 +36,9 @@ cargo build -p gxc
 ## 核心规则
 
 1. **仓库操作依赖当前目录**：除 `init` / `clone` 外，本地 git 命令都在当前目录所属仓库里执行。执行前先 `cd` 到目标仓库，或确认运行环境的工作目录正确。
-2. **全局选项**：`--no-proxy` 可以放在任意位置，禁用 GitHub 加速；`-h/--help` 和 `-V/--version` 在顶层和子命令都可用。子命令支持前缀简写，例如 `gxc stat`；也有一批短别名，例如 `st`/`status`、`ci`/`commit`、`cl`/`clone`、`sw`/`switch`、`tg`/`tag`、`dl`/`download`、`cfg`/`config`。
-3. **commit 默认会自动暂存全部改动**：`gxc commit -m "..."` 等价于先 `git add -A` 再提交；想只提交暂存区加 `--no-add`，想只提交指定路径在最后写路径。
+2. **全局选项**：`--no-proxy` 可以放在任意位置，禁用 GitHub 加速；`-h/--help` 和 `-V/--version` 在顶层和子命令都可用。子命令支持前缀简写，例如 `gxc stat`；也有一批短别名，例如 `st`/`status`、`ci`/`commit`、`cl`/`clone`、`sw`/`switch`、`tg`/`tag`、`dl`/`download`、`cfg`/`config`、`ud`/`undo`、`dc`/`discard`、`sq`/`squash`。
+3. **commit 默认会自动暂存全部改动**：`gxc commit -m "..."` 等价于先 `git add -A` 再提交；想只提交暂存区加 `--no-add`，想只提交指定路径在最后写路径。`--fixup <提交>` / `--squash <提交>` 可以生成 autosquash 提交，`--reset-author` / `--date` / `--no-edit` 用来微调。
+4. **历史管理命令**：`gxc undo` 软撤销最近提交并保留改动；`gxc discard` 丢弃最近提交（`--keep` 保留改动、`--all` 清空全部历史、`--backup` 先留备份分支）；`gxc squash -n <条数>` 把最近几条提交压成一个。会丢改动或清历史的操作默认要确认，脚本里加 `--force` 才会直接执行。
 4. **加速与回退**：`clone` 会优先走 `~/.config/gitx-tui/config.toml` 里的 `[network].proxy`（默认 `https://v4.gh-proxy.org`，也可用环境变量 `GXC_PROXY` 覆盖），失败自动回退直连；`pull`、`fetch` 只对 GitHub remote 走加速，失败也会回退直连。`origin` 最终指回干净的 GitHub 地址。`[cli].no_proxy = true` 可让 gxc 默认直连。
 5. **非交互场景避开选择菜单**：`download --release` 不带 `--tag`/`--asset` 时需要真实 TTY 并会上下选择；脚本或非交互环境请用 `--tag <标签> --asset <文件名>`。`rebase -i`、`restore -p`、`commit -e`、`run --watch`、`run --log` 等也可能交互或持续输出，调用前要考虑环境。
 6. **GitHub 命令依赖 `gh`**：`workflow`、`runs`、`run`、`pr`、`issue`、`release` 和 `download --release` 通过 `gh` 取数据/操作，需要本机已安装并登录 `gh`。除 `run` 外都支持 `--repo owner/repo`；`run` 默认使用当前仓库上下文。
@@ -56,6 +57,10 @@ cargo build -p gxc
 | 看仓库状态 | `gxc status`、`gxc status -s`、`gxc status --staged` |
 | 自动暂存并提交全部 | `gxc commit -m "feat: ..."` |
 | 只提交已暂存改动 | `gxc commit -m "..." --no-add` |
+| 撤销最近提交（保留改动） | `gxc undo` / `gxc undo -n 3` |
+| 丢弃提交历史 | `gxc discard` / `gxc discard --keep -n 2` / `gxc discard --all --backup` |
+| 压提交 | `gxc squash -n 3 -m "feat: ..."` |
+| 项目小名片 | `gxc about` |
 | 查看最近提交 | `gxc log -n 10 --decorate` |
 | 看差异 | `gxc diff`、`gxc diff --staged --stat` |
 | 分支列表/新建/切换 | `gxc branch`、`gxc branch dev`、`gxc switch dev` |
@@ -75,7 +80,7 @@ cargo build -p gxc
 
 详细选项和示例拆在以下文件里，涉及对应任务时再读取，避免一次性塞满上下文：
 
-- `references/git-local.md`：`init`、`add`、`commit`、`status`、`log`、`diff`、`branch`、`switch`、`show`、`restore`、`reset`、`stash`、`rm`、`mv`、`revert`、`cherry-pick`。
+- `references/git-local.md`：`init`、`add`、`commit`、`undo`、`discard`、`squash`、`status`、`log`、`diff`、`branch`、`switch`、`show`、`restore`、`reset`、`stash`、`rm`、`mv`、`revert`、`cherry-pick`。
 - `references/git-remote.md`：`clone`、`remote`、`fetch`、`pull`、`push`、`merge`、`rebase`、`tag`。
 - `references/github.md`：`workflow`、`runs`、`run`、`pr`、`issue`、`release`。
 - `references/download.md`：`download` 的文件、仓库源码、Release 交互/非交互选择、断点续传和覆盖策略。

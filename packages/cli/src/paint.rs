@@ -8,6 +8,7 @@ pub const SUBTEXT: &str = "\x1b[38;2;166;173;200m";
 pub const OVERLAY: &str = "\x1b[38;2;108;112;134m";
 pub const LAVENDER: &str = "\x1b[38;2;180;190;254m";
 pub const MAUVE: &str = "\x1b[38;2;203;166;247m";
+pub const PURPLE: &str = "\x1b[38;2;203;166;247m";
 pub const GREEN: &str = "\x1b[38;2;166;227;161m";
 pub const BLUE: &str = "\x1b[38;2;137;180;250m";
 pub const YELLOW: &str = "\x1b[38;2;249;226;175m";

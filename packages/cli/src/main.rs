@@ -1,3 +1,4 @@
+mod about;
 mod config;
 mod doctor;
 mod download;
@@ -57,6 +58,17 @@ const AFTER_HELP: &str = "\
   gxc merge dev
   gxc stash
 
+提交历史管理喵~:
+  gxc undo                 撤销最近一条提交，改动留在暂存区
+  gxc undo -n 3            一次撤销最近三条提交
+  gxc discard               丢掉最近一条提交和改动（会先问一声）
+  gxc discard --keep -n 2   丢掉两条提交记录，改动保留
+  gxc discard --all --backup 清空全部历史，先留一条备份分支
+  gxc squash -n 3 -m \"feat: 合并提交\"
+  gxc commit --amend --no-edit
+  gxc commit --fixup <提交号>
+  gxc rebase -i --autosquash HEAD~5
+
 GitHub 示例喵~:
   gxc workflow
   gxc runs -n 5
@@ -69,13 +81,15 @@ GitHub 示例喵~:
   gxc config list
   gxc config set cli.download.resume off
   gxc doctor
+  gxc about
 
 短别名喵~:
   gxc st = status · gxc ci = commit · gxc cl = clone · gxc sw = switch
+  gxc ud = undo · gxc dc = discard · gxc sq = squash
   gxc tag -n 5 只看前 5 个标签；其他子命令也能写前缀，例如 gxc stat 喵~
 
 给 AI / 脚本喵~:
-  --json 输出 {\"ok\":true,\"data\":...} 机器可读结果（clone/status/log/branch/tag/remote/diff/show/doctor/config/workflow/runs/pr/issue/release/download/help）
+  --json 输出 {\"ok\":true,\"data\":...} 机器可读结果（clone/status/log/branch/tag/remote/diff/show/undo/discard/squash/doctor/about/config/workflow/runs/pr/issue/release/download/help）
   --no-input 禁止 git / gh 交互提问，适合无人值守
   --no-color 强制纯文本输出
 
@@ -201,8 +215,71 @@ enum Commands {
         /// 打开编辑器改一下提交说明喵~
         #[arg(short, long)]
         edit: bool,
+        /// 给某个提交创建一个 fixup! 提交喵~（之后配合 autosquash）
+        #[arg(long, value_name = "COMMIT", conflicts_with_all = ["amend", "message"])]
+        fixup: Option<String>,
+        /// 给某个提交创建一个 squash! 提交喵~
+        #[arg(long = "squash", value_name = "COMMIT", conflicts_with_all = ["amend", "message"])]
+        squash: Option<String>,
+        /// 把这次提交的作者改成自己喵~
+        #[arg(long)]
+        reset_author: bool,
+        /// 覆盖提交时间，格式同 git 喵~
+        #[arg(long, value_name = "DATE")]
+        date: Option<String>,
+        /// 修改提交说明时不打开编辑器喵~
+        #[arg(long, conflicts_with = "edit")]
+        no_edit: bool,
         /// 只自动暂存并提交这些路径喵~
         paths: Vec<String>,
+    },
+    /// 撤销最近几次提交，默认把改动留在暂存区喵~
+    #[command(alias = "ud")]
+    Undo {
+        /// 撤销最近几条提交喵~
+        #[arg(short = 'n', long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        count: u32,
+        /// 连工作区和暂存区的改动一起丢掉喵~
+        #[arg(long)]
+        hard: bool,
+        /// 危险操作不再问，直接执行喵~
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// 丢弃提交历史喵~（最近几条或全部）
+    #[command(alias = "dc")]
+    Discard {
+        /// 丢弃最近几条提交，默认 1 条喵~
+        #[arg(short = 'n', long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        count: u32,
+        /// 丢掉全部历史，把当前文件变成一个全新的初始提交喵~
+        #[arg(long, conflicts_with = "count")]
+        all: bool,
+        /// 只丢提交记录，改动留在暂存区喵~
+        #[arg(long, conflicts_with = "all")]
+        keep: bool,
+        /// 顺便留一条 gxc-backup-<时间> 分支当地图喵~
+        #[arg(long)]
+        backup: bool,
+        /// 新初始提交的说明（只给 --all 用）喵~
+        #[arg(short, long, value_name = "MESSAGE", requires = "all")]
+        message: Option<String>,
+        /// 危险操作不再问，直接执行喵~
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// 把最近几次提交压成一个喵~
+    #[command(alias = "sq")]
+    Squash {
+        /// 压缩最近几条提交，默认 2 条喵~
+        #[arg(short = 'n', long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(2..))]
+        count: u32,
+        /// 新的提交说明喵~
+        #[arg(short, long)]
+        message: Option<String>,
+        /// 不打开编辑器，直接沿用合并后的说明喵~
+        #[arg(long)]
+        no_edit: bool,
     },
     /// 把当前分支推到远端喵~
     #[command(alias = "ps")]
@@ -460,6 +537,9 @@ enum Commands {
         /// 交互式变基喵~
         #[arg(short, long)]
         interactive: bool,
+        /// 交互式变基时自动把 fixup! / squash! 排好队喵~
+        #[arg(long, requires = "interactive")]
+        autosquash: bool,
     },
     /// 看标签、建标签、删标签或推标签喵~
     #[command(alias = "tg")]
@@ -797,6 +877,8 @@ enum Commands {
         #[arg(long, value_name = "ORDER")]
         order: Option<String>,
     },
+    /// 显示 gxc 和 gitx-tui 的小名片喵~
+    About,
     /// 检查 git / gh / 配置环境喵~
     #[command(alias = "doc")]
     Doctor,
@@ -929,10 +1011,12 @@ fn print_home() {
     for (name, description) in [
         ("clone", "克隆仓库，自动走加速镜像"),
         ("commit", "暂存全部改动并提交"),
+        ("undo", "撤销最近提交，改动留着"),
+        ("discard", "丢弃提交历史，可先备份"),
+        ("squash", "把最近几次提交压成一个"),
         ("push", "把当前分支推到远端"),
-        ("status", "看看仓库现在怎么样"),
         ("download", "下载文件、源码包或 Release"),
-        ("doctor", "检查 git / gh / 配置环境"),
+        ("about", "看看这个项目的小名片"),
     ] {
         println!(
             "    {}  {}",
@@ -966,7 +1050,7 @@ fn main() -> ExitCode {
     output::configure(cli.json, cli.no_input, cli.no_color);
     if cli.json && !json_supported(&cli.command) {
         output::error(
-            "这个子命令暂时还不支持 --json 喵~支持 clone/status/log/branch/tag/remote/diff/show/doctor/config/workflow/runs/pr/issue/release/download/help",
+            "这个子命令暂时还不支持 --json 喵~支持 clone/status/log/branch/tag/remote/diff/show/undo/discard/squash/doctor/about/config/workflow/runs/pr/issue/release/download/help",
         );
         return ExitCode::FAILURE;
     }
@@ -1007,6 +1091,10 @@ fn json_supported(command: &Commands) -> bool {
             | Commands::Diff { .. }
             | Commands::Show { .. }
             | Commands::Doctor
+            | Commands::About
+            | Commands::Undo { .. }
+            | Commands::Discard { .. }
+            | Commands::Squash { .. }
             | Commands::Workflow { .. }
             | Commands::Runs { .. }
             | Commands::Pr { .. }
@@ -1099,6 +1187,11 @@ fn run(cli: Cli) -> Result<(), String> {
             author,
             no_verify,
             edit,
+            fixup,
+            squash,
+            reset_author,
+            date,
+            no_edit,
             paths,
         } => commit_changes(
             message.as_deref(),
@@ -1110,6 +1203,11 @@ fn run(cli: Cli) -> Result<(), String> {
             author.as_deref(),
             no_verify,
             edit,
+            fixup.as_deref(),
+            squash.as_deref(),
+            reset_author,
+            date.as_deref(),
+            no_edit,
             push,
             &paths,
         )
@@ -1120,6 +1218,20 @@ fn run(cli: Cli) -> Result<(), String> {
                 Ok(())
             }
         }),
+        Commands::Undo { count, hard, force } => extras::undo(count, hard, force),
+        Commands::Discard {
+            count,
+            all,
+            keep,
+            backup,
+            message,
+            force,
+        } => extras::discard(count, all, keep, backup, message.as_deref(), force),
+        Commands::Squash {
+            count,
+            message,
+            no_edit,
+        } => extras::squash(count, message.as_deref(), no_edit),
         Commands::Push {
             remote,
             branch,
@@ -1272,6 +1384,7 @@ fn run(cli: Cli) -> Result<(), String> {
             onto,
             autostash,
             interactive,
+            autosquash,
         } => extras::rebase(
             upstream.as_deref(),
             continue_rebase,
@@ -1280,6 +1393,7 @@ fn run(cli: Cli) -> Result<(), String> {
             onto.as_deref(),
             autostash,
             interactive,
+            autosquash,
         ),
         Commands::Tag {
             name,
@@ -1487,6 +1601,7 @@ fn run(cli: Cli) -> Result<(), String> {
             exclude_prereleases,
             order.as_deref(),
         ),
+        Commands::About => about::run(),
         Commands::Doctor => doctor::run(),
         Commands::Config { command } => config::run(command),
         Commands::Download {
@@ -1982,6 +2097,11 @@ fn commit_changes(
     author: Option<&str>,
     no_verify: bool,
     edit: bool,
+    fixup: Option<&str>,
+    squash: Option<&str>,
+    reset_author: bool,
+    date: Option<&str>,
+    no_edit: bool,
     will_push: bool,
     paths: &[String],
 ) -> Result<(), String> {
@@ -2007,7 +2127,7 @@ fn commit_changes(
     if let Some(message) = message {
         args.push("-m".to_string());
         args.push(message.to_string());
-    } else if amend {
+    } else if amend && !no_edit {
         args.push("--no-edit".to_string());
     }
     if all {
@@ -2031,6 +2151,21 @@ fn commit_changes(
     }
     if edit {
         args.push("--edit".to_string());
+    }
+    if no_edit {
+        args.push("--no-edit".to_string());
+    }
+    if let Some(fixup) = fixup {
+        args.push(format!("--fixup={fixup}"));
+    }
+    if let Some(squash) = squash {
+        args.push(format!("--squash={squash}"));
+    }
+    if reset_author {
+        args.push("--reset-author".to_string());
+    }
+    if let Some(date) = date {
+        args.push(format!("--date={date}"));
     }
     if !paths.is_empty() {
         args.push("--".to_string());

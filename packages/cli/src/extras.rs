@@ -2,11 +2,13 @@
 use crate::git::{display_path, git_at, git_status_at, repo_root, url_rewrite_config};
 use crate::output;
 use crate::paint::{self, Paint};
-use serde_json::json;
 use clap::Subcommand;
+use serde_json::json;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 const CHECK_ICON: &str = "\u{f00c}";
+const WARN_ICON: &str = "\u{f071}";
 const BRANCH_ICON: &str = "\u{e0a0}";
 const COMMIT_ICON: &str = "\u{f417}";
 const TAG_ICON: &str = "\u{f02b}";
@@ -199,6 +201,7 @@ pub fn rebase(
     onto: Option<&str>,
     autostash: bool,
     interactive: bool,
+    autosquash: bool,
 ) -> Result<(), String> {
     let root = repo_root()?;
     let p = Paint::auto();
@@ -211,6 +214,9 @@ pub fn rebase(
     }
     if interactive {
         args.push("-i".to_string());
+    }
+    if autosquash {
+        args.push("--autosquash".to_string());
     }
     if continue_ {
         args.push("--continue".to_string());
@@ -1028,5 +1034,352 @@ pub fn mv(source: &str, destination: &str, force: bool, dry_run: bool) -> Result
     } else {
         ok_line(p, &format!("把 {source} 挪到 {destination} 啦喵~"));
     }
+    Ok(())
+}
+
+// ── 提交历史管理小工具喵~ 撤销 / 丢弃 / 压缩都住在这里喵~ ──
+
+fn commit_total(root: &Path) -> Result<usize, String> {
+    let raw = git_at(Some(root), &[], &["rev-list", "--count", "HEAD"])
+        .map_err(|_| "还没有任何提交喵~先提交一次再玩历史吧喵~".to_string())?;
+    raw.trim()
+        .parse()
+        .map_err(|_| "读不出提交数量喵~".to_string())
+}
+
+fn attached_branch(root: &Path) -> Option<String> {
+    git_at(
+        Some(root),
+        &[],
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )
+    .ok()
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty())
+}
+
+fn timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn confirm(p: Paint, question: &str, force: bool) -> Result<(), String> {
+    if force {
+        return Ok(());
+    }
+    if output::no_input() || !std::io::stdin().is_terminal() {
+        return Err("这一步会丢东西喵~想好了就加 --force 再运行喵~".to_string());
+    }
+    print!(
+        "  {} {} [y/N] ",
+        p.fg(paint::YELLOW, WARN_ICON),
+        p.fg(paint::TEXT, question)
+    );
+    std::io::stdout()
+        .flush()
+        .map_err(|err| format!("问不出口喵~：{err}"))?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|err| format!("读不到回答喵~：{err}"))?;
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" | "是" | "好" | "嗯" => Ok(()),
+        _ => Err("好啦~什么都没有丢喵~".to_string()),
+    }
+}
+
+fn backup_branch(root: &Path, p: Paint) -> Result<String, String> {
+    let name = format!("gxc-backup-{}", timestamp());
+    let args = ["branch", name.as_str(), "HEAD"];
+    git_at(Some(root), &[], &args)?;
+    if !output::json_mode() {
+        println!(
+            "  {} {} {}",
+            p.fg(paint::OVERLAY, "备份分支"),
+            p.fg(paint::MAUVE, &name),
+            p.dim("留着当地图喵~")
+        );
+    }
+    Ok(name)
+}
+
+fn head_line(p: Paint, root: &Path) {
+    if let Ok(info) = git_at(Some(root), &[], &["log", "-1", "--pretty=format:%h%x1f%s"])
+        && let Some((hash, subject)) = info.trim().split_once('\u{1f}')
+    {
+        println!(
+            "  {}  {}  {}",
+            p.fg(paint::OVERLAY, "现在"),
+            p.fg(paint::MAUVE, hash),
+            p.fg(paint::TEXT, subject)
+        );
+    }
+}
+
+pub fn undo(count: u32, hard: bool, force: bool) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let total = commit_total(&root)?;
+    if count as usize >= total {
+        return Err(format!(
+            "现在只有 {total} 条提交喵~最多只能撤销 {} 条哦",
+            total.saturating_sub(1)
+        ));
+    }
+    if hard {
+        confirm(
+            p,
+            &format!("要撤销最近 {count} 条提交，连改动一起丢掉吗？"),
+            force,
+        )?;
+    }
+    let target = format!("HEAD~{count}");
+    let mode = if hard { "--hard" } else { "--soft" };
+    let args = ["reset", mode, target.as_str()];
+    git_at(Some(&root), &[], &args)?;
+    if output::json_mode() {
+        output::success(json!({
+            "repository": root.display().to_string(),
+            "action": "undo",
+            "count": count,
+            "mode": if hard { "hard" } else { "soft" },
+        }));
+        return Ok(());
+    }
+    println!();
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, COMMIT_ICON),
+        p.bold("gxc undo")
+    );
+    println!();
+    println!(
+        "  {} 撤销了最近 {} 条提交喵~",
+        p.fg(paint::GREEN, CHECK_ICON),
+        p.fg(paint::LAVENDER, &count.to_string())
+    );
+    head_line(p, &root);
+    if hard {
+        hint_line(
+            p,
+            "改动也一起丢掉了喵~后悔的话还能去 gxc log --all 或 reflog 找找看",
+        );
+    } else {
+        hint_line(p, "改动都退回暂存区啦喵~看看 gxc status 再重新提交吧");
+    }
+    Ok(())
+}
+
+pub fn discard(
+    count: u32,
+    all: bool,
+    keep: bool,
+    backup: bool,
+    message: Option<&str>,
+    force: bool,
+) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let total = commit_total(&root)?;
+    let json_mode = output::json_mode();
+
+    if all {
+        let Some(branch) = attached_branch(&root) else {
+            return Err("现在是游离 HEAD 喵~先切到一个分支再丢全部历史吧喵~".to_string());
+        };
+        confirm(
+            p,
+            &format!("要把 {branch} 的历史全部丢掉，只留当前文件快照吗？"),
+            force,
+        )?;
+        if !json_mode {
+            println!();
+            println!(
+                "  {} {}",
+                p.fg(paint::MAUVE, COMMIT_ICON),
+                p.bold("gxc discard --all")
+            );
+            println!();
+        }
+        let backup_name = if backup {
+            Some(backup_branch(&root, p)?)
+        } else {
+            None
+        };
+        let orphan = format!("gxc-orphan-{}", timestamp());
+        let checkout = ["checkout", "--orphan", orphan.as_str()];
+        git_at(Some(&root), &[], &checkout)?;
+        let add = ["add", "-A", "--", "."];
+        git_at(Some(&root), &[], &add)?;
+        let message = message.unwrap_or("chore: 从当前快照重新开始");
+        let commit = ["commit", "-m", message];
+        git_at(Some(&root), &[], &commit).map_err(|err| {
+            format!("{err}\n新历史没提交成功喵~文件都还在，可以直接 gxc commit -m \"说明\" 补上喵~")
+        })?;
+        let rename = ["branch", "-M", branch.as_str()];
+        git_at(Some(&root), &[], &rename)?;
+        if json_mode {
+            output::success(json!({
+                "repository": root.display().to_string(),
+                "action": "discard-all",
+                "branch": branch,
+                "message": message,
+                "backup": backup_name,
+            }));
+            return Ok(());
+        }
+        println!(
+            "  {} 把历史清空成全新起点啦喵~",
+            p.fg(paint::GREEN, CHECK_ICON)
+        );
+        head_line(p, &root);
+        hint_line(
+            p,
+            "旧历史已经断开喵~记得之后用 gxc push --force 推上去（先确认没人依赖旧历史哦）",
+        );
+        return Ok(());
+    }
+
+    if count as usize >= total {
+        return Err(format!(
+            "现在只有 {total} 条提交喵~最多只能丢 {} 条哦",
+            total.saturating_sub(1)
+        ));
+    }
+    if !keep {
+        confirm(
+            p,
+            &format!("要丢弃最近 {count} 条提交和它们的改动吗？"),
+            force,
+        )?;
+    }
+    let backup_name = if backup {
+        Some(backup_branch(&root, p)?)
+    } else {
+        None
+    };
+    let target = format!("HEAD~{count}");
+    let mode = if keep { "--mixed" } else { "--hard" };
+    let args = ["reset", mode, target.as_str()];
+    git_at(Some(&root), &[], &args)?;
+    if json_mode {
+        output::success(json!({
+            "repository": root.display().to_string(),
+            "action": "discard",
+            "count": count,
+            "mode": if keep { "mixed" } else { "hard" },
+            "backup": backup_name,
+        }));
+        return Ok(());
+    }
+    println!();
+    println!(
+        "  {} {}",
+        p.fg(paint::MAUVE, COMMIT_ICON),
+        p.bold("gxc discard")
+    );
+    println!();
+    println!(
+        "  {} 丢掉了最近 {} 条提交喵~",
+        p.fg(paint::GREEN, CHECK_ICON),
+        p.fg(paint::LAVENDER, &count.to_string())
+    );
+    head_line(p, &root);
+    if keep {
+        hint_line(p, "提交记录没了，改动还在工作区喵~拣回想要的部分再提交吧");
+    } else {
+        hint_line(
+            p,
+            "提交和改动都丢掉啦喵~想找回旧提交可以看 reflog 或 --backup 的备份分支",
+        );
+    }
+    Ok(())
+}
+
+pub fn squash(count: u32, message: Option<&str>, no_edit: bool) -> Result<(), String> {
+    let root = repo_root()?;
+    let p = Paint::auto();
+    let total = commit_total(&root)?;
+    if count as usize >= total {
+        return Err(format!(
+            "现在只有 {total} 条提交喵~要留一条根提交，最多压 {} 条哦",
+            total.saturating_sub(1)
+        ));
+    }
+    let staged = git_at(Some(&root), &[], &["diff", "--cached", "--name-only"])?;
+    if !staged.trim().is_empty() {
+        return Err("暂存区还有没提交的改动喵~先 gxc stash 或提交一下再来压提交吧喵~".to_string());
+    }
+    let range = format!("HEAD~{count}..HEAD");
+    let subjects = git_at(
+        Some(&root),
+        &[],
+        &["log", "--reverse", "--pretty=format:%s", range.as_str()],
+    )?;
+    let combined = subjects
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let combined = if combined.trim().is_empty() {
+        format!("squash: {count} commits")
+    } else {
+        combined
+    };
+    let final_message = message.map(str::to_string).unwrap_or(combined);
+    let use_editor =
+        !no_edit && message.is_none() && std::io::stdin().is_terminal() && !output::no_input();
+    let json_mode = output::json_mode();
+
+    let target = format!("HEAD~{count}");
+    let reset = ["reset", "--soft", target.as_str()];
+    git_at(Some(&root), &[], &reset)?;
+    if !json_mode {
+        println!();
+        println!(
+            "  {} {}",
+            p.fg(paint::MAUVE, COMMIT_ICON),
+            p.bold("gxc squash")
+        );
+        println!();
+        println!(
+            "  {} 已经把最近 {} 条提交软退回来啦喵~马上压成一个",
+            p.fg(paint::GREEN, CHECK_ICON),
+            p.fg(paint::LAVENDER, &count.to_string())
+        );
+        println!();
+    }
+    let mut args: Vec<String> = vec!["commit".to_string(), "-m".to_string(), final_message];
+    if use_editor {
+        args.push("--edit".to_string());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_status_at(Some(&root), &[], &refs).map_err(|err| {
+        format!("{err}\n压提交时没能生成新提交喵~改动还在暂存区，直接 gxc commit -m \"说明\" 就能补上喵~")
+    })?;
+    if json_mode {
+        let head = git_at(Some(&root), &[], &["log", "-1", "--pretty=format:%H%x1f%s"])
+            .ok()
+            .map(|info| {
+                let mut parts = info.trim().splitn(2, '\u{1f}');
+                json!({
+                    "hash": parts.next().unwrap_or(""),
+                    "subject": parts.next().unwrap_or(""),
+                })
+            });
+        output::success(json!({
+            "repository": root.display().to_string(),
+            "action": "squash",
+            "count": count,
+            "head": head,
+        }));
+        return Ok(());
+    }
+    println!();
+    println!("  {} 压成一个提交啦喵~", p.fg(paint::GREEN, CHECK_ICON));
+    head_line(p, &root);
+    hint_line(p, "想推到远端的话可能要 gxc push --force 哦喵~");
     Ok(())
 }
