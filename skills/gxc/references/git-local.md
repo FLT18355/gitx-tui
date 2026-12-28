@@ -289,3 +289,25 @@ gxc cherry-pick --continue | --abort | --skip
 ```
 
 支持一次多个提交。冲突解决后使用 `--continue`，放弃用 `--abort`，跳过错过的当前提交用 `--skip`。
+
+## ignore
+
+管理 `.gitignore` 模板，内置模板和自定义模板都能用；追加时不会覆盖已有内容，会用 `# >>> gxc ignore: <名字>` / `# <<< gxc ignore: <名字>` 包起来喵~
+
+```bash
+gxc ignore [list]                  # 列出内置模板和我的模板
+gxc ignore add <模板...> [-f/--force] [--file <路径>]
+gxc ignore <模板...>               # 省略 add 也能直接追加
+gxc ignore show [--file <路径>]
+gxc ignore remove [模板...] [--file <路径>]
+gxc ignore path                    # 模板目录 + 当前 .gitignore 路径
+gxc ignore new <名字>              # 新建 ~/.config/gitx-tui/gitignores/<名字>
+```
+
+- 内置模板：`rust`、`node`、`python`、`go`、`java`、`macos`、`windows`、`linux`、`vscode`、`jetbrains`；别名如 `js`、`py`、`golang`、`mac`、`idea` 也能用。
+- 自定义模板放在 `~/.config/gitx-tui/gitignores/<名字>`（也可以带 `.gitignore` 后缀），同名时优先用自定义模板。
+- 默认写到当前仓库根目录的 `.gitignore`；`--file` 可以指定别的文件，支持 `~/`。
+- 文件已存在时追加；同一个模板已经追加过会跳过，加 `-f/--force` 再追加一份。
+- `gxc ignore remove` 只删 gxc 加的标记块，不动手写的内容；不写模板名时删掉所有 gxc 模板块。
+- `gxc ignore show` 会带行号显示当前 `.gitignore`。
+- 支持 `--json`。

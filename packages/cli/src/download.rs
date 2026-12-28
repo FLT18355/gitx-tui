@@ -33,25 +33,31 @@ pub fn run(
     source: &str,
     output: Option<&Path>,
     branch: Option<&str>,
+    name: Option<&str>,
+    extract: bool,
     force: bool,
     restart: bool,
     no_proxy: bool,
+    proxy_override: Option<&str>,
 ) -> Result<(), String> {
     let p = Paint::auto();
     let json_mode = crate::output::json_mode();
     let cfg = crate::config::RuntimeConfig::load();
     let output_path = configured_output(output, &cfg)?;
     let candidates = resolve_candidates(source, branch)?;
+    let proxy = proxy_override
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .unwrap_or_else(crate::load_proxy);
     let mut last_error = String::new();
     for (index, candidate) in candidates.iter().enumerate() {
-        let destination = destination_for(&candidate.filename, output_path.as_deref())?;
+        let filename = name.unwrap_or(&candidate.filename);
+        let destination = destination_for(filename, output_path.as_deref())?;
         if destination.exists() && !force {
             return Err(format!(
                 "{} 已经存在啦喵~想覆盖就加 --force 哦喵~",
                 crate::git::display_path(&destination)
             ));
         }
-        let proxy = crate::load_proxy();
         let use_proxy = !no_proxy && candidate.url.starts_with("https://github.com/");
         let accelerated = accelerate(&proxy, &candidate.url);
         let use_proxy = use_proxy && accelerated != candidate.url;
@@ -91,10 +97,15 @@ pub fn run(
             let _ = fs::remove_file(&part);
         }
         let started = Instant::now();
-        match download_with_fallback(&candidate.url, &destination, &part, use_proxy, &p) {
+        match download_with_fallback(&candidate.url, &destination, &part, use_proxy, &proxy, &p) {
             Ok(size) => {
                 let elapsed = started.elapsed().as_secs_f64().max(0.001);
                 let speed = human_size((size as f64 / elapsed) as u64);
+                let extracted = if extract {
+                    extract_archive(&destination)?
+                } else {
+                    None
+                };
                 if json_mode {
                     crate::output::success(json!({
                         "action": "download",
@@ -103,6 +114,7 @@ pub fn run(
                         "size": size,
                         "elapsed_seconds": elapsed,
                         "channel": if use_proxy { "proxy" } else { "direct" },
+                        "extracted_to": extracted.as_ref().map(|path| path.display().to_string()),
                     }));
                     return Ok(());
                 }
@@ -122,6 +134,22 @@ pub fn run(
                     p.fg(paint::OVERLAY, "文件"),
                     p.fg(paint::TEXT, &crate::git::display_path(&destination))
                 );
+                if let Some(dir) = &extracted {
+                    println!(
+                        "  {}  {}",
+                        p.fg(paint::OVERLAY, "解压到"),
+                        p.fg(paint::TEXT, &crate::git::display_path(dir))
+                    );
+                } else if extract {
+                    println!(
+                        "  {} {}",
+                        p.fg(paint::YELLOW, "\u{f071}"),
+                        p.fg(
+                            paint::SUBTEXT,
+                            "这个格式不会自动解压喵~支持 zip / tar / tar.gz / tgz / tar.xz / tar.bz2"
+                        )
+                    );
+                }
                 return Ok(());
             }
             Err(error) => {
@@ -235,6 +263,52 @@ fn part_path(destination: &Path) -> PathBuf {
     PathBuf::from(part)
 }
 
+/// 下载完顺手解压喵~ 不认识的格式返回 None，交给上层提示喵~
+fn extract_archive(archive: &Path) -> Result<Option<PathBuf>, String> {
+    let lower = archive
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let (program, flag) = if lower.ends_with(".zip") {
+        ("unzip", "-o")
+    } else if lower.ends_with(".tar")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".tar.xz")
+        || lower.ends_with(".txz")
+        || lower.ends_with(".tar.bz2")
+        || lower.ends_with(".tbz2")
+        || lower.ends_with(".tar.zst")
+    {
+        ("tar", "-xf")
+    } else {
+        return Ok(None);
+    };
+    let Some(file) = archive.file_name() else {
+        return Err("这个下载文件的名字怪怪的喵~解压不了".to_string());
+    };
+    let parent = archive
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let status = Command::new(program)
+        .arg(flag)
+        .arg(file)
+        .current_dir(parent)
+        .status()
+        .map_err(|err| format!("自动解压要调用 {program} 喵~没找到的话先装一下：{err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "{program} 解压没成功喵~（退出码 {:?}）",
+            status.code()
+        ));
+    }
+    Ok(Some(
+        fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()),
+    ))
+}
+
 fn progress_enabled() -> bool {
     !crate::output::json_mode()
         && std::io::stdout().is_terminal()
@@ -309,12 +383,12 @@ fn download_with_fallback(
     destination: &Path,
     part: &Path,
     use_proxy: bool,
+    proxy: &str,
     p: &Paint,
 ) -> Result<u64, String> {
     let mut urls = Vec::new();
     if use_proxy {
-        let proxy = crate::load_proxy();
-        let accelerated = accelerate(&proxy, direct_url);
+        let accelerated = accelerate(proxy, direct_url);
         if accelerated != direct_url {
             urls.push(accelerated);
         }
@@ -739,54 +813,78 @@ pub fn download_release(
     output: Option<&Path>,
     tag: Option<&str>,
     asset_name: Option<&str>,
+    latest: bool,
+    include_prereleases: bool,
+    limit: Option<usize>,
+    name: Option<&str>,
+    extract: bool,
     force: bool,
     restart: bool,
     no_proxy: bool,
+    proxy_override: Option<&str>,
 ) -> Result<(), String> {
     let p = Paint::auto();
     let json_mode = crate::output::json_mode();
     let cfg = crate::config::RuntimeConfig::load();
     let output_path = configured_output(output, &cfg)?;
     let (repo, _repo_name) = parse_repo_source(source)?;
-    if json_mode && tag.is_none() {
-        return Err("--json 下请用 --tag 指定 Release，再用 --asset 指定文件喵~".to_string());
+    if json_mode && tag.is_none() && !latest {
+        return Err(
+            "--json 下请用 --tag 或 --latest 指定 Release，再用 --asset 指定文件喵~".to_string(),
+        );
     }
+    let release_limit = limit.unwrap_or(cfg.release_limit);
+    let proxy = proxy_override
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .unwrap_or_else(crate::load_proxy);
     let release_tag = if let Some(tag) = tag {
         tag.to_string()
     } else {
-        let releases = fetch_releases(&repo, cfg.release_limit)?;
+        let releases = fetch_releases(&repo, release_limit)?;
         if releases.is_empty() {
             return Err(format!("{repo} 还没有 Release 喵~"));
         }
-        println!();
-        println!(
-            "  {}  {} 的 Release 列表",
-            p.fg(paint::MAUVE, DOWNLOAD_ICON),
-            p.bold(&repo)
-        );
-        let labels: Vec<String> = releases
-            .iter()
-            .map(|release| {
-                let badge = if release.prerelease {
-                    "预发布"
-                } else {
-                    "正式版"
-                };
-                let title = if release.name.is_empty() || release.name == release.tag {
-                    String::new()
-                } else {
-                    format!("  {}", clip(&release.name, 28))
-                };
-                format!(
-                    "{}  {}{}  {}",
-                    release.tag, badge, title, release.date
-                )
-            })
-            .collect();
-        let Some(release_index) = pick_index("选择要下载的 Release", &labels, p)? else {
-            return Err("取消选择啦喵~".to_string());
-        };
-        releases[release_index].tag.clone()
+        if latest {
+            releases
+                .iter()
+                .find(|release| include_prereleases || !release.prerelease)
+                .map(|release| release.tag.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "{repo} 还没有正式版 Release 喵~想拿预发布就加 --include-prereleases 喵~"
+                    )
+                })?
+        } else {
+            println!();
+            println!(
+                "  {}  {} 的 Release 列表",
+                p.fg(paint::MAUVE, DOWNLOAD_ICON),
+                p.bold(&repo)
+            );
+            let labels: Vec<String> = releases
+                .iter()
+                .map(|release| {
+                    let badge = if release.prerelease {
+                        "预发布"
+                    } else {
+                        "正式版"
+                    };
+                    let title = if release.name.is_empty() || release.name == release.tag {
+                        String::new()
+                    } else {
+                        format!("  {}", clip(&release.name, 28))
+                    };
+                    format!(
+                        "{}  {}{}  {}",
+                        release.tag, badge, title, release.date
+                    )
+                })
+                .collect();
+            let Some(release_index) = pick_index("选择要下载的 Release", &labels, p)? else {
+                return Err("取消选择啦喵~".to_string());
+            };
+            releases[release_index].tag.clone()
+        }
     };
     let assets = fetch_assets(&repo, &release_tag)?;
     if assets.is_empty() {
@@ -820,14 +918,14 @@ pub fn download_release(
         index
     };
     let asset = &assets[asset_index];
-    let destination = destination_for(&asset.name, output_path.as_deref())?;
+    let filename = name.unwrap_or(&asset.name);
+    let destination = destination_for(filename, output_path.as_deref())?;
     if destination.exists() && !force {
         return Err(format!(
             "{} 已经存在啦喵~想覆盖就加 --force 哦喵~",
             crate::git::display_path(&destination)
         ));
     }
-    let proxy = crate::load_proxy();
     let accelerated = accelerate(&proxy, &asset.url);
     let use_proxy =
         !no_proxy && asset.url.starts_with("https://github.com/") && accelerated != asset.url;
@@ -861,9 +959,14 @@ pub fn download_release(
         let _ = fs::remove_file(&part);
     }
     let started = Instant::now();
-    let size = download_with_fallback(&asset.url, &destination, &part, use_proxy, &p)?;
+    let size = download_with_fallback(&asset.url, &destination, &part, use_proxy, &proxy, &p)?;
     let elapsed = started.elapsed().as_secs_f64().max(0.001);
     let speed = human_size((size as f64 / elapsed) as u64);
+    let extracted = if extract {
+        extract_archive(&destination)?
+    } else {
+        None
+    };
     if json_mode {
         crate::output::success(json!({
             "action": "download-release",
@@ -874,6 +977,7 @@ pub fn download_release(
             "size": size,
             "elapsed_seconds": elapsed,
             "channel": if use_proxy { "proxy" } else { "direct" },
+            "extracted_to": extracted.as_ref().map(|path| path.display().to_string()),
         }));
         return Ok(());
     }
@@ -893,6 +997,139 @@ pub fn download_release(
         p.fg(paint::OVERLAY, "文件"),
         p.fg(paint::TEXT, &crate::git::display_path(&destination))
     );
+    if let Some(dir) = &extracted {
+        println!(
+            "  {}  {}",
+            p.fg(paint::OVERLAY, "解压到"),
+            p.fg(paint::TEXT, &crate::git::display_path(dir))
+        );
+    } else if extract {
+        println!(
+            "  {} {}",
+            p.fg(paint::YELLOW, "\u{f071}"),
+            p.fg(
+                paint::SUBTEXT,
+                "这个格式不会自动解压喵~支持 zip / tar / tar.gz / tgz / tar.xz / tar.bz2"
+            )
+        );
+    }
+    Ok(())
+}
+
+pub fn list_release(
+    source: &str,
+    tag: Option<&str>,
+    limit: Option<usize>,
+    include_prereleases: bool,
+) -> Result<(), String> {
+    let p = Paint::auto();
+    let json_mode = crate::output::json_mode();
+    let cfg = crate::config::RuntimeConfig::load();
+    let (repo, _repo_name) = parse_repo_source(source)?;
+    let limit = limit.unwrap_or(cfg.release_limit);
+    if let Some(tag) = tag {
+        let assets = fetch_assets(&repo, tag)?;
+        if json_mode {
+            crate::output::success(json!({
+                "action": "download-list-assets",
+                "repository": repo,
+                "tag": tag,
+                "assets": assets
+                    .iter()
+                    .map(|asset| json!({
+                        "name": asset.name,
+                        "size": asset.size,
+                        "url": asset.url,
+                    }))
+                    .collect::<Vec<_>>(),
+            }));
+            return Ok(());
+        }
+        println!();
+        println!(
+            "  {}  {} {} 的文件",
+            p.fg(paint::MAUVE, DOWNLOAD_ICON),
+            p.bold(&repo),
+            p.fg(paint::LAVENDER, tag)
+        );
+        println!();
+        if assets.is_empty() {
+            println!("  {}", p.dim("这个 Release 里没有文件喵~"));
+        }
+        for asset in &assets {
+            println!(
+                "    {}  {}",
+                p.fg(paint::TEXT, &format!("{:<42}", clip(&asset.name, 42))),
+                p.fg(paint::LAVENDER, &human_size(asset.size))
+            );
+        }
+        println!();
+        return Ok(());
+    }
+    let releases = fetch_releases(&repo, limit)?;
+    let visible: Vec<&ReleaseInfo> = releases
+        .iter()
+        .filter(|release| include_prereleases || !release.prerelease)
+        .collect();
+    if json_mode {
+        crate::output::success(json!({
+            "action": "download-list-releases",
+            "repository": repo,
+            "include_prereleases": include_prereleases,
+            "releases": visible
+                .iter()
+                .map(|release| json!({
+                    "tag": release.tag,
+                    "name": release.name,
+                    "prerelease": release.prerelease,
+                    "date": release.date,
+                }))
+                .collect::<Vec<_>>(),
+        }));
+        return Ok(());
+    }
+    println!();
+    println!(
+        "  {}  {} 的 Release 列表",
+        p.fg(paint::MAUVE, DOWNLOAD_ICON),
+        p.bold(&repo)
+    );
+    println!();
+    if visible.is_empty() {
+        println!(
+            "  {}",
+            p.dim("还没有正式版 Release 喵~加 --include-prereleases 看看预发布喵~")
+        );
+    }
+    for release in &visible {
+        let badge = if release.prerelease {
+            p.fg(paint::YELLOW, "预发布")
+        } else {
+            p.fg(paint::GREEN, "正式版")
+        };
+        let title = if release.name.is_empty() || release.name == release.tag {
+            String::new()
+        } else {
+            format!("  {}", clip(&release.name, 32))
+        };
+        println!(
+            "    {}  {}  {}  {}",
+            p.fg(paint::LAVENDER, &format!("{:<20}", release.tag)),
+            badge,
+            p.fg(paint::TEXT, &title),
+            p.fg(paint::OVERLAY, &release.date)
+        );
+    }
+    println!();
+    println!(
+        "  {} {}",
+        p.fg(paint::OVERLAY, "下一步"),
+        p.fg(
+            paint::SUBTEXT,
+            &format!("gxc download {repo} --release --tag <标签> --list 看文件喵~")
+        )
+    );
+    println!();
     Ok(())
 }
 

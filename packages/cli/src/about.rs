@@ -24,8 +24,9 @@ pub fn run() -> Result<(), String> {
             "features": [
                 "clone / pull / fetch 自动走加速镜像",
                 "commit / undo / discard / squash 管理提交历史",
+                "ignore 管理 .gitignore，内置模板 + 自定义模板",
                 "workflow / runs / pr / issue / release 查 GitHub",
-                "download 断点续传，--json 给脚本和 AI 吃",
+                "download 断点续传、Release 列表 / 最新版 / 自动解压 / --json",
             ],
         }));
         return Ok(());
@@ -65,8 +66,9 @@ pub fn run() -> Result<(), String> {
     for feature in [
         "clone / pull / fetch 自动走加速镜像，失败自动回退直连",
         "commit / undo / discard / squash 管理提交历史",
+        "ignore 管理 .gitignore，内置模板 + 自定义模板",
         "workflow / runs / pr / issue / release 查 GitHub",
-        "download 断点续传，源码包、Release 资产都能下",
+        "download 断点续传，Release 列表 / 最新版 / 自动解压都能干",
     ] {
         println!(
             "    {}  {}",

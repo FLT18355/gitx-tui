@@ -1,0 +1,6 @@
+# Go 喵~
+/bin/
+*.exe
+*.test
+*.out
+vendor/

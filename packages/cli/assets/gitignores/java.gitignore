@@ -1,0 +1,8 @@
+# Java / Gradle / Maven 喵~
+*.class
+target/
+build/
+.gradle/
+*.jar
+*.war
+!gradle/wrapper/gradle-wrapper.jar

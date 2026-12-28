@@ -5,6 +5,7 @@ mod download;
 mod extras;
 mod gh;
 mod git;
+mod ignore;
 mod output;
 mod paint;
 
@@ -45,6 +46,7 @@ const SUB_HELP_TEMPLATE: &str = "\
 const AFTER_HELP: &str = "\
 常用示例喵~:
   gxc clone ratatui/ratatui
+  gxc ratatui/ratatui        直接把 owner/repo 当 clone 喵~
   gxc commit -m \"feat: 加点新东西喵~\"
   gxc push
   gxc pull --rebase
@@ -69,6 +71,14 @@ const AFTER_HELP: &str = "\
   gxc commit --fixup <提交号>
   gxc rebase -i --autosquash HEAD~5
 
+gitignore 喵~:
+  gxc ignore                      列出内置模板和我的模板
+  gxc ignore add rust node        追加到 .gitignore（不会覆盖已有内容）
+  gxc ignore rust                 直接写模板名也能追加
+  gxc ignore show                 看看现在忽略什么喵~
+  gxc ignore remove rust          删掉 gxc 追加的模板块
+  gxc ignore new my-rules         新建自定义模板喵~
+
 GitHub 示例喵~:
   gxc workflow
   gxc runs -n 5
@@ -78,6 +88,10 @@ GitHub 示例喵~:
 下载与配置喵~:
   gxc download owner/repo
   gxc download https://example.com/file.zip -o file.zip
+  gxc download owner/repo --release --list
+  gxc download owner/repo --release --latest
+  gxc download owner/repo --release --latest --asset <文件> --extract
+  gxc download owner/repo --release --tag v1.0.0 --asset <文件> --name custom.zip --extract
   gxc config list
   gxc config set cli.download.resume off
   gxc doctor
@@ -85,11 +99,11 @@ GitHub 示例喵~:
 
 短别名喵~:
   gxc st = status · gxc ci = commit · gxc cl = clone · gxc sw = switch
-  gxc ud = undo · gxc dc = discard · gxc sq = squash
+  gxc ud = undo · gxc dc = discard · gxc sq = squash · gxc ig = ignore · gxc dl = download
   gxc tag -n 5 只看前 5 个标签；其他子命令也能写前缀，例如 gxc stat 喵~
 
 给 AI / 脚本喵~:
-  --json 输出 {\"ok\":true,\"data\":...} 机器可读结果（clone/status/log/branch/tag/remote/diff/show/undo/discard/squash/doctor/about/config/workflow/runs/pr/issue/release/download/help）
+  --json 输出 {\"ok\":true,\"data\":...} 机器可读结果（clone/status/log/branch/tag/remote/diff/show/undo/discard/squash/ignore/doctor/about/config/workflow/runs/pr/issue/release/download/help）
   --no-input 禁止 git / gh 交互提问，适合无人值守
   --no-color 强制纯文本输出
 
@@ -914,12 +928,42 @@ enum Commands {
         /// 直接按名字挑 Release 文件，不用上下选喵~
         #[arg(long, value_name = "NAME", requires = "release")]
         asset: Option<String>,
+        /// 只列出 Release 版本或文件，不下载喵~
+        #[arg(long, requires = "release", conflicts_with_all = ["asset", "latest"])]
+        list: bool,
+        /// 直接选最新的 Release 喵~
+        #[arg(long, requires = "release", conflicts_with = "tag")]
+        latest: bool,
+        /// 列 Release / 选最新版时连预发布一起看喵~
+        #[arg(long = "include-prereleases", visible_alias = "pre")]
+        include_prereleases: bool,
+        /// 列 Release 时最多看几条喵~
+        #[arg(long, value_name = "N", requires = "release", value_parser = clap::value_parser!(u32).range(1..=100))]
+        release_limit: Option<u32>,
+        /// 换个文件名保存喵~
+        #[arg(long, value_name = "FILE")]
+        name: Option<String>,
+        /// 下载完自动解压 zip / tar.* 喵~
+        #[arg(long)]
+        extract: bool,
+        /// 这次下载临时用这个加速镜像喵~
+        #[arg(long, value_name = "URL")]
+        proxy: Option<String>,
+    },
+    /// 管理 .gitignore 模板喵~
+    #[command(alias = "ig")]
+    Ignore {
+        #[command(subcommand)]
+        command: Option<ignore::IgnoreCmd>,
     },
     /// 显示帮助喵~
     Help {
         /// 想看哪个子命令的帮助喵~
         command: Option<String>,
     },
+    /// 直接写 owner/repo 就当 clone 喵~
+    #[command(external_subcommand)]
+    External(Vec<String>),
 }
 
 fn clap_styles() -> Styles {
@@ -1014,6 +1058,7 @@ fn print_home() {
         ("undo", "撤销最近提交，改动留着"),
         ("discard", "丢弃提交历史，可先备份"),
         ("squash", "把最近几次提交压成一个"),
+        ("ignore", "管理 .gitignore 模板"),
         ("push", "把当前分支推到远端"),
         ("download", "下载文件、源码包或 Release"),
         ("about", "看看这个项目的小名片"),
@@ -1050,7 +1095,7 @@ fn main() -> ExitCode {
     output::configure(cli.json, cli.no_input, cli.no_color);
     if cli.json && !json_supported(&cli.command) {
         output::error(
-            "这个子命令暂时还不支持 --json 喵~支持 clone/status/log/branch/tag/remote/diff/show/undo/discard/squash/doctor/about/config/workflow/runs/pr/issue/release/download/help",
+            "这个子命令暂时还不支持 --json 喵~支持 clone/status/log/branch/tag/remote/diff/show/undo/discard/squash/ignore/doctor/about/config/workflow/runs/pr/issue/release/download/help",
         );
         return ExitCode::FAILURE;
     }
@@ -1092,6 +1137,8 @@ fn json_supported(command: &Commands) -> bool {
             | Commands::Show { .. }
             | Commands::Doctor
             | Commands::About
+            | Commands::External { .. }
+            | Commands::Ignore { .. }
             | Commands::Undo { .. }
             | Commands::Discard { .. }
             | Commands::Squash { .. }
@@ -1613,29 +1660,115 @@ fn run(cli: Cli) -> Result<(), String> {
             release,
             tag,
             asset,
+            list,
+            latest,
+            include_prereleases,
+            release_limit,
+            name,
+            extract,
+            proxy,
         } => {
-            if release {
+            if list {
+                download::list_release(
+                    &source,
+                    tag.as_deref(),
+                    release_limit.map(|value| value as usize),
+                    include_prereleases,
+                )
+            } else if release {
                 download::download_release(
                     &source,
                     output.as_deref(),
                     tag.as_deref(),
                     asset.as_deref(),
+                    latest,
+                    include_prereleases,
+                    release_limit.map(|value| value as usize),
+                    name.as_deref(),
+                    extract,
                     force,
                     restart,
                     no_proxy,
+                    proxy.as_deref(),
                 )
             } else {
                 download::run(
                     &source,
                     output.as_deref(),
                     branch.as_deref(),
+                    name.as_deref(),
+                    extract,
                     force,
                     restart,
                     no_proxy,
+                    proxy.as_deref(),
                 )
             }
         }
+        Commands::Ignore { command } => ignore::run(command),
         Commands::Help { command } => show_help(command.as_deref()),
+        Commands::External(args) => external_clone(args, no_proxy),
+    }
+}
+
+/// `gxc owner/repo [目录]` 的小近路喵~ 直接当 clone 用，顺便认识 --depth / --branch 喵~
+fn external_clone(args: Vec<String>, mut no_proxy: bool) -> Result<(), String> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut depth: Option<u32> = None;
+    let mut branch: Option<String> = None;
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--no-proxy" => no_proxy = true,
+            "--depth" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--depth 后面要写层数喵~".to_string())?;
+                let parsed = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("--depth 要写正整数喵~：{value}"))?;
+                if parsed == 0 {
+                    return Err("--depth 要大于 0 喵~".to_string());
+                }
+                depth = Some(parsed);
+            }
+            "-b" | "--branch" => {
+                branch = Some(
+                    iter.next()
+                        .ok_or_else(|| "--branch 后面要写分支名喵~".to_string())?,
+                );
+            }
+            _ if arg.starts_with('-') => {
+                return Err(format!(
+                    "直接克隆只认识 --depth <层数> / -b <分支> / --no-proxy 喵~不认识这个参数：{arg}"
+                ));
+            }
+            _ => positional.push(arg),
+        }
+    }
+    match positional.as_slice() {
+        [repository] => clone_repo(
+            repository,
+            None,
+            branch.as_deref(),
+            depth,
+            false,
+            false,
+            false,
+            no_proxy,
+        ),
+        [repository, directory] => clone_repo(
+            repository,
+            Some(Path::new(directory)),
+            branch.as_deref(),
+            depth,
+            false,
+            false,
+            false,
+            no_proxy,
+        ),
+        [] => Err("直接克隆要写仓库喵~例如 gxc ratatui/ratatui 喵~".to_string()),
+        _ => Err("直接克隆最多带一个目录喵~例如 gxc ratatui/ratatui my-ratatui 喵~".to_string()),
     }
 }
 

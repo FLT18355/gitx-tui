@@ -1,0 +1,4 @@
+# Rust 构建产物喵~
+/target/
+**/*.rs.bk
+*.pdb

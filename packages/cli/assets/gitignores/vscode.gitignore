@@ -1,0 +1,4 @@
+# VS Code 本地设置喵~
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
