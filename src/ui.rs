@@ -83,16 +83,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_footer(frame, app, &theme, chunks[2], &hits);
 
     // 弹窗：先把底下的页面压暗，再让它从中间卷出来喵~
-    // 帮助页是「内容区全屏」，不压暗，顶部页签和底部状态栏仍旧亮着喵~
-    let help_fullscreen = app.overlay == Some(Overlay::Help);
+    // 帮助页和后台任务页是「内容区全屏」，不压暗，顶部页签和底部状态栏仍旧亮着喵~
+    let content_fullscreen = matches!(app.overlay, Some(Overlay::Help | Overlay::Backlog));
     if app.overlay.is_some() {
         hits.clear();
-        if !help_fullscreen {
+        if !content_fullscreen {
             dim_backdrop(frame, &theme, area);
         }
     }
     let dimmed_backdrop =
-        (!help_fullscreen && app.overlay_animating()).then(|| frame.buffer_mut().clone());
+        (!content_fullscreen && app.overlay_animating()).then(|| frame.buffer_mut().clone());
     match app.overlay {
         Some(Overlay::Help) => {
             draw_help(frame, app, &theme, chunks[1], &mut hits);
@@ -138,7 +138,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(Overlay::NotificationDetail) => {
             draw_notification_detail_overlay(frame, app, &theme, area, &mut hits)
         }
-        Some(Overlay::Backlog) => draw_backlog_overlay(frame, app, &theme, area, &mut hits),
+        Some(Overlay::Backlog) => {
+            draw_backlog_page(frame, app, &theme, chunks[1], &mut hits);
+            // 后台任务页也只占中间内容区，顶栏和底栏照样留着喵~
+            draw_header(frame, app, &theme, chunks[0], &mut hits);
+            draw_footer(frame, app, &theme, chunks[2], &hits);
+        }
         None => app.layout.overlay = Rect::default(),
     }
 
@@ -538,6 +543,9 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, _hits: &
 fn hints_for(app: &App) -> &'static str {
     if app.overlay == Some(Overlay::Help) {
         return "j/k 换分类  g/G 首尾  Tab 下一个  Esc/? 关掉喵~";
+    }
+    if app.overlay == Some(Overlay::Backlog) {
+        return "j/k 挑历史  Enter 打开  o 所在目录  d 下载目录  y 复制路径  x 清空  r 刷新  9/Esc 关掉喵~";
     }
     if app.releases_fullscreen && app.page == Page::Repo {
         return "j/k 挑发行版  g/G 首尾  Enter 看详情  o GitHub  / 筛选  F/Esc 退出全屏喵~";
@@ -21704,7 +21712,7 @@ fn draw_help(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, hits: 
             draw_help_items(frame, app, theme, items_area);
             frame.render_widget(
                 Paragraph::new(format::truncate(
-                    "下载、克隆、本地操作都在 9 键后台面板跑喵~",
+                    "下载、克隆、本地操作都在 9 键后台任务页跑喵~",
                     items_inner.width as usize,
                 ))
                 .style(Style::default().fg(theme.color("overlay0"))),
@@ -22745,38 +22753,73 @@ fn draw_local_clone_summary(frame: &mut Frame, app: &App, theme: &Theme, area: R
     }
 }
 
-fn draw_backlog_overlay(
+fn draw_backlog_page(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     area: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    // 全屏后台面板喵~ 整块屏幕都是人家的，看得清清楚楚~
     frame.render_widget(Clear, area);
     fill(frame, area, theme.color("base"));
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.color("mauve"))),
-        area,
-    );
     let inner = Rect::new(
         area.x + 2,
         area.y + 1,
         area.width.saturating_sub(4),
         area.height.saturating_sub(2),
     );
-    if inner.width < 40 || inner.height < 12 {
+    if inner.height < 12 || inner.width < 36 {
         draw_center_message(
             frame,
             theme,
             inner,
             "这里有点挤喵~",
-            "把终端拉大一点，人家才摆得下全屏后台面板喵~",
+            "把终端拉大一点，人家才摆得下后台任务页喵~",
         );
         return;
     }
+
+    // 顶栏：返回、标题、刷新，和提交页同款喵~
+    let back_label = icons::label(icons::BACK, "返回喵~");
+    let back_width = format::text_width(&back_label) as u16 + 2;
+    let back_rect = Rect::new(inner.x, inner.y, back_width, 1);
+    let back_hover = app.hover.as_ref() == Some(&Action::Back);
+    frame.render_widget(
+        Paragraph::new(back_label).style(if back_hover {
+            Style::default().fg(theme.color("blue"))
+        } else {
+            Style::default().fg(theme.color("subtext0"))
+        }),
+        back_rect,
+    );
+    register(hits, back_rect, Action::Back);
+
+    let refresh_label = icons::label(icons::REFRESH, "刷新喵~");
+    let refresh_width = format::text_width(&refresh_label) as u16 + 4;
+    let refresh_x = inner.x + inner.width.saturating_sub(refresh_width);
+    draw_button(
+        frame,
+        app,
+        theme,
+        hits,
+        Rect::new(refresh_x, inner.y, refresh_width, 1),
+        &refresh_label,
+        Action::Refresh,
+        false,
+    );
+    let title_width = refresh_x.saturating_sub(inner.x + back_width + 2);
+    frame.render_widget(
+        Paragraph::new(format::truncate(
+            &format!("{} 后台任务喵~", icons::TERMINAL),
+            title_width as usize,
+        ))
+        .style(
+            Style::default()
+                .fg(theme.color("text"))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Rect::new(inner.x + back_width + 2, inner.y, title_width, 1),
+    );
 
     let active = app.download_jobs.len();
     let clone_count = app
@@ -22784,6 +22827,7 @@ fn draw_backlog_overlay(
         .iter()
         .filter(|item| item.is_clone())
         .count();
+    let file_count = app.download_history.len().saturating_sub(clone_count);
     let total: u64 = app
         .download_history
         .iter()
@@ -22796,66 +22840,136 @@ fn draw_backlog_overlay(
         .filter(|item| !std::path::Path::new(&item.path).exists())
         .count();
 
+    // ── Hero 圆角卡片：总览、快捷操作和小抄喵~ ──────────
+    let accent = theme.color("mauve");
+    let hero = Rect::new(inner.x, inner.y + 1, inner.width, 6);
+    fill(frame, hero, theme.color("mantle"));
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(accent)),
+        hero,
+    );
+    let hero_x = hero.x + 2;
+    let hero_width = hero.width.saturating_sub(4);
+
+    let pill_text = format!("{} {active} 个在跑", icons::TERMINAL);
+    let pill_width = format::text_width(&pill_text) + 2;
+    let summary_budget = (hero_width as usize).saturating_sub(pill_width + 2).max(6);
+    let summary = if let Some(job) = app.download_jobs.first() {
+        let progress = job
+            .total
+            .filter(|total| *total > 0)
+            .map(|total| {
+                let percent = (job.received.saturating_mul(100) / total).min(100);
+                format!(" · {percent}%")
+            })
+            .unwrap_or_default();
+        format!(
+            "{} {} · {}{progress}",
+            app.spinner(),
+            job.kind.label(),
+            job.label
+        )
+    } else {
+        "现在没有在跑的任务喵~".to_string()
+    };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
-                format!("{} ", icons::TERMINAL),
-                Style::default().fg(theme.color("mauve")),
+                format!(" {pill_text} "),
+                Style::default()
+                    .bg(accent)
+                    .fg(theme.on_accent())
+                    .add_modifier(Modifier::BOLD),
             ),
+            Span::raw("  "),
             Span::styled(
-                "后台任务喵~",
+                format::truncate(&summary, summary_budget),
                 Style::default()
                     .fg(theme.color("text"))
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!("  {} 个在跑", active),
-                Style::default().fg(theme.color("peach")),
-            ),
-            Span::styled(
-                format!("  ·  {} 条历史", app.download_history.len()),
-                Style::default().fg(theme.color("overlay0")),
-            ),
-            Span::styled(
-                format!("  ·  {clone_count} 个克隆"),
-                Style::default().fg(theme.color("mauve")),
-            ),
-            Span::styled(
-                format!("  ·  {}", format::format_size(total)),
-                Style::default().fg(theme.color("green")),
-            ),
-            if missing > 0 {
-                Span::styled(
-                    format!("  ·  {missing} 个找不到"),
-                    Style::default().fg(theme.color("red")),
-                )
-            } else {
-                Span::styled(String::new(), Style::default())
-            },
         ])),
-        Rect::new(inner.x, inner.y, inner.width, 1),
+        Rect::new(hero_x, hero.y + 1, hero_width, 1),
+    );
+
+    let mut stats = vec![
+        Span::styled(
+            format!("{} 条历史", app.download_history.len()),
+            Style::default().fg(theme.color("subtext0")),
+        ),
+        Span::styled("  ·  ", Style::default().fg(theme.color("surface2"))),
+        Span::styled(
+            format!("{clone_count} 个克隆"),
+            Style::default().fg(theme.color("mauve")),
+        ),
+        Span::styled("  ·  ", Style::default().fg(theme.color("surface2"))),
+        Span::styled(
+            format!("{file_count} 个文件"),
+            Style::default().fg(theme.color("subtext0")),
+        ),
+        Span::styled("  ·  ", Style::default().fg(theme.color("surface2"))),
+        Span::styled(
+            format!("总大小 {}", format::format_size(total)),
+            Style::default().fg(theme.color("green")),
+        ),
+    ];
+    if missing > 0 {
+        stats.push(Span::styled(
+            "  ·  ",
+            Style::default().fg(theme.color("surface2")),
+        ));
+        stats.push(Span::styled(
+            format!("{} {missing} 个找不到", icons::WARNING),
+            Style::default().fg(theme.color("red")),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(stats)),
+        Rect::new(hero_x, hero.y + 2, hero_width, 1),
     );
 
     let selected_is_clone = app.selected_download().is_some_and(|item| item.is_clone());
     let buttons = [
         (
-            if selected_is_clone {
-                "打开仓库目录喵~"
-            } else {
-                "打开文件喵~"
-            },
+            format!(
+                "{} 打开",
+                if selected_is_clone {
+                    icons::FOLDER_OPEN
+                } else {
+                    icons::FILE
+                }
+            ),
             Action::OpenDownloadFile,
             true,
         ),
-        ("所在目录喵~", Action::OpenDownloadLocation, false),
-        ("下载目录喵~", Action::OpenDownloadDir, false),
-        ("复制路径喵~", Action::CopyDownloadPath, false),
-        ("清空历史喵~", Action::ClearDownloadHistory, false),
+        (
+            format!("{} 目录", icons::FOLDER_OPEN),
+            Action::OpenDownloadLocation,
+            false,
+        ),
+        (
+            format!("{} 下载", icons::DOWNLOAD),
+            Action::OpenDownloadDir,
+            false,
+        ),
+        (
+            format!("{} 复制", icons::COPY),
+            Action::CopyDownloadPath,
+            false,
+        ),
+        (
+            format!("{} 清空", icons::TRASH),
+            Action::ClearDownloadHistory,
+            false,
+        ),
     ];
-    let mut x = inner.x;
+    let mut x = hero_x;
     for (label, action, primary) in buttons {
-        let width = format::text_width(label) as u16 + 4;
-        if x + width > inner.x + inner.width {
+        let width = format::text_width(&label) as u16 + 4;
+        if x + width > hero_x + hero_width {
             break;
         }
         draw_button(
@@ -22863,76 +22977,97 @@ fn draw_backlog_overlay(
             app,
             theme,
             hits,
-            Rect::new(x, inner.y + 1, width, 1),
-            label,
+            Rect::new(x, hero.y + 3, width, 1),
+            &label,
             action,
             primary,
         );
         x += width + 1;
     }
 
-    let content = Rect::new(
-        inner.x,
-        inner.y + 3,
-        inner.width,
-        inner.height.saturating_sub(5),
-    );
-    let jobs_height = if active == 0 {
-        3
-    } else {
-        ((active.min(6) as u16) * 2 + 1).min(content.height.saturating_sub(5))
-    };
-    let panels =
-        Layout::vertical([Constraint::Length(jobs_height), Constraint::Min(4)]).split(content);
-    draw_active_downloads(frame, app, theme, panels[0]);
-    draw_backlog_history(frame, app, theme, panels[1], hits);
-
     frame.render_widget(
         Paragraph::new(format::truncate(
-            "j/k 挑历史 · Enter 打开 · o 所在目录 · d 下载目录 · y 复制路径 · x 清空 · 9/Esc 关掉喵~",
-            inner.width as usize,
+            &format!(
+                "{} j/k 挑历史 · Enter 打开 · o 所在目录 · d 下载目录 · y 复制路径 · x 清空喵~",
+                icons::INFO
+            ),
+            hero_width as usize,
         ))
         .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+        Rect::new(hero_x, hero.y + 4, hero_width, 1),
     );
+
+    // ── 左右圆角面板：下载历史 + 记录详情喵~ ─────────────
+    let content_top = hero.y + hero.height + 1;
+    let content = Rect::new(
+        inner.x,
+        content_top,
+        inner.width,
+        (inner.y + inner.height).saturating_sub(content_top),
+    );
+    if content.height < 4 {
+        return;
+    }
+    let history_rect = if active > 0 && content.height >= 10 {
+        let available = content.height.saturating_sub(6);
+        let ideal = (active.min(6) as u16) * 2 + if active > 6 { 3 } else { 2 };
+        let jobs_height = ideal.min(available).max(4);
+        let panels = Layout::vertical([Constraint::Length(jobs_height), Constraint::Min(5)])
+            .spacing(1)
+            .split(content);
+        draw_active_downloads(frame, app, theme, panels[0]);
+        panels[1]
+    } else {
+        content
+    };
+    draw_backlog_history(frame, app, theme, history_rect, hits);
 }
 
 fn draw_backlog_history(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
-    history: Rect,
+    content: Rect,
     hits: &mut Vec<HitBox>,
 ) {
-    let header_y = history.y;
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::DOWNLOAD, "最近下载喵~")).style(
+    if content.width < 16 || content.height < 3 {
+        return;
+    }
+    let card_title = Line::from(vec![
+        Span::styled(
+            format!(" {} ", icons::DOWNLOAD),
+            Style::default().fg(theme.color("mauve")),
+        ),
+        Span::styled(
+            "最近下载喵~",
             Style::default()
                 .fg(theme.color("text"))
                 .add_modifier(Modifier::BOLD),
         ),
-        Rect::new(history.x, header_y, history.width.saturating_sub(12), 1),
-    );
-    frame.render_widget(
-        Paragraph::new(format!("{} 条喵~", app.download_history.len()))
-            .alignment(Alignment::Right)
-            .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(history.x, header_y, history.width, 1),
-    );
-    fill(
-        frame,
-        Rect::new(history.x, header_y + 1, history.width, 1),
-        theme.color("surface0"),
-    );
+        Span::styled(
+            format!(" {} 条喵~ ", app.download_history.len()),
+            Style::default().fg(theme.color("overlay0")),
+        ),
+    ]);
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(card_title.clone());
 
-    let body = Rect::new(
-        history.x,
-        header_y + 2,
-        history.width,
-        history.height.saturating_sub(2),
-    );
     if app.download_history.is_empty() {
+        app.download_history_selected = 0;
+        fill(frame, content, theme.color("mantle"));
+        frame.render_widget(block.clone(), content);
+        let inner = block.inner(content);
+        let body = Rect::new(
+            inner.x + 1,
+            inner.y,
+            inner.width.saturating_sub(2),
+            inner.height,
+        );
         app.layout.list = body;
+        app.layout.detail = Rect::default();
         let hint = if app.download_jobs.is_empty() {
             "去发行版详情或标签页下载文件、克隆仓库，人家都会记住喵~"
         } else {
@@ -22942,18 +23077,38 @@ fn draw_backlog_history(
         return;
     }
 
-    let detail_width = if body.width >= 104 && body.height >= 12 {
+    let detail_width = if content.width >= 104 && content.height >= 10 {
         42
+    } else if content.width >= 88 && content.height >= 10 {
+        34
     } else {
         0
     };
-    let columns =
-        Layout::horizontal([Constraint::Min(40), Constraint::Length(detail_width)]).split(body);
-    let list = if detail_width > 0 { columns[0] } else { body };
+    let list_width = if detail_width > 0 {
+        content.width.saturating_sub(detail_width + 2)
+    } else {
+        content.width
+    };
+    let list_rect = Rect::new(content.x, content.y, list_width, content.height);
+    fill(frame, list_rect, theme.color("mantle"));
+    frame.render_widget(block.clone(), list_rect);
+    let card_inner = block.inner(list_rect);
+    let list = Rect::new(
+        card_inner.x + 1,
+        card_inner.y,
+        card_inner.width.saturating_sub(2),
+        card_inner.height,
+    );
     app.layout.list = list;
     if detail_width > 0 {
-        app.layout.detail = columns[1];
-        draw_download_detail(frame, app, theme, columns[1]);
+        let detail_rect = Rect::new(
+            content.x + list_width + 2,
+            content.y,
+            detail_width,
+            content.height,
+        );
+        app.layout.detail = detail_rect;
+        draw_download_detail(frame, app, theme, detail_rect);
     } else {
         app.layout.detail = Rect::default();
     }
@@ -22962,6 +23117,7 @@ fn draw_backlog_history(
     let selected = app
         .download_history_selected
         .min(app.download_history.len() - 1);
+    app.download_history_selected = selected;
     let start = list_window_offset(selected, app.download_history.len(), viewport);
     let end = (start + viewport).min(app.download_history.len());
     let now = crate::cache::now_epoch();
@@ -22975,12 +23131,11 @@ fn draw_backlog_history(
         let action = Action::SelectDownload(index);
         let hovered = app.hover.as_ref() == Some(&action);
         let rect = Rect::new(list.x, y, list.width, 3);
-        let bg = if index == selected || hovered {
-            theme.color("surface0")
-        } else {
-            theme.color("mantle")
-        };
-        fill(frame, rect, bg);
+        if index == selected {
+            fill(frame, rect, theme.color("surface0"));
+        } else if hovered {
+            fill(frame, rect, theme.color("surface1"));
+        }
         if index == selected {
             fill(
                 frame,
@@ -23068,28 +23223,11 @@ fn draw_backlog_history(
 }
 
 fn draw_active_downloads(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    if area.width < 24 || area.height < 2 {
+    if area.width < 24 || area.height < 3 {
         return;
     }
     fill(frame, area, theme.color("mantle"));
-    let width = area.width.saturating_sub(4);
     let active = app.download_jobs.len();
-    frame.render_widget(
-        Paragraph::new(icons::label(icons::TERMINAL, "进行中喵~")).style(
-            Style::default()
-                .fg(theme.color("peach"))
-                .add_modifier(Modifier::BOLD),
-        ),
-        Rect::new(area.x + 2, area.y, width.saturating_sub(18), 1),
-    );
-    if active == 0 {
-        frame.render_widget(
-            Paragraph::new("现在没有在跑的任务喵~ 下载或克隆的时候会自己跑到这里来~")
-                .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(area.x + 2, area.y + 1, width, 1),
-        );
-        return;
-    }
     let downloads = app
         .download_jobs
         .iter()
@@ -23111,16 +23249,60 @@ fn draw_active_downloads(frame: &mut Frame, app: &App, theme: &Theme, area: Rect
     if locals > 0 {
         notes.push(format!("本地 {locals}"));
     }
-    frame.render_widget(
-        Paragraph::new(format!("{} · 后台并行喵~", notes.join(" · ")))
-            .alignment(Alignment::Right)
-            .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(area.x + 2, area.y, width, 1),
+    let mut block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::TERMINAL),
+                Style::default().fg(theme.color("peach")),
+            ),
+            Span::styled(
+                "进行中喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {active} 个喵~ "),
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
+    if !notes.is_empty() {
+        block = block.title_top(
+            Line::from(Span::styled(
+                format!(" {} · 后台并行喵~ ", notes.join(" · ")),
+                Style::default().fg(theme.color("overlay0")),
+            ))
+            .right_aligned(),
+        );
+    }
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let body = Rect::new(
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
     );
-    let rows = (area.height.saturating_sub(1) / 2) as usize;
-    let mut shown = active.min(rows);
-    if active > shown && 1 + shown * 2 >= area.height as usize {
-        shown = shown.saturating_sub(1);
+    if body.width < 12 || body.height == 0 {
+        return;
+    }
+    if active == 0 {
+        frame.render_widget(
+            Paragraph::new("现在没有在跑的任务喵~ 下载或克隆的时候会自己跑到这里来~")
+                .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(body.x, body.y, body.width, 1),
+        );
+        return;
+    }
+    let rows = body.height as usize;
+    let mut shown = (rows / 2).min(active);
+    let mut extra = active.saturating_sub(shown);
+    if extra > 0 && rows <= shown * 2 && shown > 1 {
+        shown -= 1;
+        extra = active.saturating_sub(shown);
     }
     for (index, job) in app.download_jobs.iter().take(shown).enumerate() {
         draw_active_download_row(
@@ -23128,16 +23310,18 @@ fn draw_active_downloads(frame: &mut Frame, app: &App, theme: &Theme, area: Rect
             app,
             theme,
             job,
-            Rect::new(area.x + 2, area.y + 1 + index as u16 * 2, width, 2),
+            Rect::new(body.x, body.y + index as u16 * 2, body.width, 2),
         );
     }
-    let extra = active.saturating_sub(shown);
     if extra > 0 {
-        frame.render_widget(
-            Paragraph::new(format!("还有 {extra} 个任务在后台排队喵~"))
-                .style(Style::default().fg(theme.color("overlay0"))),
-            Rect::new(area.x + 2, area.y + area.height - 1, width, 1),
-        );
+        let note_y = body.y + shown as u16 * 2;
+        if note_y < body.y + body.height {
+            frame.render_widget(
+                Paragraph::new(format!("还有 {extra} 个任务在后台排队喵~"))
+                    .style(Style::default().fg(theme.color("overlay0"))),
+                Rect::new(body.x, note_y, body.width, 1),
+            );
+        }
     }
 }
 
@@ -23256,21 +23440,50 @@ fn draw_active_download_row(
 }
 
 fn draw_download_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    if area.width < 20 || area.height < 4 {
+        return;
+    }
     fill(frame, area, theme.color("mantle"));
-    let width = area.width.saturating_sub(4) as usize;
-    if width < 8 || area.height < 4 {
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme.color("surface1")))
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", icons::INFO),
+                Style::default().fg(theme.color("mauve")),
+            ),
+            Span::styled(
+                "记录详情喵~",
+                Style::default()
+                    .fg(theme.color("text"))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    frame.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let inner = Rect::new(
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
+    );
+    let width = inner.width as usize;
+    if width < 8 || inner.height == 0 {
         return;
     }
     let Some(record) = app.selected_download() else {
+        draw_center_message(
+            frame,
+            theme,
+            inner,
+            "还没有挑记录喵~",
+            "点左边任意一条记录，人家把详情摆在这里喵~",
+        );
         return;
     };
     let exists = std::path::Path::new(&record.path).exists();
-    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-        icons::label(icons::INFO, "记录详情喵~"),
-        Style::default()
-            .fg(theme.color("overlay0"))
-            .add_modifier(Modifier::BOLD),
-    ))];
+    let mut lines: Vec<Line> = Vec::new();
     let push = |lines: &mut Vec<Line>, text: &str, style: Style| {
         for part in format::wrap_text(text, width, 4) {
             lines.push(Line::from(Span::styled(part, style)));
@@ -23362,10 +23575,10 @@ fn draw_download_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect)
             Style::default().fg(theme.color("overlay0")),
         );
     }
-    lines.truncate(area.height as usize);
+    lines.truncate(inner.height as usize);
     frame.render_widget(
         Paragraph::new(Text::from(lines)),
-        Rect::new(area.x + 2, area.y, width as u16, area.height),
+        Rect::new(inner.x, inner.y, inner.width, inner.height),
     );
 }
 

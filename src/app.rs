@@ -289,7 +289,7 @@ pub enum Overlay {
     DeleteReleaseAsset,
     NotificationDetail,
     Topics,
-    /// 后台任务全屏面板：下载、克隆、本地操作都堆在这里喵~
+    /// 后台任务页：下载、克隆、本地操作都堆在这里喵~
     Backlog,
 }
 
@@ -468,7 +468,7 @@ pub const HELP_SECTIONS: [HelpSection; 11] = [
         title: "导航喵~",
         hint: "页签和全局快捷键",
         items: &[
-            ("0-9", "跳到对应页面，9 是全屏后台面板"),
+            ("0-9", "跳到对应页面，9 是后台任务页"),
             ("Tab", "切换到下一个页面"),
             ("Ctrl+K / :", "打开命令面板"),
             ("/ 或 s", "搜索仓库和用户"),
@@ -577,10 +577,10 @@ pub const HELP_SECTIONS: [HelpSection; 11] = [
     HelpSection {
         icon: icons::TERMINAL,
         title: "本地喵~",
-        hint: "克隆、Pull 和全屏后台",
+        hint: "克隆、Pull 和后台任务",
         items: &[
             ("8", "本地克隆管理"),
-            ("9 / F9", "全屏后台任务面板"),
+            ("9 / F9", "后台任务页"),
             ("Enter", "进入本地克隆的仓库"),
             ("n", "新建本地克隆"),
             ("p / u", "Pull / 检查远端更新"),
@@ -1448,7 +1448,7 @@ pub struct DownloadJob {
     pub started_at: Instant,
 }
 
-/// 后台任务的小分类，全屏面板用不同颜色和图标区分喵~
+/// 后台任务的小分类，后台任务页用不同颜色和图标区分喵~
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskKind {
     Download,
@@ -8308,7 +8308,7 @@ impl App {
             ));
         }
         Some(format!(
-            "{} {} 个后台任务在跑喵~ 9 键看全屏",
+            "{} {} 个后台任务在跑喵~ 9 键看后台页",
             icons::DOWNLOAD, count
         ))
     }
@@ -11312,6 +11312,9 @@ impl App {
     }
 
     pub fn navigate(&mut self, page: Page) {
+        if self.overlay == Some(Overlay::Backlog) {
+            self.overlay = None;
+        }
         if self.settings_only && page != Page::Settings {
             return;
         }
@@ -11860,8 +11863,8 @@ impl App {
                 action: Action::Navigate(Page::LocalClones),
             },
             PaletteItem {
-                label: "后台任务面板".to_string(),
-                hint: "9 · 下载 · 克隆 · 进度全屏看".to_string(),
+                label: "后台任务页".to_string(),
+                hint: "9 · 下载 · 克隆 · 进度与历史".to_string(),
                 action: Action::OpenBacklog,
             },
             PaletteItem {
@@ -12858,11 +12861,11 @@ impl App {
             total: None,
             started_at: Instant::now(),
         });
-        // 提示只要轻轻说一句「开始下载」就好，进度去后台面板看喵~
+        // 提示只要轻轻说一句「开始下载」就好，进度去后台任务页看喵~
         self.set_status(
             StatusKind::Info,
             &format!(
-                "开始下载 {label}喵~文件会乖乖落在 {} 里，9 键看全屏后台喵~",
+                "开始下载 {label}喵~文件会乖乖落在 {} 里，9 键看后台任务页喵~",
                 format::display_path(&directory)
             ),
         );
@@ -12907,8 +12910,8 @@ impl App {
         }
     }
 
-    // ---- 后台任务面板喵~ ----
-    /// 单独一个快捷键（9）打开全屏后台面板，下载、克隆、本地操作都在里面跑喵~
+    // ---- 后台任务页喵~ ----
+    /// 单独一个快捷键（9）打开后台任务页，下载、克隆、本地操作都在里面跑喵~
     pub fn open_backlog(&mut self) {
         self.search_focus = false;
         self.list_filter_focus = false;
@@ -12916,6 +12919,12 @@ impl App {
         self.release_asset_filter_focus = false;
         self.overlay = Some(Overlay::Backlog);
         self.clamp_download_selection();
+    }
+
+    /// 后台任务页的刷新按钮和 r 键：任务和历史都在本地，整理一下选中项就好喵~
+    pub fn refresh_backlog(&mut self) {
+        self.clamp_download_selection();
+        self.set_status(StatusKind::Info, "后台任务页已经是最新的啦喵~");
     }
 
     /// 帮助页按键：j/k 换分类，g/G 跳首尾，Tab 摸下一个喵~
@@ -12941,7 +12950,7 @@ impl App {
         }
     }
 
-    /// 全屏后台面板里的按键：挑历史、打开文件、清空记录喵~
+    /// 后台任务页里的按键：挑历史、打开文件、清空记录喵~
     pub fn handle_backlog_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc
@@ -12964,7 +12973,7 @@ impl App {
             KeyCode::Char('y') => self.copy_download_path(),
             KeyCode::Char('d') => self.open_download_dir(),
             KeyCode::Char('x') => self.clear_download_history(),
-            KeyCode::Char('r') => self.set_status(StatusKind::Info, "后台面板已经是最新的啦喵~"),
+            KeyCode::Char('r') => self.refresh_backlog(),
             _ => {}
         }
     }
@@ -18616,7 +18625,9 @@ impl App {
             Action::ResetSearch => self.reset_search(),
             Action::OpenPage => self.open_repo_page(),
             Action::Back => {
-                if self.page == Page::CommitFile {
+                if self.overlay == Some(Overlay::Backlog) {
+                    self.overlay = None;
+                } else if self.page == Page::CommitFile {
                     self.close_commit_file_page();
                 } else if self.page == Page::CommitDetail {
                     self.close_commit_detail();
@@ -18624,7 +18635,13 @@ impl App {
                     self.go_back();
                 }
             }
-            Action::Refresh => self.refresh_current(),
+            Action::Refresh => {
+                if self.overlay == Some(Overlay::Backlog) {
+                    self.refresh_backlog();
+                } else {
+                    self.refresh_current();
+                }
+            }
             Action::OpenCurrent => self.open_current(),
             Action::RepoActionsLeft => {
                 self.repo_actions_offset = self.repo_actions_offset.saturating_sub(1)
