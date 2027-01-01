@@ -11362,6 +11362,7 @@ fn draw_action_runs_panel(
 
     let rows = (body.height / 2).max(1) as usize;
     let selected = app.action_selected.min(app.action_runs.len() - 1);
+    app.action_selected = selected;
     let start = selected.saturating_sub(rows - 1);
     let end = (start + rows).min(app.action_runs.len());
     for (offset, index) in (start..end).enumerate() {
@@ -11880,6 +11881,11 @@ fn draw_action_run_detail_page(
         })
         .count();
 
+    let jobs_loading = app.action_jobs_loading == Some(run.id);
+    let mut jobs_note = format!(" {} 个 · 成功 {} · 失败 {} ", jobs.len(), ok_jobs, bad_jobs);
+    if jobs_loading && !jobs.is_empty() {
+        jobs_note.push_str(&format!("· {} 刷新中 ", app.spinner()));
+    }
     let jobs_focused = app.action_detail_focus == ActionDetailFocus::Jobs;
     let jobs_block = Block::new()
         .borders(Borders::ALL)
@@ -11900,10 +11906,7 @@ fn draw_action_run_detail_page(
                     .fg(theme.color("text"))
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!(" {} 个 · 成功 {} · 失败 {} ", jobs.len(), ok_jobs, bad_jobs),
-                Style::default().fg(theme.color("overlay0")),
-            ),
+            Span::styled(jobs_note, Style::default().fg(theme.color("overlay0"))),
         ]));
     frame.render_widget(jobs_block.clone(), left);
     let jobs_inner = jobs_block.inner(left);
@@ -11920,7 +11923,7 @@ fn draw_action_run_detail_page(
     );
 
     if jobs.is_empty() {
-        if app.action_jobs_loading.is_some() {
+        if jobs_loading {
             draw_center_message(
                 frame,
                 theme,
@@ -11939,14 +11942,17 @@ fn draw_action_run_detail_page(
         }
         app.action_detail_scroll = 0;
         app.action_detail_scroll_max = 0;
-        return;
     }
 
     let selected_index = app.action_detail_job;
     let rows = (jobs_rect.height as usize / 2).max(1);
-    let start = selected_index
-        .saturating_sub(rows.saturating_sub(1))
-        .min(jobs.len().saturating_sub(rows));
+    let start = if jobs.is_empty() {
+        0
+    } else {
+        selected_index
+            .saturating_sub(rows.saturating_sub(1))
+            .min(jobs.len().saturating_sub(rows))
+    };
     let end = (start + rows).min(jobs.len());
     for (offset, index) in (start..end).enumerate() {
         let job = &jobs[index];
@@ -12027,15 +12033,17 @@ fn draw_action_run_detail_page(
         );
         register(hits, rect, action);
     }
-    frame.render_widget(
-        Paragraph::new(format::truncate(
-            "j/k 挑任务 · Tab 换面板喵~",
-            jobs_inner.width as usize,
-        ))
-        .alignment(Alignment::Right)
-        .style(Style::default().fg(theme.color("overlay0"))),
-        Rect::new(jobs_inner.x, jobs_footer_y, jobs_inner.width, 1),
-    );
+    if !jobs.is_empty() {
+        frame.render_widget(
+            Paragraph::new(format::truncate(
+                "j/k 挑任务 · Tab 换面板喵~",
+                jobs_inner.width as usize,
+            ))
+            .alignment(Alignment::Right)
+            .style(Style::default().fg(theme.color("overlay0"))),
+            Rect::new(jobs_inner.x, jobs_footer_y, jobs_inner.width, 1),
+        );
+    }
 
     if right.width < 12 {
         return;
@@ -12322,6 +12330,24 @@ fn draw_action_artifacts_panel(
         .iter()
         .filter(|artifact| artifact.expired)
         .count();
+    let artifacts_loading = app.action_artifacts_loading.is_some_and(|id| {
+        app.action_artifacts_for == Some(id)
+            || app
+                .action_run_detail
+                .as_ref()
+                .is_some_and(|run| run.id == id)
+    });
+    let mut note = format!(
+        "{} 个 · {} ",
+        app.action_artifacts.len(),
+        format::format_size(total_size)
+    );
+    if expired > 0 {
+        note.push_str(&format!("· {expired} 个过期 "));
+    }
+    if artifacts_loading && !app.action_artifacts.is_empty() {
+        note.push_str(&format!("· {} 刷新中 ", app.spinner()));
+    }
     let block = Block::new()
         .borders(Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
@@ -12341,19 +12367,7 @@ fn draw_action_artifacts_panel(
                     .fg(theme.color("text"))
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!(
-                    " {} 个 · {} {} ",
-                    app.action_artifacts.len(),
-                    format::format_size(total_size),
-                    if expired > 0 {
-                        format!("· {expired} 个过期")
-                    } else {
-                        String::new()
-                    }
-                ),
-                Style::default().fg(theme.color("overlay0")),
-            ),
+            Span::styled(note, Style::default().fg(theme.color("overlay0"))),
         ]));
     frame.render_widget(block.clone(), area);
     let inner = block.inner(area);
@@ -12362,7 +12376,7 @@ fn draw_action_artifacts_panel(
     }
 
     if app.action_artifacts.is_empty() {
-        let (title, detail) = if app.action_artifacts_loading.is_some() {
+        let (title, detail) = if artifacts_loading {
             (
                 format!("{} 人家正在数产物喵~...", app.spinner()).to_string(),
                 "一次运行留下的包裹马上就到喵~",
@@ -12422,6 +12436,7 @@ fn draw_action_artifacts_panel(
     let selected = app
         .action_artifact_selected
         .min(app.action_artifacts.len().saturating_sub(1));
+    app.action_artifact_selected = selected;
     let start = selected.saturating_sub(rows.saturating_sub(1));
     let end = (start + rows).min(app.action_artifacts.len());
     for (offset, index) in (start..end).enumerate() {
@@ -12683,6 +12698,8 @@ fn draw_action_job_log_page(
                     lines,
                     if app.action_log_loading.is_some() {
                         format!("{} 正在取", app.spinner())
+                    } else if app.action_log_error.is_some() {
+                        "没拿到喵".to_string()
                     } else {
                         "读好啦".to_string()
                     }
@@ -12725,6 +12742,7 @@ fn draw_action_job_log_page(
 
     let all_lines: Vec<&str> = app.action_log_text.lines().collect();
     let rows = view.height as usize;
+    app.action_log_view_rows = rows.max(1);
     app.action_log_scroll_max = all_lines.len().saturating_sub(rows) as u16;
     if app.action_log_scroll > app.action_log_scroll_max {
         app.action_log_scroll = app.action_log_scroll_max;
@@ -12734,8 +12752,7 @@ fn draw_action_job_log_page(
     let current_match_line = app
         .action_log_matches
         .get(app.action_log_match_index)
-        .copied()
-        .map(|line| line as usize);
+        .copied();
     let number_width = (all_lines.len().max(1).to_string().len() + 1) as u16;
     let bar_width = if app.action_log_scroll_max > 0 { 1 } else { 0 };
     let line_width = view.width.saturating_sub(number_width + bar_width);
@@ -12816,16 +12833,19 @@ fn draw_action_job_log_page(
     } else {
         (scroll + 1, (scroll + rows).min(all_lines.len()))
     };
+    let has_query = !app.action_log_search.value.trim().is_empty();
     let footer = if !app.action_log_matches.is_empty() {
         format!(
             "{start}-{end}/{lines} 行  ·  第 {}/{} 个匹配  ·  / 搜  n/N 跳  Esc 回运行详情喵~",
             app.action_log_match_index + 1,
             app.action_log_matches.len()
         )
-    } else {
+    } else if has_query {
         format!(
-            "{start}-{end}/{lines} 行  ·  / 搜日志  n/N 跳匹配  h/l 横移  r 重读  Esc 返回喵~"
+            "{start}-{end}/{lines} 行  ·  没有匹配到关键词喵~  / 改关键词  Esc 关搜索  h/l 横移  r 重读喵~"
         )
+    } else {
+        format!("{start}-{end}/{lines} 行  ·  / 搜日志  n/N 跳匹配  h/l 横移  r 重读  Esc 返回喵~")
     };
     frame.render_widget(
         Paragraph::new(format::truncate(&footer, text_area.width as usize))
@@ -13486,6 +13506,13 @@ fn draw_workflow_overlay(
     let width = area.width.saturating_sub(10).min(80);
     let height = area.height.saturating_sub(6).min(26);
     if width < 40 || height < 14 {
+        draw_center_message(
+            frame,
+            theme,
+            area,
+            "运行工作流弹窗摆不下啦喵~",
+            "把终端拉大一点再按 x，或按 Esc 关掉弹窗喵~",
+        );
         return;
     }
     let rect = Rect::new(
@@ -14300,7 +14327,7 @@ fn draw_file_tree_panel(
         lines.push(line);
         row_index += 1;
     }
-    for entry in entries.iter().take(1200) {
+    for entry in entries.iter().take(crate::app::TREE_ENTRY_LIMIT) {
         let name = entry
             .path
             .rsplit_once('/')
@@ -14402,11 +14429,13 @@ fn draw_file_tree_panel(
             Style::default().fg(theme.color("overlay0")),
         )));
     }
-    if tree.truncated || entries.len() >= 1000 {
+    if tree.truncated || entries.len() > crate::app::TREE_ENTRY_LIMIT {
         lines.push(Line::from(Span::styled(
             format!(
-                "{} 文件太多啦，只展示了一部分喵~ 按 F 全屏也看不全时，可以直接去 GitHub 翻喵~",
-                icons::WARNING
+                "{} 文件太多啦，只展示前 {} 项喵~ 更多内容可以按 F 全屏（同样只列前 {} 项）或直接去 GitHub 翻喵~",
+                icons::WARNING,
+                crate::app::TREE_ENTRY_LIMIT,
+                crate::app::TREE_ENTRY_LIMIT
             ),
             Style::default().fg(theme.color("peach")),
         )));
@@ -14451,7 +14480,8 @@ fn draw_tree_search_results(
     if query.is_empty() {
         return;
     }
-    let loading = app.tree_search_loading.is_some();
+    let loading = app.tree_search_loading.is_some()
+        && app.tree_search_loading.as_ref() == app.tree_search_for.as_ref();
     if app.tree_search_entries.is_empty() {
         if loading {
             draw_center_message(
@@ -14461,6 +14491,8 @@ fn draw_tree_search_results(
                 "人家正在翻整棵文件树喵~...",
                 "仓库大的话要多等一小会儿哦喵~",
             );
+        } else if let Some(error) = app.tree_search_error.as_deref() {
+            draw_center_message(frame, theme, area, "全仓库文件树没拿到喵~", error);
         } else {
             draw_center_message(
                 frame,
@@ -14485,10 +14517,14 @@ fn draw_tree_search_results(
     }
     let rows = (area.height / row_height).max(1) as usize;
     app.tree_search_viewport = rows;
-    let selected = app
-        .tree_search_selected
-        .min(app.tree_search_entries.len().saturating_sub(1));
-    let selected_pos = indices.iter().position(|index| *index == selected).unwrap_or(0);
+    let mut selected_pos = indices
+        .iter()
+        .position(|index| *index == app.tree_search_selected);
+    if selected_pos.is_none() {
+        app.tree_search_selected = indices[0];
+        selected_pos = Some(0);
+    }
+    let selected_pos = selected_pos.unwrap_or(0);
     let start = selected_pos
         .saturating_sub(rows.saturating_sub(1))
         .min(indices.len().saturating_sub(rows));
@@ -14894,7 +14930,8 @@ fn draw_tree_fullscreen(
             parent: true,
         });
     }
-    for entry in entries {
+    let limited = entries.len() > crate::app::TREE_ENTRY_LIMIT;
+    for entry in entries.into_iter().take(crate::app::TREE_ENTRY_LIMIT) {
         let name = entry
             .path
             .rsplit_once('/')
@@ -15045,6 +15082,12 @@ fn draw_tree_fullscreen(
         format!(
             "{} 正在读取当前目录，旧内容先看着 · d 下载当前目录 · F/Esc 退出喵~",
             app.spinner()
+        )
+    } else if limited {
+        format!(
+            "{} 文件太多啦，只列前 {} 项喵~ · / 搜索 · d 下载当前目录 · F/Esc 退出喵~",
+            icons::WARNING,
+            crate::app::TREE_ENTRY_LIMIT
         )
     } else {
         "Enter 打开 · j/k 选择 · h/← 上一级 · d 下载当前目录 · / 搜索 · F/Esc 退出喵~"

@@ -1466,6 +1466,9 @@ impl TaskKind {
     }
 }
 
+/// 普通文件树面板一屏最多摆这么多项，和 tree_row_count 对齐喵~
+pub const TREE_ENTRY_LIMIT: usize = 1200;
+
 #[allow(clippy::large_enum_variant)]
 enum Msg {
     User(Result<User, String>),
@@ -1667,6 +1670,7 @@ enum Msg {
     },
     ActionRunRerun {
         name: String,
+        run_id: u64,
         result: Result<(), String>,
     },
     ActionRunCancelled {
@@ -1844,6 +1848,8 @@ pub struct App {
     pub action_runs: Vec<crate::model::WorkflowRun>,
     pub action_runs_loading: bool,
     pub action_runs_fetched_at: Option<i64>,
+    /// 正在重跑的 run id，用来防止连按 R 重复提交喵~
+    pub action_rerun_loading: Option<u64>,
     /// 工作流页自动轮询的节流时间喵~
     action_auto_refresh_at: Option<Instant>,
     pub action_selected: usize,
@@ -1873,9 +1879,10 @@ pub struct App {
     pub action_log_scroll: u16,
     pub action_log_scroll_max: u16,
     pub action_log_scroll_x: u16,
+    pub action_log_view_rows: usize,
     pub action_log_search: TextInput,
     pub action_log_search_focus: bool,
-    pub action_log_matches: Vec<u16>,
+    pub action_log_matches: Vec<usize>,
     pub action_log_match_index: usize,
     pub action_workflows: Vec<Workflow>,
     pub action_workflows_loading: bool,
@@ -2107,6 +2114,8 @@ pub struct App {
     pub tree_fetched_at: Option<i64>,
     pub tree_loading: Option<(String, String)>,
     pub tree_dirs: HashMap<String, Vec<TreeEntry>>,
+    /// 每个目录上次真正从 GitHub/缓存拿到的时间喵~
+    pub tree_dirs_fetched_at: HashMap<String, i64>,
     pub tree_dir: String,
     pub tree_selected: usize,
     pub tree_scroll: u16,
@@ -2119,6 +2128,7 @@ pub struct App {
     pub tree_search_for: Option<(String, String)>,
     pub tree_search_loading: Option<(String, String)>,
     pub tree_search_fetched_at: Option<i64>,
+    pub tree_search_error: Option<String>,
     pub tree_search_selected: usize,
     pub tree_search_filtered: Vec<usize>,
     pub tree_search_viewport: usize,
@@ -2327,6 +2337,7 @@ impl App {
             action_runs: Vec::new(),
             action_runs_loading: false,
             action_runs_fetched_at: None,
+            action_rerun_loading: None,
             action_auto_refresh_at: None,
             action_selected: 0,
             action_jobs: Vec::new(),
@@ -2352,6 +2363,7 @@ impl App {
             action_log_scroll: 0,
             action_log_scroll_max: 0,
             action_log_scroll_x: 0,
+            action_log_view_rows: 10,
             action_log_search: TextInput::new(""),
             action_log_search_focus: false,
             action_log_matches: Vec::new(),
@@ -2578,6 +2590,7 @@ impl App {
             tree_fetched_at: None,
             tree_loading: None,
             tree_dirs: HashMap::new(),
+            tree_dirs_fetched_at: HashMap::new(),
             tree_dir: String::new(),
             tree_selected: 0,
             tree_scroll: 0,
@@ -2590,6 +2603,7 @@ impl App {
             tree_search_for: None,
             tree_search_loading: None,
             tree_search_fetched_at: None,
+            tree_search_error: None,
             tree_search_selected: 0,
             tree_search_filtered: Vec::new(),
             tree_search_viewport: 0,
@@ -3469,11 +3483,13 @@ impl App {
                             .save(&tree_dir_cache_key(&name, &branch, &dir), &tree);
                         self.refresh_cache_stats();
                         if self.matches_current_repo(&name) && branch == self.tree_branch {
+                            let fetched_at = now_epoch();
                             self.tree_dirs.insert(dir.clone(), tree.tree.clone());
+                            self.tree_dirs_fetched_at.insert(dir.clone(), fetched_at);
                             if self.tree_dir == dir {
                                 self.tree = Some(tree);
                                 self.tree_for = Some(name);
-                                self.tree_fetched_at = Some(now_epoch());
+                                self.tree_fetched_at = Some(fetched_at);
                                 let rows = self.tree_row_count();
                                 self.tree_selected = self.tree_selected.min(rows.saturating_sub(1));
                                 if was_loading {
@@ -3525,6 +3541,7 @@ impl App {
                             &tree_recursive_cache_key(&name, &branch),
                             &tree,
                         );
+                        self.tree_search_error = None;
                         self.tree_search_entries = tree.tree;
                         self.tree_search_fetched_at = Some(now_epoch());
                         self.refresh_tree_search_filter();
@@ -3532,6 +3549,8 @@ impl App {
                         self.refresh_cache_stats();
                     }
                     Err(error) => {
+                        // 失败也要记下来，不然画帧时又会立刻重发请求变成死循环喵~
+                        self.tree_search_error = Some(error.clone());
                         if self.page == Page::Repo {
                             self.set_status(StatusKind::Error, &error);
                         }
@@ -3980,10 +3999,16 @@ impl App {
                             .map(|run| run.id)
                             .or_else(|| self.selected_action_run().map(|run| run.id));
                         if current == Some(run_id) {
+                            let same_run = self.action_artifacts_for == Some(run_id);
+                            let previous = self.action_artifact_selected;
                             self.action_artifacts = artifacts;
                             self.action_artifacts_for = Some(run_id);
                             self.action_artifacts_fetched_at = Some(now_epoch());
-                            self.action_artifact_selected = 0;
+                            self.action_artifact_selected = if same_run {
+                                previous.min(self.action_artifacts.len().saturating_sub(1))
+                            } else {
+                                0
+                            };
                         }
                         self.refresh_cache_stats();
                     }
@@ -4054,10 +4079,10 @@ impl App {
                 git_ref,
                 result,
             } => {
-                self.workflow_running = false;
                 if self.action_repo.as_deref() != Some(name.as_str()) {
                     return;
                 }
+                self.workflow_running = false;
                 match result {
                     Ok(()) => {
                         if self.overlay == Some(Overlay::RunWorkflow) {
@@ -4079,13 +4104,20 @@ impl App {
                     }
                 }
             }
-            Msg::ActionRunRerun { name, result } => {
+            Msg::ActionRunRerun {
+                name,
+                run_id,
+                result,
+            } => {
+                if self.action_rerun_loading == Some(run_id) {
+                    self.action_rerun_loading = None;
+                }
                 if self.action_repo.as_deref() != Some(name.as_str()) {
                     return;
                 }
                 match result {
                     Ok(()) => {
-                        if self.page == Page::Actions {
+                        if matches!(self.page, Page::Actions | Page::ActionRunDetail) {
                             self.set_status(StatusKind::Ok, "重新跑起来啦喵~");
                         }
                         self.fetch_action_runs(true);
@@ -5300,6 +5332,7 @@ impl App {
         if name != old_name {
             self.tree = None;
             self.tree_dirs.clear();
+            self.tree_dirs_fetched_at.clear();
             self.tree_dir.clear();
             self.tree_selected = 0;
             self.tree_scroll = 0;
@@ -5308,9 +5341,11 @@ impl App {
             self.tree_search_for = None;
             self.tree_search_loading = None;
             self.tree_search_fetched_at = None;
+            self.tree_search_error = None;
             self.tree_search = TextInput::new("");
             self.tree_search_focus = false;
             self.tree_search_selected = 0;
+            self.tree_search_viewport = 0;
             self.readme = None;
             self.commits.clear();
             self.commits_page = 0;
@@ -5436,17 +5471,32 @@ impl App {
             self.action_workflows_fetched_at = None;
             self.workflow_selected = 0;
             self.workflow_error = None;
+            self.workflow_running = false;
+            self.workflow_ref_editing = false;
+            self.workflow_inputs_editing = false;
             // 换仓库时把上一家的请求状态也清清，不然新仓库会被卡住不加载喵~
             self.action_runs_loading = false;
+            self.action_rerun_loading = None;
             self.action_jobs_loading = None;
             self.action_artifacts_loading = None;
             self.action_artifacts.clear();
             self.action_artifacts_for = None;
             self.action_artifacts_fetched_at = None;
+            self.action_artifact_selected = 0;
             self.action_log_job = None;
             self.action_log_text.clear();
             self.action_log_loading = None;
             self.action_log_error = None;
+            self.action_log_matches.clear();
+            self.action_log_match_index = 0;
+            self.action_log_view_rows = 10;
+            self.cancel_loading = false;
+            self.cancel_run = None;
+            self.action_run_detail = None;
+            self.action_detail_job = 0;
+            self.action_detail_scroll = 0;
+            self.action_detail_scroll_max = 0;
+            self.action_detail_focus = ActionDetailFocus::Jobs;
         }
         self.action_repo = Some(name.clone());
         self.return_page = return_page_when_opening(self.page, self.return_page);
@@ -5700,6 +5750,7 @@ impl App {
         self.action_log_scroll = 0;
         self.action_log_scroll_max = 0;
         self.action_log_scroll_x = 0;
+        self.action_log_view_rows = 10;
         self.action_log_search = TextInput::new("");
         self.action_log_search_focus = false;
         self.action_log_matches.clear();
@@ -5778,7 +5829,7 @@ impl App {
         }
         for (index, line) in self.action_log_text.lines().enumerate() {
             if line.to_lowercase().contains(&query) {
-                self.action_log_matches.push(index as u16);
+                self.action_log_matches.push(index);
             }
         }
     }
@@ -5797,13 +5848,19 @@ impl App {
         let Some(line) = self.action_log_matches.get(self.action_log_match_index) else {
             return;
         };
-        let line = *line as i32;
-        let view = 8;
-        if line < self.action_log_scroll as i32 {
-            self.action_log_scroll = line.max(0) as u16;
-        } else if line > self.action_log_scroll as i32 + view {
-            self.action_log_scroll = (line - view / 2).max(0) as u16;
-        }
+        let line = *line;
+        let view = self.action_log_view_rows.max(1);
+        let scroll = self.action_log_scroll as usize;
+        let next = if line < scroll {
+            line
+        } else if line >= scroll + view {
+            line.saturating_sub(view / 2)
+        } else {
+            scroll
+        };
+        let max = self.action_log_scroll_max as usize;
+        let next = next.min(max.max(scroll)).min(u16::MAX as usize);
+        self.action_log_scroll = next as u16;
     }
 
     fn select_action_artifact(&mut self, index: usize) {
@@ -5851,11 +5908,15 @@ impl App {
         let Some(name) = self.action_repo.clone() else {
             return;
         };
+        let private = self
+            .repo_by_name(&name)
+            .map(|repo| repo.private)
+            .unwrap_or(false);
         let filename = artifact.file_name();
         self.start_download(
             artifact.name.clone(),
             artifact.archive_download_url.clone(),
-            self.client.token_present(),
+            private,
             Some(artifact.size_in_bytes),
             filename,
             name,
@@ -5944,8 +6005,23 @@ impl App {
         }
     }
 
+    /// 详情页操作详情里正在看的那条 run，列表页才用选中的那条喵~
+    fn action_target_run(&self) -> Option<crate::model::WorkflowRun> {
+        if self.page == Page::ActionRunDetail {
+            self.action_run_detail
+                .clone()
+                .or_else(|| self.selected_action_run())
+        } else {
+            self.selected_action_run()
+        }
+    }
+
     pub fn rerun_action_run(&mut self) {
-        let Some(run) = self.selected_action_run() else {
+        if self.action_rerun_loading.is_some() {
+            self.set_status(StatusKind::Info, "上一次重跑还在路上喵~稍等一下嘛~");
+            return;
+        }
+        let Some(run) = self.action_target_run() else {
             self.set_status(StatusKind::Info, "先挑一次工作流运行嘛喵~");
             return;
         };
@@ -5960,18 +6036,23 @@ impl App {
             self.set_status(StatusKind::Info, "这次运行还没结束，先别重跑喵~");
             return;
         }
+        self.action_rerun_loading = Some(run.id);
         self.set_status(StatusKind::Info, "人家正在重新运行这次工作流喵~...");
         let tx = self.tx.clone();
         let client = self.client.clone();
         let run_id = run.id;
         std::thread::spawn(move || {
             let result = client.rerun_action_run(&name, run_id, repo.private);
-            let _ = tx.send(Msg::ActionRunRerun { name, result });
+            let _ = tx.send(Msg::ActionRunRerun {
+                name,
+                run_id,
+                result,
+            });
         });
     }
 
     pub fn open_cancel_action_run(&mut self) {
-        let Some(run) = self.selected_action_run() else {
+        let Some(run) = self.action_target_run() else {
             self.set_status(StatusKind::Info, "先挑一次工作流运行嘛喵~");
             return;
         };
@@ -6023,6 +6104,12 @@ impl App {
             );
             return;
         }
+        // 提交中再按 x 只把弹窗叫回来，绝不重置 running 状态导致重复 dispatch 喵~
+        if self.workflow_running {
+            self.overlay = Some(Overlay::RunWorkflow);
+            self.set_status(StatusKind::Info, "工作流还在提交中喵~稍等一下下~");
+            return;
+        }
         let repo = self
             .action_repo
             .as_deref()
@@ -6043,7 +6130,6 @@ impl App {
         self.workflow_ref_editing = false;
         self.workflow_inputs = TextInput::new("{}");
         self.workflow_inputs_editing = false;
-        self.workflow_running = false;
         self.workflow_error = None;
         self.overlay = Some(Overlay::RunWorkflow);
         self.load_workflows_cache();
@@ -6130,6 +6216,15 @@ impl App {
             self.set_status(StatusKind::Error, &error);
             return;
         };
+        if workflow.state != "active" {
+            let error = format!(
+                "这个工作流现在是「{}」状态，不能手动运行喵~先到 GitHub 启用它吧喵~",
+                workflow.state_label()
+            );
+            self.workflow_error = Some(error.clone());
+            self.set_status(StatusKind::Error, &error);
+            return;
+        }
         let git_ref = self.workflow_ref.value.trim().to_string();
         if git_ref.is_empty() {
             self.workflow_error = Some("分支或标签不能空着喵~".to_string());
@@ -8095,14 +8190,31 @@ impl App {
         if self.page == Page::Actions && self.action_runs_loading {
             return Some("人家正在翻工作流记录喵~...");
         }
-        if self.page == Page::Actions && self.action_jobs_loading.is_some() {
+        if self.page == Page::Actions
+            && self
+                .selected_action_run()
+                .is_some_and(|run| self.action_jobs_loading == Some(run.id))
+        {
             return Some("人家正在读任务详情喵~...");
         }
-        if self.page == Page::ActionRunDetail && self.action_jobs_loading.is_some() {
+        if self.page == Page::ActionRunDetail
+            && self
+                .action_run_detail
+                .as_ref()
+                .is_some_and(|run| self.action_jobs_loading == Some(run.id))
+        {
             return Some("人家正在翻任务和步骤喵~...");
         }
-        if self.page == Page::ActionRunDetail && self.action_artifacts_loading.is_some() {
+        if self.page == Page::ActionRunDetail
+            && self
+                .action_run_detail
+                .as_ref()
+                .is_some_and(|run| self.action_artifacts_loading == Some(run.id))
+        {
             return Some("人家正在点构建产物喵~...");
+        }
+        if self.action_rerun_loading.is_some() && self.page != Page::Home {
+            return Some("人家正在把这次运行重新送上去喵~...");
         }
         if self.page == Page::ActionJobLog && self.action_log_loading.is_some() {
             return Some("人家正在把任务日志抱回来喵~...");
@@ -10199,6 +10311,7 @@ impl App {
         self.tree_branch = branch.clone();
         self.tree_loading = None;
         self.tree_dirs.clear();
+        self.tree_dirs_fetched_at.clear();
         self.tree_dir.clear();
         self.tree_selected = 0;
         self.tree_scroll = 0;
@@ -10208,15 +10321,19 @@ impl App {
         self.tree_search_for = None;
         self.tree_search_loading = None;
         self.tree_search_fetched_at = None;
+        self.tree_search_error = None;
         self.tree_search = TextInput::new("");
         self.tree_search_focus = false;
         self.tree_search_selected = 0;
+        self.tree_search_viewport = 0;
         if let Some(cached) = self
             .cache
             .load::<TreeResponse>(&tree_dir_cache_key(&name, &branch, ""))
         {
             self.tree_dirs
                 .insert(String::new(), cached.data.tree.clone());
+            self.tree_dirs_fetched_at
+                .insert(String::new(), cached.fetched_at);
             self.tree = Some(cached.data);
             self.tree_fetched_at = Some(cached.fetched_at);
         }
@@ -10249,6 +10366,7 @@ impl App {
         self.search_focus = false;
         self.list_filter_focus = false;
         self.tree_search_focus = true;
+        self.tree_search_error = None;
         self.ensure_tree_search();
     }
 
@@ -10262,10 +10380,15 @@ impl App {
         let scope = (name.clone(), branch.clone());
         if self.tree_search_for.as_ref() != Some(&scope) {
             self.tree_search_for = Some(scope.clone());
+            if self.tree_search_loading.as_ref() != Some(&scope) {
+                self.tree_search_loading = None;
+            }
             self.tree_search_entries.clear();
             self.tree_search_filtered.clear();
             self.tree_search_fetched_at = None;
+            self.tree_search_error = None;
             self.tree_search_selected = 0;
+            self.tree_search_viewport = 0;
             if let Some(cached) =
                 self.cache
                     .load::<TreeResponse>(&tree_recursive_cache_key(&name, &branch))
@@ -10279,12 +10402,20 @@ impl App {
             .tree_search_fetched_at
             .map(|at| now_epoch() - at <= self.config.detail_ttl_secs as i64)
             .unwrap_or(false);
-        if fresh || self.tree_search_entries.is_empty() && self.tree_search_loading.is_some() {
+        if fresh
+            || self.tree_search_error.is_some()
+            || self.tree_search_loading.as_ref() == Some(&scope)
+        {
             return;
         }
-        if !fresh {
-            self.fetch_tree_search(repo);
-        }
+        self.fetch_tree_search(repo);
+    }
+
+    /// 手动刷新搜索用的整棵文件树（失败后也靠它重试）喵~
+    pub fn refresh_tree_search(&mut self) {
+        self.tree_search_error = None;
+        self.tree_search_fetched_at = None;
+        self.ensure_tree_search();
     }
 
     fn fetch_tree_search(&mut self, repo: Repo) {
@@ -10294,6 +10425,7 @@ impl App {
         if self.tree_search_loading.as_ref() == Some(&key) {
             return;
         }
+        self.tree_search_error = None;
         self.tree_search_loading = Some(key);
         let tx = self.tx.clone();
         let client = self.client.clone();
@@ -10366,6 +10498,7 @@ impl App {
             return;
         };
         self.tree_search_focus = false;
+        self.clear_tree_search();
         self.open_tree_path(&entry.path, entry.kind == "tree");
     }
 
@@ -10375,6 +10508,7 @@ impl App {
         };
         self.tree_search_selected = index;
         self.tree_search_focus = false;
+        self.clear_tree_search();
         self.open_tree_path(&entry.path, entry.kind == "tree");
     }
 
@@ -10383,6 +10517,8 @@ impl App {
         self.tree_search_filtered.clear();
         self.tree_search_selected = 0;
         self.tree_search_focus = false;
+        self.tree_search_error = None;
+        self.tree_search_viewport = 0;
     }
 
     fn fetch_tree(&mut self, repo: &Repo, dir: String) {
@@ -10615,6 +10751,7 @@ impl App {
         self.tree_fetched_at = None;
         self.tree_loading = None;
         self.tree_dirs.clear();
+        self.tree_dirs_fetched_at.clear();
         self.tree_dir.clear();
         self.tree_selected = 0;
         self.tree_scroll = 0;
@@ -10623,9 +10760,11 @@ impl App {
         self.tree_search_for = None;
         self.tree_search_loading = None;
         self.tree_search_fetched_at = None;
+        self.tree_search_error = None;
         self.tree_search = TextInput::new("");
         self.tree_search_focus = false;
         self.tree_search_selected = 0;
+        self.tree_search_viewport = 0;
         self.readme = None;
         self.readme_for = None;
         self.readme_fetched_at = None;
@@ -11339,6 +11478,7 @@ impl App {
         self.readme = None;
         self.tree_for = None;
         self.tree_dirs.clear();
+        self.tree_dirs_fetched_at.clear();
         self.tree_dir.clear();
         self.tree_selected = 0;
         self.tree_scroll = 0;
@@ -11347,9 +11487,11 @@ impl App {
         self.tree_search_for = None;
         self.tree_search_loading = None;
         self.tree_search_fetched_at = None;
+        self.tree_search_error = None;
         self.tree_search = TextInput::new("");
         self.tree_search_focus = false;
         self.tree_search_selected = 0;
+        self.tree_search_viewport = 0;
         self.readme_for = None;
         self.tree_fetched_at = None;
         self.readme_fetched_at = None;
@@ -11921,10 +12063,10 @@ impl App {
             return;
         }
         if self.page == Page::ActionRunDetail {
+            self.sync_action_selection_to_detail();
             self.action_run_detail = None;
             self.page = Page::Actions;
             self.schedule_action_jobs(false);
-            self.schedule_action_artifacts(false);
             return;
         }
         if self.page == Page::Profile {
@@ -13744,6 +13886,9 @@ impl App {
     }
 
     pub fn open_tree_path(&mut self, path: &str, directory: bool) {
+        if !self.tree_search.value.trim().is_empty() {
+            self.clear_tree_search();
+        }
         if !directory {
             self.open_file(path);
             return;
@@ -13771,7 +13916,7 @@ impl App {
                 tree: entries,
                 ..Default::default()
             });
-            self.tree_fetched_at = Some(now_epoch());
+            self.tree_fetched_at = self.tree_dirs_fetched_at.get(&dir).copied();
         } else if let Some(repo) = repo.as_ref() {
             let name = repo.display_full_name();
             let branch = self.branch_for(repo);
@@ -13781,6 +13926,8 @@ impl App {
             {
                 from_cache = true;
                 self.tree_dirs.insert(dir.clone(), cached.data.tree.clone());
+                self.tree_dirs_fetched_at
+                    .insert(dir.clone(), cached.fetched_at);
                 self.tree = Some(cached.data);
                 self.tree_fetched_at = Some(cached.fetched_at);
             } else {
@@ -13804,12 +13951,12 @@ impl App {
         }
     }
 
-    /// 当前目录一共几行（含“返回上一级”）喵~
+    /// 当前目录一共几行（含“返回上一级”），和界面实际展示的上限保持一致喵~
     pub fn tree_row_count(&self) -> usize {
         let count = self
             .tree
             .as_ref()
-            .map(|tree| tree.children(&self.tree_dir).len())
+            .map(|tree| tree.children(&self.tree_dir).len().min(TREE_ENTRY_LIMIT))
             .unwrap_or(0);
         count + usize::from(!self.tree_dir.is_empty())
     }
@@ -14824,6 +14971,9 @@ impl App {
         let Some(repo) = self.page_repo.clone().or_else(|| self.selected_repo()) else {
             return;
         };
+        if !self.tree_search.value.trim().is_empty() {
+            self.clear_tree_search();
+        }
         let branch = if self.tree_branch.trim().is_empty() {
             repo.default_branch.clone()
         } else {
@@ -16453,8 +16603,7 @@ impl App {
                     KeyCode::Enter => self.open_selected_tree_search(),
                     KeyCode::Char('/') => self.focus_tree_search(),
                     KeyCode::Char('r') => {
-                        self.tree_search_fetched_at = None;
-                        self.ensure_tree_search();
+                        self.refresh_tree_search();
                         self.refresh_current();
                     }
                     _ => {}
@@ -17202,7 +17351,10 @@ impl App {
                 KeyCode::Char('/') => self.focus_tree_search(),
                 KeyCode::Tab => self.cycle_repo_pane(),
                 KeyCode::Char('F') => self.toggle_tree_fullscreen(),
-                KeyCode::Char('r') => self.refresh_current(),
+                KeyCode::Char('r') => {
+                    self.refresh_tree_search();
+                    self.refresh_current();
+                }
                 KeyCode::Char('q') => self.quit(),
                 _ => handled = false,
             }
@@ -18248,6 +18400,9 @@ impl App {
             return;
         }
         if self.overlay == Some(Overlay::RunWorkflow) {
+            if self.workflow_running {
+                return;
+            }
             if self.workflow_ref_editing {
                 for ch in text.chars().filter(|ch| *ch != '\n' && *ch != '\r') {
                     self.workflow_ref.insert(ch);
@@ -18691,14 +18846,29 @@ impl App {
                 self.list_filter_focus = false;
             }
             Action::OpenCommits => self.open_commits(),
-            Action::SelectActionRun(index) => self.select_action_run(index),
+            Action::SelectActionRun(index) => {
+                let key = format!("action-run:{index}");
+                let now = Instant::now();
+                let double = self
+                    .last_click
+                    .as_ref()
+                    .map(|(at, last)| at.elapsed() < Duration::from_millis(420) && last == &key)
+                    .unwrap_or(false);
+                self.last_click = Some((now, key));
+                self.select_action_run(index);
+                if double {
+                    self.open_action_run_detail();
+                }
+            }
             Action::SelectActionJob(index) => {
                 if self.page == Page::ActionRunDetail {
+                    self.action_detail_focus = ActionDetailFocus::Jobs;
                     self.select_action_detail_job(index);
                 }
             }
             Action::SelectActionArtifact(index) => {
                 if self.page == Page::ActionRunDetail {
+                    self.action_detail_focus = ActionDetailFocus::Artifacts;
                     self.select_action_artifact(index);
                 }
             }
@@ -18868,19 +19038,29 @@ impl App {
             Action::SubmitNewIssue => self.submit_new_issue(),
             Action::OpenWorkflowRunner => self.open_workflow_runner(),
             Action::SelectWorkflow(index) => {
-                let last = self.action_workflows.len().saturating_sub(1);
-                self.workflow_selected = index.min(last);
+                if !self.workflow_running {
+                    let last = self.action_workflows.len().saturating_sub(1);
+                    self.workflow_selected = index.min(last);
+                }
             }
             Action::EditWorkflowRef => {
-                self.workflow_ref_editing = true;
-                self.workflow_inputs_editing = false;
+                if !self.workflow_running {
+                    self.workflow_ref_editing = true;
+                    self.workflow_inputs_editing = false;
+                }
             }
             Action::EditWorkflowInputs => {
-                self.workflow_inputs_editing = true;
-                self.workflow_ref_editing = false;
+                if !self.workflow_running {
+                    self.workflow_inputs_editing = true;
+                    self.workflow_ref_editing = false;
+                }
             }
             Action::RunWorkflow => self.dispatch_selected_workflow(),
-            Action::RefreshWorkflows => self.fetch_workflows(true),
+            Action::RefreshWorkflows => {
+                if !self.workflow_running {
+                    self.fetch_workflows(true);
+                }
+            }
         }
     }
 
