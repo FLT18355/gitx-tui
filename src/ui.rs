@@ -545,7 +545,7 @@ fn hints_for(app: &App) -> &'static str {
         return "j/k 换分类  g/G 首尾  Tab 下一个  Esc/? 关掉喵~";
     }
     if app.overlay == Some(Overlay::Backlog) {
-        return "j/k 挑历史  Enter 打开  o 所在目录  d 下载目录  y 复制路径  x 清空  r 刷新  9/Esc 关掉喵~";
+        return "j/k 挑历史  Enter 退出并进入目录  o 外部打开  d 下载目录  y 复制路径  x 清空  r 刷新  9/Esc 关掉喵~";
     }
     if app.releases_fullscreen && app.page == Page::Repo {
         return "j/k 挑发行版  g/G 首尾  Enter 看详情  o GitHub  / 筛选  F/Esc 退出全屏喵~";
@@ -22848,7 +22848,20 @@ fn draw_backlog_page(
         Block::new()
             .borders(Borders::ALL)
             .border_type(ratatui::widgets::BorderType::Rounded)
-            .border_style(Style::default().fg(accent)),
+            .border_style(Style::default().fg(accent))
+            .title(Line::from(Span::styled(
+                format!(" {} 后台概览喵~ ", icons::TERMINAL),
+                Style::default()
+                    .fg(accent)
+                    .add_modifier(Modifier::BOLD),
+            )))
+            .title_top(
+                Line::from(Span::styled(
+                    " 9 / Esc 返回喵~ ",
+                    Style::default().fg(theme.color("overlay0")),
+                ))
+                .right_aligned(),
+            ),
         hero,
     );
     let hero_x = hero.x + 2;
@@ -22857,6 +22870,16 @@ fn draw_backlog_page(
     let pill_text = format!("{} {active} 个在跑", icons::TERMINAL);
     let pill_width = format::text_width(&pill_text) + 2;
     let summary_budget = (hero_width as usize).saturating_sub(pill_width + 2).max(6);
+    let pill_bg = if active > 0 {
+        theme.color("peach")
+    } else {
+        theme.color("surface2")
+    };
+    let pill_fg = if active > 0 {
+        theme.on_accent()
+    } else {
+        theme.color("subtext0")
+    };
     let summary = if let Some(job) = app.download_jobs.first() {
         let progress = job
             .total
@@ -22866,29 +22889,39 @@ fn draw_backlog_page(
                 format!(" · {percent}%")
             })
             .unwrap_or_default();
+        let extra = active.saturating_sub(1);
+        let queue = if extra > 0 {
+            format!(" · 还有 {extra} 个排队")
+        } else {
+            String::new()
+        };
         format!(
-            "{} {} · {}{progress}",
+            "{} {} · {}{progress}{queue}",
             app.spinner(),
             job.kind.label(),
             job.label
         )
     } else {
-        "现在没有在跑的任务喵~".to_string()
+        "现在没有在跑的任务喵~ 下载和克隆会自己跑到这里来~".to_string()
     };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
                 format!(" {pill_text} "),
                 Style::default()
-                    .bg(accent)
-                    .fg(theme.on_accent())
+                    .bg(pill_bg)
+                    .fg(pill_fg)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw("  "),
             Span::styled(
                 format::truncate(&summary, summary_budget),
                 Style::default()
-                    .fg(theme.color("text"))
+                    .fg(if active > 0 {
+                        theme.color("text")
+                    } else {
+                        theme.color("subtext0")
+                    })
                     .add_modifier(Modifier::BOLD),
             ),
         ])),
@@ -22931,37 +22964,29 @@ fn draw_backlog_page(
         Rect::new(hero_x, hero.y + 2, hero_width, 1),
     );
 
-    let selected_is_clone = app.selected_download().is_some_and(|item| item.is_clone());
     let buttons = [
         (
-            format!(
-                "{} 打开",
-                if selected_is_clone {
-                    icons::FOLDER_OPEN
-                } else {
-                    icons::FILE
-                }
-            ),
+            format!("{} 进入目录", icons::FOLDER_OPEN),
             Action::OpenDownloadFile,
             true,
         ),
         (
-            format!("{} 目录", icons::FOLDER_OPEN),
+            format!("{} 外部打开", icons::EXTERNAL),
             Action::OpenDownloadLocation,
             false,
         ),
         (
-            format!("{} 下载", icons::DOWNLOAD),
+            format!("{} 下载目录", icons::DOWNLOAD),
             Action::OpenDownloadDir,
             false,
         ),
         (
-            format!("{} 复制", icons::COPY),
+            format!("{} 复制路径", icons::COPY),
             Action::CopyDownloadPath,
             false,
         ),
         (
-            format!("{} 清空", icons::TRASH),
+            format!("{} 清空历史", icons::TRASH),
             Action::ClearDownloadHistory,
             false,
         ),
@@ -22988,7 +23013,7 @@ fn draw_backlog_page(
     frame.render_widget(
         Paragraph::new(format::truncate(
             &format!(
-                "{} j/k 挑历史 · Enter 打开 · o 所在目录 · d 下载目录 · y 复制路径 · x 清空喵~",
+                "{} j/k 挑历史 · Enter 退出并 cd 到目录 · o 外部打开 · d 下载目录 · y 复制路径 · x 清空喵~",
                 icons::INFO
             ),
             hero_width as usize,
@@ -23053,7 +23078,14 @@ fn draw_backlog_history(
         .borders(Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme.color("surface1")))
-        .title(card_title.clone());
+        .title(card_title.clone())
+        .title_top(
+            Line::from(Span::styled(
+                " Enter 进入目录喵~ ",
+                Style::default().fg(theme.color("overlay0")),
+            ))
+            .right_aligned(),
+        );
 
     if app.download_history.is_empty() {
         app.download_history_selected = 0;
@@ -23159,21 +23191,32 @@ fn draw_backlog_history(
         let mut title = vec![
             Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
             Span::styled(
-                format::truncate(&record.label, list.width.saturating_sub(34) as usize),
+                format::truncate(&record.label, list.width.saturating_sub(40) as usize),
                 Style::default()
                     .fg(theme.color("text"))
                     .add_modifier(Modifier::BOLD),
             ),
+            Span::raw(" "),
+            Span::styled(
+                if clone { " 克隆 " } else { " 文件 " },
+                Style::default()
+                    .bg(if clone {
+                        theme.color("mauve")
+                    } else {
+                        theme.color("surface1")
+                    })
+                    .fg(if clone {
+                        theme.on_accent()
+                    } else {
+                        theme.color("subtext0")
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
         ];
-        if clone {
-            title.push(Span::styled(
-                "  克隆".to_string(),
-                Style::default().fg(theme.color("mauve")),
-            ));
-        }
         title.push(Span::styled(
             format!(
-                "  {}  {}",
+                "{}  {}",
                 size_text,
                 format::relative_epoch(record.at, now)
             ),
@@ -23252,7 +23295,11 @@ fn draw_active_downloads(frame: &mut Frame, app: &App, theme: &Theme, area: Rect
     let mut block = Block::new()
         .borders(Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme.color("surface1")))
+        .border_style(Style::default().fg(if active > 0 {
+            theme.color("peach")
+        } else {
+            theme.color("surface1")
+        }))
         .title(Line::from(vec![
             Span::styled(
                 format!(" {} ", icons::TERMINAL),
@@ -23387,6 +23434,11 @@ fn draw_active_download_row(
         Rect::new(area.x, area.y, area.width, 1),
     );
 
+    let bar_color = match job.kind {
+        TaskKind::Download => theme.color("mauve"),
+        TaskKind::Clone => theme.color("blue"),
+        TaskKind::Local => theme.color("green"),
+    };
     let bar = (width.saturating_sub(12) / 2).clamp(8, 32);
     let mut spans = Vec::new();
     match percent {
@@ -23394,7 +23446,7 @@ fn draw_active_download_row(
             let filled = bar * value as usize / 100;
             spans.push(Span::styled(
                 "█".repeat(filled),
-                Style::default().fg(theme.color("mauve")),
+                Style::default().fg(bar_color),
             ));
             spans.push(Span::styled(
                 "░".repeat(bar.saturating_sub(filled)),
@@ -23413,7 +23465,7 @@ fn draw_active_download_row(
             ));
             spans.push(Span::styled(
                 "█".repeat(end.saturating_sub(start)),
-                Style::default().fg(theme.color("peach")),
+                Style::default().fg(bar_color),
             ));
             spans.push(Span::styled(
                 "░".repeat(bar.saturating_sub(end)),
@@ -23496,6 +23548,10 @@ fn draw_download_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect)
             .fg(theme.color("text"))
             .add_modifier(Modifier::BOLD),
     );
+    lines.push(Line::from(Span::styled(
+        "─".repeat(width),
+        Style::default().fg(theme.color("surface1")),
+    )));
     lines.push(Line::default());
     push(
         &mut lines,
@@ -23574,6 +23630,37 @@ fn draw_download_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect)
             &format!("链接喵~ {}", record.url),
             Style::default().fg(theme.color("overlay0")),
         );
+    }
+    let target_path = std::path::Path::new(&record.path);
+    let target_dir = if clone || target_path.is_dir() {
+        target_path.to_path_buf()
+    } else {
+        target_path
+            .parent()
+            .map(|parent| parent.to_path_buf())
+            .unwrap_or_else(|| target_path.to_path_buf())
+    };
+    lines.push(Line::default());
+    push(
+        &mut lines,
+        &format!("进入喵~ {}", format::display_path(&target_dir)),
+        Style::default().fg(theme.color("mauve")),
+    );
+    if lines.len() + 1 < inner.height as usize {
+        lines.push(Line::default());
+        lines.push(Line::from(vec![
+            Span::styled(
+                " Enter ",
+                Style::default()
+                    .bg(theme.color("mauve"))
+                    .fg(theme.on_accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                " 退出终端并 cd 到目录喵~",
+                Style::default().fg(theme.color("overlay0")),
+            ),
+        ]));
     }
     lines.truncate(inner.height as usize);
     frame.render_widget(

@@ -13074,7 +13074,8 @@ impl App {
             self.set_status(StatusKind::Info, "先挑一条下载记录嘛喵~");
             return;
         };
-        if !std::path::Path::new(&record.path).exists() {
+        let path = std::path::Path::new(&record.path);
+        if !path.exists() {
             let what = if record.is_clone() {
                 "这个仓库目录不见啦喵~"
             } else {
@@ -13082,24 +13083,28 @@ impl App {
             };
             self.set_status(
                 StatusKind::Error,
-                &format!(
-                    "{what}：{}",
-                    format::display_path(std::path::Path::new(&record.path))
-                ),
+                &format!("{what}：{}", format::display_path(path)),
             );
             return;
         }
-        match open_external(&record.path) {
-            Ok(()) => self.set_status(
-                StatusKind::Ok,
-                if record.is_clone() {
-                    "已经打开仓库目录啦喵~"
-                } else {
-                    "已经交给系统打开啦喵~"
-                },
-            ),
-            Err(error) => self.set_status(StatusKind::Error, &error),
-        }
+        // 克隆记录进仓库目录，文件记录进它所在的目录喵~
+        let target = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            match path.parent() {
+                Some(parent) if parent.is_dir() => parent.to_path_buf(),
+                _ => {
+                    self.set_status(
+                        StatusKind::Error,
+                        &format!("目录不见啦喵~：{}", format::display_path(path)),
+                    );
+                    return;
+                }
+            }
+        };
+        let target = target.canonicalize().unwrap_or(target);
+        self.exit_dir = Some(target);
+        self.quit();
     }
 
     pub fn open_download_location(&mut self) {
